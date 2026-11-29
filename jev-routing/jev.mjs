@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // jev "task" [claude args...] -> pick haiku/sonnet/opus/fable for the task, then run claude code on that model
 // jev --pick "task"           -> print the model id and effort only
+// jev --tasks [file|-]        -> route a checklist (one task per line, [x] = finished), print table + fable verdict
+// jev --run file [claude args...] -> same table, then run each task in order in one conversation, switching model per task
 // jev --selftest
 // picker order: jev -> sonnet (when jev can't answer)
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert';
 
-const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', fable: 'claude-fable-5-1' };
+const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', fable: 'claude-fable-5-2' };
 // effort rises with the tier; a trailing --effort of your own overrides it
 const EFFORT = { haiku: 'low', sonnet: 'medium', opus: 'high', fable: 'xhigh' };
 const TIERS = {
@@ -18,57 +22,157 @@ const TIERS = {
   fable: 'extreme only: very large computational or long-horizon work that opus would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
 };
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
+const USAGE = 'usage: jev [--pick] "task" [claude args...] | jev --tasks [file|-] | jev --run file [claude args...]';
 
 // claude.cmd needs a shell, and a shell mangles prompts containing quotes or &, so run the exe behind it
 const CLAUDE = process.env.CLAUDE_BIN || (process.platform === 'win32' ? join(process.env.APPDATA, 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe') : 'claude');
 
-// one tools/call to the existing mcp server, so the jev client stays in decider.mjs
-function ask(args) {
+// one decider process, one tools/call line per item (id = index); replies matched by id, returned in input order
+function ask(batch) {
+  // ponytail: all tasks go out at once; chunk if 429s appear
   const out = execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'], {
-    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { arguments: args } }) + '\n',
+    input: batch.map((args, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { arguments: args } })).join('\n') + '\n',
     encoding: 'utf8',
     timeout: 60000,
   });
-  const { result } = JSON.parse(out);
-  if (result.isError) throw new Error(result.content[0].text);
-  return JSON.parse(result.content[0].text);
+  const by = new Map(out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).map((m) => [m.id, m.result]));
+  return batch.map((_, i) => {
+    const r = by.get(i);
+    if (!r) return { status: 'unavailable', reason: 'no reply' };
+    return r.isError ? { status: 'unavailable', reason: r.content[0].text } : JSON.parse(r.content[0].text);
+  });
 }
 
-function route(task, picker = ask) {
-  let why;
-  try {
-    const r = picker({ question: QUESTION, options: TIERS, context: task });
-    if (r.status === 'ok' && r.choice in MODELS) return { tier: r.choice, via: 'jev' };
-    why = r.reason || `unknown choice ${r.choice}`;
-  } catch (e) {
-    why = e.message.split('\n')[0];
-  }
-  console.error(`[jev] jev skipped: ${why}`);
+const args = (task) => ({ question: QUESTION, options: TIERS, context: task });
+const modelArgs = (t) => ['--model', MODELS[t], '--effort', EFFORT[t]];
+
+function settle(r) {
+  if (r.status === 'ok' && Object.hasOwn(MODELS, r.choice)) return { tier: r.choice, via: 'jev' };
+  console.error(`[jev] jev skipped: ${r.reason || `unknown choice ${r.choice}`}`);
   return { tier: 'sonnet', via: 'default' };
+}
+
+function route(task, picker = (a) => ask([a])[0]) {
+  try {
+    return settle(picker(args(task)));
+  } catch (e) {
+    return settle({ reason: e.message.split('\n')[0] });
+  }
+}
+
+function routeSet(tasks, picker = ask) {
+  if (!tasks.length) return [];
+  let rs;
+  try {
+    rs = picker(tasks.map(args));
+  } catch (e) {
+    rs = tasks.map(() => ({ reason: e.message.split('\n')[0] }));
+  }
+  return tasks.map((task, i) => ({ task, ...settle(rs[i] ?? {}), probabilities: rs[i]?.probabilities }));
+}
+
+// one task per line; strips bullets, numbers and "[ ]"; drops comments, blanks and finished "[x]" lines
+const parseTasks = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && l[0] !== '#')
+  .map((l) => l.replace(/^(?:[-*]|\d+[.)])\s+/, '')).filter((l) => !/^\[x\]/i.test(l))
+  .map((l) => l.replace(/^\[ \]\s*/, '')).filter(Boolean);
+
+function verdict(rows) {
+  if (!rows.length) return 'no tasks left';
+  const dflt = rows.filter((r) => r.via === 'default').length;
+  if (dflt) return `jev unavailable for ${dflt} task(s): decide those yourself, no model change advised`;
+  const f = rows.flatMap((r, i) => (r.tier === 'fable' ? [i + 1] : []));
+  if (f.length) return `fable needed for task(s) ${f.join(', ')}`;
+  const top = Object.keys(MODELS).findLast((t) => rows.some((r) => r.tier === t));
+  return `fable not needed: highest remaining tier is ${top}, continue on ${MODELS[top]} (${EFFORT[top]})`;
+}
+
+function table(rows) {
+  const cells = rows.map((r, i) => [i + 1, r.tier, MODELS[r.tier], EFFORT[r.tier], r.via,
+    r.probabilities ? Object.keys(MODELS).map((t) => `${t} ${(r.probabilities[t] ?? 0).toFixed(2).replace(/^0/, '')}`).join(' ') : '-', r.task].map(String));
+  const w = cells[0]?.map((_, c) => Math.max(...cells.map((x) => x[c].length)));
+  for (const x of cells) console.log(x.map((s, c) => (c < x.length - 1 ? s.padEnd(w[c]) : s)).join('  '));
+  console.log(verdict(rows));
+}
+
+// a running session cannot change its own model, so --resume with --model is what switches it
+function runSet(rows, rest, spawn = spawnSync) {
+  // never run a task on a guessed tier
+  if (rows.some((r) => r.via === 'default')) return 1;
+  const id = randomUUID();
+  for (const [i, r] of rows.entries()) {
+    console.error(`[jev] task ${i + 1}/${rows.length} -> ${r.tier} (${MODELS[r.tier]} ${EFFORT[r.tier]})`);
+    const s = spawn(CLAUDE, [r.task, ...(i ? ['--resume', id] : ['--session-id', id]), ...modelArgs(r.tier), ...rest], { stdio: 'inherit' });
+    if (s.error || s.status !== 0) {
+      console.error(`${s.error ?? `claude exited ${s.status}`}\nstopped at task ${i + 1}; mark finished lines [x] and rerun`);
+      return s.status ?? 1;
+    }
+  }
+  return 0;
 }
 
 function selftest() {
   const ok = (choice) => ({ status: 'ok', choice });
+  const un = { status: 'unavailable', reason: 'test' };
   assert.deepEqual(route('t', () => ok('haiku')), { tier: 'haiku', via: 'jev' });
   assert.deepEqual(route('t', () => ({ status: 'unavailable', reason: 'test' })), { tier: 'sonnet', via: 'default' });
   assert.deepEqual(route('t', () => ok('gpt')), { tier: 'sonnet', via: 'default' });
   assert.deepEqual(route('t', () => { throw new Error('test'); }), { tier: 'sonnet', via: 'default' });
+  // fake picker: first word of the task is the tier it "chooses"
+  let seen;
+  const pk = (b) => { seen = b.map((a) => a.context); return b.map((a) => ok(a.context.split(' ')[0])); };
+  const list = '- [ ] haiku rename\n2. fable migrate\n# c\n\n* sonnet fix\n1) opus design\n';
+  let rows = routeSet(parseTasks(list), pk);
+  assert.deepEqual(rows.map((r) => r.tier), ['haiku', 'fable', 'sonnet', 'opus']);
+  assert.equal(verdict(rows), 'fable needed for task(s) 2');
+  const best = 'fable not needed: highest remaining tier is opus, continue on claude-opus-5-5 (high)';
+  assert.equal(verdict(routeSet(['sonnet a', 'opus b'], pk)), best);
+  // fable task finished -> dropped, picker only sees the rest, verdict flips
+  const left = routeSet(parseTasks(list.replace('2. fable', '2. [x] fable')), pk);
+  assert.deepEqual(seen, ['haiku rename', 'sonnet fix', 'opus design']);
+  assert.equal(verdict(left), best);
+  // jev unavailable: all, one, thrown -> sonnet/default and no model advice
+  const all = routeSet(['a', 'b'], (b) => b.map(() => un));
+  assert.ok(all.every((r) => r.tier === 'sonnet' && r.via === 'default'));
+  assert.equal(verdict(all), 'jev unavailable for 2 task(s): decide those yourself, no model change advised');
+  const one = routeSet(['haiku a', 'b'], (b) => [ok('haiku'), un]);
+  assert.deepEqual(one.map((r) => r.via), ['jev', 'default']);
+  assert.match(verdict(one), /^jev unavailable for 1 task\(s\)/);
+  const thrown = routeSet(['a', 'b'], () => { throw new Error('test'); });
+  assert.ok(thrown.every((r) => r.tier === 'sonnet' && r.via === 'default'));
+  assert.equal(verdict(thrown), 'jev unavailable for 2 task(s): decide those yourself, no model change advised');
+  assert.deepEqual(routeSet([], () => { throw new Error('no call'); }), []);
+  assert.equal(verdict([]), 'no tasks left');
+  // runSet: session-id then resume with same uuid, model per task, stops on non-zero
+  const calls = [];
+  assert.equal(runSet(one, [], () => assert.fail('ran an undecided task')), 1);
+  assert.equal(runSet(rows, ['-p'], (c, a) => { calls.push(a); return { status: calls.length === 3 ? 1 : 0 }; }), 1);
+  assert.equal(calls.length, 3);
+  assert.deepEqual([calls[0][1], calls[1][1], calls[2][1]], ['--session-id', '--resume', '--resume']);
+  assert.ok(calls.every((a) => a[2] === calls[0][2] && a.at(-1) === '-p'));
+  assert.deepEqual(calls.map((a) => a[4]), [MODELS.haiku, MODELS.fable, MODELS.sonnet]);
   console.log('ok');
 }
 
 const argv = process.argv.slice(2);
+const usage = () => { console.error(USAGE); process.exit(2); };
 if (argv[0] === '--selftest') selftest();
-else {
+else if (argv[0] === '--tasks' || argv[0] === '--run') {
+  const run = argv[0] === '--run';
+  const [file, ...rest] = argv.slice(1);
+  if (run && (!file || file === '-')) usage(); // claude needs stdin
+  let text;
+  try { text = readFileSync(!file || file === '-' ? 0 : file, 'utf8'); } catch (e) { console.error(e.message); usage(); }
+  const rows = routeSet(parseTasks(text));
+  table(rows);
+  process.exitCode = run ? runSet(rows, rest) : 0;
+} else {
   const pick = argv[0] === '--pick';
   const [task, ...rest] = pick ? argv.slice(1) : argv;
-  if (!task) {
-    console.error('usage: jev [--pick] "task" [claude args...]');
-    process.exit(2);
-  }
+  if (!task) usage();
   const { tier, via } = route(task);
   if (pick) console.log(MODELS[tier], EFFORT[tier]);
   else {
     console.error(`[jev] ${tier} ${EFFORT[tier]} via ${via}`);
-    process.exit(spawnSync(CLAUDE, [task, '--model', MODELS[tier], '--effort', EFFORT[tier], ...rest], { stdio: 'inherit' }).status ?? 1);
+    process.exit(spawnSync(CLAUDE, [task, ...modelArgs(tier), ...rest], { stdio: 'inherit' }).status ?? 1);
   }
 }
