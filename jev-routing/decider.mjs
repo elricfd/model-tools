@@ -31,7 +31,7 @@ async function jev({ question, options, context }) {
   // one retry on network errors, 429 and 5xx; other failures won't fix themselves
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 2000));
-    let res;
+    let res, body;
     try {
       res = await fetch('https://api.typesafe.ai/v1/systemone', {
         method: 'POST',
@@ -39,15 +39,16 @@ async function jev({ question, options, context }) {
         body: JSON.stringify({ model: 'jev-latest', state: context || question, questions: { d: { type: 'choice', instructions: question, criteria: options } } }),
         signal: AbortSignal.timeout(20000),
       });
+      body = await res.text(); // a dropped body counts as a network error too
     } catch (e) {
       reason = `network: ${e.message}`;
       continue;
     }
-    const body = await res.text();
-    if (res.status === 422) throw new Error(`jev rejected request: ${body}`);
     if (res.ok) {
-      const { choice, probabilities, confidence } = JSON.parse(body).answers.d;
-      return { status: 'ok', source: 'jev', choice, probabilities, confidence };
+      let d;
+      try { d = JSON.parse(body).answers.d; } catch {}
+      if (!d?.choice) return { status: 'unavailable', reason: `bad response: ${body.slice(0, 300)}` };
+      return { status: 'ok', source: 'jev', choice: d.choice, probabilities: d.probabilities, confidence: d.confidence };
     }
     reason = `http ${res.status}: ${body.slice(0, 300)}`;
     if (res.status !== 429 && res.status < 500) break;
@@ -59,8 +60,10 @@ const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m
 
 createInterface({ input: process.stdin }).on('line', async (line) => {
   if (!line.trim()) return;
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) return; // notifications
+  let msg;
+  try { msg = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: 'parse error' } }); }
+  if (msg?.id === undefined) return; // notifications, null, id-less
+  const { id, method, params } = msg;
   try {
     if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'jev', version: '1.1.0' } } });
     if (method === 'tools/list') return send({ id, result: { tools: [TOOL] } });

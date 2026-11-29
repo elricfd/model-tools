@@ -150,6 +150,22 @@ function selftest() {
   assert.deepEqual([calls[0][1], calls[1][1], calls[2][1]], ['--session-id', '--resume', '--resume']);
   assert.ok(calls.every((a) => a[2] === calls[0][2] && a.at(-1) === '-p'));
   assert.deepEqual(calls.map((a) => a[4]), [MODELS.haiku, MODELS.fable, MODELS.sonnet]);
+  // decider.mjs in a child with fetch mocked (offline): mock = body of async fetch()
+  const line = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+  const decide = (mock, input) => execFileSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(`globalThis.fetch = async () => { ${mock} };`), join(import.meta.dirname, 'decider.mjs'), 'jev'],
+    { input, encoding: 'utf8', env: { ...process.env, TYPESAFE_API_KEY: 'x' }, stdio: 'pipe' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const bad = decide('', `{oops\nnull\n${line(7, 'ping')}`); // bad lines must not kill it
+  assert.deepEqual(bad.map((m) => m.id), [null, 7]);
+  assert.equal(bad[0].error.code, -32700);
+  const call = line(1, 'tools/call', { arguments: { question: 'q', options: { a: null } } });
+  const res = (mock) => { const r = decide(mock, call)[0].result; return { isError: r.isError, ...JSON.parse(r.content[0].text) }; };
+  for (const mock of ['return new Response("bad", { status: 422 })', 'return new Response("nope")', 'return new Response(\'{"answers":{"d":{}}}\')',
+    'return new Response(new ReadableStream({ start: (c) => c.error(new Error("drop")) }))']) {
+    const r = res(mock);
+    assert.equal(r.status, 'unavailable', mock);
+    assert.ok(!r.isError, mock);
+  }
+  assert.deepEqual(res('return new Response(\'{"answers":{"d":{"choice":"opus"}}}\')'), { isError: undefined, status: 'ok', source: 'jev', choice: 'opus' });
   console.log('ok');
 }
 
