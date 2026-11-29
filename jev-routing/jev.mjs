@@ -2,7 +2,7 @@
 // jev "task" [claude args...] -> pick haiku/sonnet/opus/fable for the task, then run claude code on that model
 // jev --pick "task"           -> print the model id and effort only
 // jev --tasks [file|-]        -> route a checklist (one task per line, [x] = finished), print table + fable verdict
-// jev --run file [claude args...] -> same table, then run each task in order in one conversation, switching model per task
+// jev --run file [--fresh] [claude args...] -> same table, then run each task in order in one conversation, switching model per task; --fresh = a new claude process per task, no carried history
 // jev --selftest
 // picker order: jev -> sonnet (when jev can't answer)
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -22,7 +22,7 @@ const TIERS = {
   fable: 'extreme only: very large computational or long-horizon work that opus would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
 };
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
-const USAGE = 'usage: jev [--pick] "task" [claude args...] | jev --tasks [file|-] | jev --run file [claude args...]';
+const USAGE = 'usage: jev [--pick] "task" [claude args...] | jev --tasks [file|-] | jev --run file [--fresh] [claude args...]';
 
 // claude.cmd needs a shell, and a shell mangles prompts containing quotes or &, so run the exe behind it
 const CLAUDE = process.env.CLAUDE_BIN || (process.platform === 'win32' ? join(process.env.APPDATA, 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe') : 'claude');
@@ -94,14 +94,15 @@ function table(rows) {
   console.log(verdict(rows));
 }
 
-// a running session cannot change its own model, so --resume with --model is what switches it
-function runSet(rows, rest, spawn = spawnSync) {
+// a running session cannot change its own model, so --resume with --model is what switches it;
+// every switch re-writes the whole history to the cache, so --fresh starts each task clean instead
+function runSet(rows, rest, spawn = spawnSync, fresh = false) {
   // never run a task on a guessed tier
   if (rows.some((r) => r.via === 'default')) return 1;
   const id = randomUUID();
   for (const [i, r] of rows.entries()) {
     console.error(`[jev] task ${i + 1}/${rows.length} -> ${r.tier} (${MODELS[r.tier]} ${EFFORT[r.tier]})`);
-    const s = spawn(CLAUDE, [r.task, ...(i ? ['--resume', id] : ['--session-id', id]), ...modelArgs(r.tier), ...rest], { stdio: 'inherit' });
+    const s = spawn(CLAUDE, [r.task, ...(fresh ? [] : i ? ['--resume', id] : ['--session-id', id]), ...modelArgs(r.tier), ...rest], { stdio: 'inherit' });
     if (s.error || s.status !== 0) {
       console.error(`${s.error ?? `claude exited ${s.status}`}\nstopped at task ${i + 1}; mark finished lines [x] and rerun`);
       return s.status ?? 1;
@@ -150,6 +151,12 @@ function selftest() {
   assert.deepEqual([calls[0][1], calls[1][1], calls[2][1]], ['--session-id', '--resume', '--resume']);
   assert.ok(calls.every((a) => a[2] === calls[0][2] && a.at(-1) === '-p'));
   assert.deepEqual(calls.map((a) => a[4]), [MODELS.haiku, MODELS.fable, MODELS.sonnet]);
+  // --fresh: no session flags, each task its own claude run on its own model
+  const fc = [];
+  assert.equal(runSet(rows, ['-p'], (c, a) => { fc.push(a); return { status: 0 }; }, true), 0);
+  assert.equal(fc.length, 4);
+  assert.ok(fc.every((a) => !a.includes('--resume') && !a.includes('--session-id') && a.at(-1) === '-p'));
+  assert.deepEqual(fc.map((a) => a[2]), rows.map((r) => MODELS[r.tier]));
   // decider.mjs in a child with fetch mocked (offline): mock = body of async fetch()
   const line = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
   const decide = (mock, input) => execFileSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(`globalThis.fetch = async () => { ${mock} };`), join(import.meta.dirname, 'decider.mjs'), 'jev'],
@@ -174,13 +181,14 @@ const usage = () => { console.error(USAGE); process.exit(2); };
 if (argv[0] === '--selftest') selftest();
 else if (argv[0] === '--tasks' || argv[0] === '--run') {
   const run = argv[0] === '--run';
-  const [file, ...rest] = argv.slice(1);
+  const fresh = run && argv.includes('--fresh');
+  const [file, ...rest] = argv.slice(1).filter((a) => !(fresh && a === '--fresh'));
   if (run && (!file || file === '-')) usage(); // claude needs stdin
   let text;
   try { text = readFileSync(!file || file === '-' ? 0 : file, 'utf8'); } catch (e) { console.error(e.message); usage(); }
   const rows = routeSet(parseTasks(text));
   table(rows);
-  process.exitCode = run ? runSet(rows, rest) : 0;
+  process.exitCode = run ? runSet(rows, rest, undefined, fresh) : 0;
 } else {
   const pick = argv[0] === '--pick';
   const [task, ...rest] = pick ? argv.slice(1) : argv;
