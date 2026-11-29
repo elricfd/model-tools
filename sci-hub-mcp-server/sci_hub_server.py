@@ -12,7 +12,6 @@ mcp = FastMCP("scihub")
 
 @mcp.tool()
 async def search_scihub_by_doi(doi: str) -> Dict[str, Any]:
-    logging.info(f"Searching for paper with DOI: {doi}")
     """
     Search for a paper on Sci-Hub using its DOI (Digital Object Identifier).
 
@@ -30,6 +29,7 @@ async def search_scihub_by_doi(doi: str) -> Dict[str, Any]:
             - status: Success or error status
             - error: Error message if search failed
     """
+    logging.info(f"Searching for paper with DOI: {doi}")
     try:
         result = await asyncio.to_thread(search_paper_by_doi, doi)
         return result
@@ -38,7 +38,6 @@ async def search_scihub_by_doi(doi: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def search_scihub_by_title(title: str) -> Dict[str, Any]:
-    logging.info(f"Searching for paper with title: {title}")
     """
     Search for a paper on Sci-Hub using its title.
 
@@ -55,6 +54,7 @@ async def search_scihub_by_title(title: str) -> Dict[str, Any]:
             - status: Success or error status
             - error: Error message if search failed
     """
+    logging.info(f"Searching for paper with title: {title}")
     try:
         result = await asyncio.to_thread(search_paper_by_title, title)
         return result
@@ -63,7 +63,6 @@ async def search_scihub_by_title(title: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def search_scihub_by_keyword(keyword: str, num_results: int = 10) -> List[Dict[str, Any]]:
-    logging.info(f"Searching for papers with keyword: {keyword}, number of results: {num_results}")
     """
     Search for papers on Sci-Hub using a keyword.
 
@@ -83,6 +82,7 @@ async def search_scihub_by_keyword(keyword: str, num_results: int = 10) -> List[
             - status: Success or error status
             - error: Error message if search failed
     """
+    logging.info(f"Searching for papers with keyword: {keyword}, number of results: {num_results}")
     try:
         results = await asyncio.to_thread(search_papers_by_keyword, keyword, num_results)
         return results
@@ -91,34 +91,28 @@ async def search_scihub_by_keyword(keyword: str, num_results: int = 10) -> List[
 
 @mcp.tool()
 async def download_scihub_pdf(pdf_url: str, output_path: str) -> str:
-    logging.info(f"Attempting to download PDF from {pdf_url} to {output_path}")
     """
     Download a paper PDF from Sci-Hub.
 
     Args:
         pdf_url (str): The URL of the PDF to download. This should be a direct link to the PDF file,
                  typically obtained from a previous search result's 'pdf_url' field.
-        output_path (str): The file path where the downloaded PDF should be saved.
-                     Should include the filename with .pdf extension.
+        output_path (str): File path relative to the download directory (SCIHUB_DOWNLOAD_DIR,
+                     default ~/Downloads/scihub), e.g. "smith2020.pdf". Must end in .pdf,
+                     must stay inside that directory and must not overwrite an existing file.
 
     Returns:
-        str: A message indicating the download result:
-             - Success message with the output path if download was successful
-             - Failure message if download failed
-             - Error message with exception details if an error occurred
+        str: "PDF saved to <absolute path>" on success, or "Failed to download PDF: <reason>".
     """
+    logging.info(f"Attempting to download PDF from {pdf_url} to {output_path}")
     try:
-        success = await asyncio.to_thread(download_paper, pdf_url, output_path)
-        if success:
-            return f"PDF successfully downloaded to {output_path}"
-        else:
-            return f"Failed to download PDF to {output_path}"
+        path = await asyncio.to_thread(download_paper, pdf_url, output_path)
+        return f"PDF saved to {path}"
     except Exception as e:
-        return f"An error occurred while downloading PDF: {str(e)}"
+        return f"Failed to download PDF: {e}"
 
 @mcp.tool()
 async def get_paper_metadata(doi: str) -> Dict[str, Any]:
-    logging.info(f"Getting metadata for paper with DOI: {doi}")
     """
     Get metadata information for a paper using its DOI.
 
@@ -136,6 +130,7 @@ async def get_paper_metadata(doi: str) -> Dict[str, Any]:
             - status: Success or error status
             - error: Error message if retrieval failed
     """
+    logging.info(f"Getting metadata for paper with DOI: {doi}")
     try:
         # First search for the paper by DOI
         paper_info = await asyncio.to_thread(search_paper_by_doi, doi)
