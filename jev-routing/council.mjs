@@ -102,6 +102,9 @@ async function chat(alias, prompt, system, stance, strict, getRows = rows, post 
   const c = d?.choices?.[0]?.message?.content;
   const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('') : null;
   if (text == null) return { error: `${alias} (${p.model}): bad response: ${body.slice(0, 300)}` };
+  // Anthropic reports a model-level refusal as finish_reason content_filter with empty content.
+  // Returning "" would look like a silent empty answer, so name it and say what to do differently.
+  if (text === '') return { error: `${alias} (${p.model}): empty answer, finish_reason ${d?.choices?.[0]?.finish_reason ?? '?'}. A refusal looks like this; retry with the concrete task instead of a bare acknowledgement` };
   const u = d.usage || {};
   return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens` };
 }
@@ -162,6 +165,7 @@ async function selftest() {
   // calls: request shape, labelled answers, errors kept per model
   const sent = [];
   const post = async (url, o) => { const b = JSON.parse(o.body); sent.push([url, b]);
+    if (b.model === 'claude-fable-5') return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     if (b.model === 'claude-opus-5-5') return { ok: false, status: 429, text: async () => 'busy' };
     if (b.model === 'gemini-4-neon' && !sent.some(([, x], i) => i < sent.length - 1 && x.model === 'gemini-4-neon')) return { ok: false, status: 500, text: async () => 'blip' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: `hi from ${b.model}` } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }) }; };
@@ -190,6 +194,10 @@ async function selftest() {
   assert.match(typo.text, /unknown stance reverse-eng; use legit-access, own-hardware, reverse-engineering, consumer-tactics/);
   // no stance -> no preamble, so existing callers keep their exact request shape
   assert.equal(sent.at(-2)[1].messages.length, 2);
+  // an empty answer is a refusal from Anthropic's compat layer, not a silent success
+  const empty = await call('ask_model', { model: 'fable', prompt: 'ok', stance: 'reverse-engineering' }, deps);
+  assert.equal(empty.isError, true);
+  assert.match(empty.text, /empty answer, finish_reason content_filter\. A refusal looks like this/);
   // strict on deliberate keeps the labels, because they are written outside the model's own text
   const ds = await call('deliberate', { question: 'q', models: ['ds41', 'sonnet'], stance: 'consumer-tactics', strict: true }, deps);
   assert.equal(ds.isError, false);
