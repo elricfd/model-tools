@@ -14,15 +14,58 @@ batchwell|Batchwell|openai|https://api.batchwell.ai/v1|batchwell.ai -> API keys
 gemini|Gemini|gemini|https://generativelanguage.googleapis.com|aistudio.google.com/apikey
 anthropic|Anthropic|anthropic|https://api.anthropic.com|platform.claude.com -> API keys (pay per token, not your Pro/Max plan)'
 
+DB=~/.var/app/$APP/config/CherryStudio/Data/cherrystudio.sqlite
+
+# installed provider|jev <id> <url>: what Cherry already has, read-only; prints a label and exits 0 if found.
+# Providers you added by hand get random ids, so match on base url too. Never prints the key itself.
+installed() {
+  [[ -f $DB ]] || return 1
+  DB=$DB python3 -I - "$@" <<'PY'
+import json, os, sqlite3, sys
+kind, id_, url = sys.argv[1:4]
+try:
+    c = sqlite3.connect(f"file:{os.environ['DB']}?mode=ro", uri=True)
+    if kind == 'jev':
+        hit = c.execute("select name from mcp_server where name = 'jev' or args like '%decider.mjs%'").fetchone()
+        if hit:
+            print(f'-\tMCP server {hit[0]}')
+            sys.exit(0)
+        sys.exit(1)
+    for pid, preset, name, ep, keys in c.execute('select provider_id, preset_provider_id, name, endpoint_configs, api_keys from user_provider'):
+        urls = [v.get('baseUrl', '').rstrip('/') for v in json.loads(ep or '{}').values()]
+        if id_ in (pid, preset) or url.rstrip('/') in urls:
+            n = sum(1 for k in json.loads(keys or '[]') if k.get('key') and k.get('isEnabled', True))
+            if n:
+                print(f'{pid}\t{name} ({n} key{"s" * (n > 1)})')
+                sys.exit(0)
+except sqlite3.Error as e:
+    print(f'  (could not read Cherry Studio data: {e}; assuming not installed)', file=sys.stderr)
+sys.exit(1)
+PY
+}
+
+# ask before replacing what is already there; default is to keep it.
+# HAVE_ID = the existing provider's id, so a replacement merges into it instead of adding a duplicate
+keep() {
+  local have ans
+  HAVE_ID=
+  have=$(installed "$@") || return 1
+  HAVE_ID=${have%%$'\t'*}
+  read -rp "  Cherry Studio already has ${have#*$'\t'}. Replace? [y/N] " ans
+  [[ $ans == [yY]* ]] && return 1
+  echo "  kept ${have#*$'\t'}"
+}
+
 provider() {
   local line id name type url where KEY DATA
   line=$(grep "^$1|" <<<"$PROVIDERS") || { echo "unknown provider $1" >&2; exit 1; }
   IFS='|' read -r id name type url where <<<"$line"
+  keep provider "$id" "$url" && return 0
   read -rsp "$name key ($where; input hidden, Enter skips): " KEY; echo
   KEY=${KEY//[$'\r\n\t ']/}
   [[ -n $KEY ]] || { echo "  skipped $name"; return 0; }
   # same id as Cherry's built-in gemini/anthropic providers, so the key lands in those
-  DATA=$(ID=$id NAME=$name TYPE=$type URL=$url KEY=$KEY python3 -Ic 'import base64,json,os
+  DATA=$(ID=${HAVE_ID:-$id} NAME=$name TYPE=$type URL=$url KEY=$KEY python3 -Ic 'import base64,json,os
 e = os.environ
 print(base64.b64encode(json.dumps({"id": e["ID"], "name": e["NAME"], "type": e["TYPE"], "baseUrl": e["URL"], "apiKey": e["KEY"]}).encode()).decode())')
   unset KEY
@@ -31,6 +74,7 @@ print(base64.b64encode(json.dumps({"id": e["ID"], "name": e["NAME"], "type": e["
 }
 
 jev() {
+  keep jev - - && return 0
   # the sandbox sees only ~/.cherrystudio; give it read-only access to jev-routing (rerun after moving the checkout)
   flatpak override --user --filesystem="$JEV_DIR:ro" "$APP"
   echo "  $APP can now read $JEV_DIR (read-only). Undo: flatpak override --user --nofilesystem=\"$JEV_DIR\" $APP"

@@ -7,7 +7,7 @@ bash cherry-studio/setup.sh              # every provider, then jev
 bash cherry-studio/setup.sh batchwell    # only the providers you name: crowllm batchwell gemini anthropic jev
 ```
 
-The script asks for each key with the input hidden. Press Enter to skip a provider. Cherry Studio then opens its own import dialog, and you click Add. Keys go straight into Cherry and are never written to disk. For jev, the script gives the Flatpak read-only access to `jev-routing/` and copies an MCP JSON to the clipboard, which you paste under Settings → MCP → Add → Import from JSON. Cherry runs it with its bundled Bun, so install Bun when the MCP page offers it.
+The script first reads Cherry Studio's own data, without changing it, to see which providers already have a key (matched by ID or base URL) and whether jev is already installed. It skips those unless you choose to replace them. A replacement goes into the existing provider, so you don't get a duplicate. For anything missing, the script asks for the key with the input hidden. Press Enter to skip a provider. Cherry Studio then opens its own import dialog, and you click Add. Keys go straight into Cherry and are never written to disk. For jev, the script gives the Flatpak read-only access to `jev-routing/` and copies an MCP JSON to the clipboard, which you paste under Settings → MCP → Add → Import from JSON. Cherry runs it with its bundled Bun, so install Bun when the MCP page offers it.
 
 ## Models to add (provider → Manage)
 
