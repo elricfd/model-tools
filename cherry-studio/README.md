@@ -1,10 +1,10 @@
 # Cherry Studio setup
 
-One script sets up Cherry Studio (Flatpak, 2.2.6+) with DeepSeek V4.1 uncensored, Gemini 4 Neon, Claude Fable 5.2 and jev:
+One script sets up Cherry Studio (Flatpak, 2.2.6+) with DeepSeek V4.1 uncensored, Gemini 4 Neon, Claude Fable 5.2, SubQ Savant, jev and council:
 
 ```bash
-bash cherry-studio/setup.sh              # every provider, then jev
-bash cherry-studio/setup.sh batchwell    # only the providers you name: crowllm batchwell gemini anthropic subq jev
+bash cherry-studio/setup.sh              # every provider, then jev and council
+bash cherry-studio/setup.sh batchwell    # only the ones you name: crowllm batchwell gemini anthropic subq jev council
 ```
 
 The script first reads Cherry Studio's own data, without changing it, to see which providers already have a key (matched by ID or base URL) and whether jev is already installed. It skips those unless you choose to replace them. A replacement goes into the existing provider, so you don't get a duplicate. For anything missing, the script asks for the key with the input hidden. Press Enter to skip a provider. Cherry Studio then opens its own import dialog, and you click Add. Keys go straight into Cherry and are never written to disk. For jev, the script gives the Flatpak read-only access to `jev-routing/` and copies an MCP JSON to the clipboard, which you paste under Settings → MCP → Add → Import from JSON. Cherry runs it with its bundled Bun, so install Bun when the MCP page offers it.
@@ -23,6 +23,8 @@ The script first reads Cherry Studio's own data, without changing it, to see whi
 
 CrowLLM lists only `claude-fable-5`, not 5.2, so Fable 5.2 needs an Anthropic API key.
 
+**CrowLLM's Claude models add a hidden prompt of about 70K tokens to every call.** A one-word request to `claude-sonnet-5-5` was billed 70,271 input tokens. The same request to Gemini Neon or DeepSeek used about 30 (measured 2026-12-03). That's roughly $0.14 per Sonnet call before your own text. Use an Anthropic key for Claude where you can.
+
 SubQ Savant always reasons and only accepts temperature 1. In any Cherry Studio assistant that uses it, turn the temperature setting off (or set it to 1), and don't set thinking to "off". Either one makes SubQ return `400 unsupported_value`. SubQ keeps prompts and completions for up to 60 days unless you ask them for zero data retention.
 
 ## What the subscriptions do and don't cover
@@ -37,6 +39,40 @@ Cherry can't switch models by itself. jev decides, and you switch with `@model` 
 
 > Before choosing between materially different routes, retrying a failed approach, or proposing a consequential action, call jev_decide. If it returns status unavailable, decide yourself.
 > When I ask "which model?", call jev_decide with options: ds41 = DeepSeek V4.1 Flash uncensored (cheap, no refusals, routine and sensitive-topic work); neon = Gemini 4 Neon (mid-tier coding, knowledge and science work); opus = Claude Opus 5.5 (hard reasoning, design, debugging); fable = Claude Fable 5.2 (extreme, long-horizon work only, 2x Opus cost). Tell me the choice and the probabilities.
+
+## Attach a repo (Agents only)
+
+Normal assistant chats only take attachments. To give a model a whole folder, use an **Agent** (Cherry Studio runs agents on a built-in Claude Code engine, with file, search and shell tools):
+
+1. Give the Flatpak access to the repo once (read-write, so the agent can edit), then quit Cherry Studio completely and start it again:
+   ```bash
+   flatpak override --user --filesystem=$HOME/path/to/repo com.cherry_ai.CherryStudio
+   ```
+2. Open **Agents** and start a conversation. Below the message box, click **Select work directory** (it shows **No work directory** until you pick one), then **Add new work directory**, and pick the repo.
+
+Keep repos where they normally live, not under `~/.var/app/com.cherry_ai.CherryStudio`. That's Cherry Studio's private app data, and resetting or uninstalling the app with its data deletes it.
+
+## DeepSeek V4.1 as the router (council)
+
+`council` is an MCP server (`jev-routing/council.mjs`) that lets the chat's own model call the others. Install it with `bash cherry-studio/setup.sh council`. It reads the keys Cherry Studio already has (read-only), so there's nothing extra to configure, and tool descriptions mark any model without a key as unavailable.
+
+- `ask_model(model, prompt)` hands one self-contained step to another model.
+- `deliberate(question, models)` puts one question to 2 or more models in parallel and returns every answer, labelled.
+
+Model names: `ds41` (Batchwell, falling back to CrowLLM), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Anthropic key first, then CrowLLM), and `fable` (Anthropic `claude-fable-5-2`, or `claude-fable-5` on CrowLLM).
+
+Set up an assistant or agent with **DeepSeek V4.1 uncensored (Batchwell)** as its model, turn on the **council** server (and **jev** if you want), and use this as its prompt:
+
+> You are the router. You run on DeepSeek V4.1 uncensored, the only model here that never refuses.
+> For each request:
+> 1. Do every part that needs uncensored reasoning yourself, in full.
+> 2. Split the rest into steps. For each step, choose the cheapest model that will do it well and call ask_model with a self-contained prompt, because the other model sees nothing else. Use savant for anything that needs huge context, sonnet or neon for ordinary work, opus for hard reasoning or review, and fable only for extreme problems.
+> 3. For judgment calls, design choices or anything high-stakes, call deliberate with the question and 2 to 4 models. Compare the answers, say where they disagree and why, and give your verdict.
+> 4. Send other models only work they can do as asked; keep anything they would refuse.
+> 5. When choosing between materially different routes, call jev_decide if it's available.
+> 6. Finish with which model did which step, then the combined result.
+
+In an Agent with a work directory, DeepSeek reads the repo with its own tools and passes the relevant files or excerpts to the other models in its prompts.
 
 ## Other providers explored (2026-12-03, vendor pages, not verified)
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cherry Studio (flatpak) setup: API providers through Cherry's own cherrystudio:// import link, jev as an MCP server.
-#   bash cherry-studio/setup.sh                 -> every provider, then jev
-#   bash cherry-studio/setup.sh crowllm jev     -> only the ones named (crowllm batchwell gemini anthropic subq jev)
+#   bash cherry-studio/setup.sh                 -> every provider, then jev and council
+#   bash cherry-studio/setup.sh crowllm jev     -> only the ones named (crowllm batchwell gemini anthropic subq jev council)
 # Keys are read hidden and never written to disk or history; each one opens Cherry's import dialog: click Add.
 # (A key is briefly visible in this machine's process list while xdg-open runs.)
 set -euo pipefail
@@ -26,18 +26,19 @@ import json, os, sqlite3, sys
 kind, id_, url = sys.argv[1:4]
 try:
     c = sqlite3.connect(f"file:{os.environ['DB']}?mode=ro", uri=True)
-    if kind == 'jev':
-        hit = c.execute("select name from mcp_server where name = 'jev' or args like '%decider.mjs%'").fetchone()
+    if kind == 'mcp':  # id_ = server name, url = the script it runs
+        hit = c.execute('select name from mcp_server where name = ? or args like ?', (id_, f'%{url}%')).fetchone()
         if hit:
             print(f'-\tMCP server {hit[0]}')
             sys.exit(0)
         sys.exit(1)
-    for pid, preset, name, ep, keys in c.execute('select provider_id, preset_provider_id, name, endpoint_configs, api_keys from user_provider'):
+    for pid, preset, name, ep, keys, on in c.execute('select provider_id, preset_provider_id, name, endpoint_configs, api_keys, is_enabled from user_provider'):
         urls = [v.get('baseUrl', '').rstrip('/') for v in json.loads(ep or '{}').values()]
         if id_ in (pid, preset) or url.rstrip('/') in urls:
             n = sum(1 for k in json.loads(keys or '[]') if k.get('key') and k.get('isEnabled', True))
             if n:
-                print(f'{pid}\t{name} ({n} key{"s" * (n > 1)})')
+                off = '' if on else ', but the provider is switched OFF: turn it on in Settings -> Model Provider'
+                print(f'{pid}\t{name} ({n} key{"s" * (n > 1)}{off})')
                 sys.exit(0)
 except sqlite3.Error as e:
     print(f'  (could not read Cherry Studio data: {e}; assuming not installed)', file=sys.stderr)
@@ -78,34 +79,52 @@ print(base64.b64encode(json.dumps({"id": e["ID"], "name": e["NAME"], "type": e["
   else echo "  $name has no key yet: Add wasn't clicked or the import failed. Rerun: bash $0 $id"; fi
 }
 
-jev() {
-  keep jev - - && return 0
-  # the sandbox sees only ~/.cherrystudio; give it read-only access to jev-routing (rerun after moving the checkout)
+# the sandbox sees only its own data; give it read-only access to jev-routing, where jev and council live
+# (rerun after moving the checkout). Flatpak applies grants at sandbox start, so a running Cherry needs a restart.
+grant() {
+  flatpak override --user --show "$APP" 2>/dev/null | grep -qF "$JEV_DIR" && return 0
   flatpak override --user --filesystem="$JEV_DIR:ro" "$APP"
   echo "  $APP can now read $JEV_DIR (read-only). Undo: flatpak override --user --nofilesystem=\"$JEV_DIR\" $APP"
-  # flatpak applies filesystem grants at sandbox start; a running Cherry can't see the folder and jev closes at once
   if flatpak ps --columns=application 2>/dev/null | grep -qx "$APP"; then
     read -rp "  Quit Cherry Studio completely (tray icon too) and start it again, then press Enter. "
   fi
-  local KEY=${TYPESAFE_API_KEY:-}
-  [[ -n $KEY ]] || { read -rsp "TypeSafe (jev) key (input hidden): " KEY; echo; }
-  [[ -n $KEY ]] || { echo "  no key; jev skipped"; return 0; }
-  local JSON
-  JSON=$(DIR=$JEV_DIR KEY=$KEY python3 -Ic 'import json,os
-print(json.dumps({"mcpServers": {"jev": {"name": "jev", "type": "stdio", "command": "bun",
-  "args": [os.environ["DIR"] + "/decider.mjs", "jev"], "env": {"TYPESAFE_API_KEY": os.environ["KEY"]}}}}, indent=2))')
+}
+
+# paste_mcp <name> <json>: hand the user an MCP config for Cherry's Import from JSON
+paste_mcp() {
   if command -v wl-copy >/dev/null; then
-    wl-copy <<<"$JSON"; echo "  jev MCP JSON (with your key) is on the clipboard."
+    wl-copy <<<"$2"; echo "  $1 MCP JSON is on the clipboard."
   else
-    echo "$JSON"
+    echo "$2"
   fi
-  echo "  Cherry Studio -> Settings -> MCP: install Bun if it offers, then Add -> Import from JSON -> paste -> enable 'jev'."
+  echo "  Cherry Studio -> Settings -> MCP: install Bun if it offers, then Add -> Import from JSON -> paste -> enable '$1'."
   read -rp "  Press Enter when done. "
   command -v wl-copy >/dev/null && wl-copy --clear || true
 }
 
-[[ $# -gt 0 ]] || set -- crowllm batchwell gemini anthropic subq jev
+jev() {
+  keep mcp jev decider.mjs && return 0
+  grant
+  local KEY=${TYPESAFE_API_KEY:-}
+  [[ -n $KEY ]] || { read -rsp "TypeSafe (jev) key (input hidden): " KEY; echo; }
+  [[ -n $KEY ]] || { echo "  no key; jev skipped"; return 0; }
+  paste_mcp jev "$(DIR=$JEV_DIR KEY=$KEY python3 -Ic 'import json,os
+print(json.dumps({"mcpServers": {"jev": {"name": "jev", "type": "stdio", "command": "bun",
+  "args": [os.environ["DIR"] + "/decider.mjs", "jev"], "env": {"TYPESAFE_API_KEY": os.environ["KEY"]}}}}, indent=2))')"
+}
+
+# council needs no keys of its own: it reads the provider keys Cherry already has
+council() {
+  keep mcp council council.mjs && return 0
+  grant
+  paste_mcp council "$(DIR=$JEV_DIR python3 -Ic 'import json,os
+print(json.dumps({"mcpServers": {"council": {"name": "council", "type": "stdio", "command": "bun",
+  "args": [os.environ["DIR"] + "/council.mjs"], "timeout": 600, "longRunning": True}}}, indent=2))')"
+  echo "  Then give an assistant or agent DeepSeek V4.1 as its model and the router prompt from cherry-studio/README.md."
+}
+
+[[ $# -gt 0 ]] || set -- crowllm batchwell gemini anthropic subq jev council
 for x in "$@"; do
-  if [[ $x == jev ]]; then jev; else provider "$x"; fi
+  case $x in jev) jev ;; council) council ;; *) provider "$x" ;; esac
 done
 echo "Done. In each provider: Manage -> add the models listed in cherry-studio/README.md."
