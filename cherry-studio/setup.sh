@@ -82,6 +82,10 @@ jev() {
   # the sandbox sees only ~/.cherrystudio; give it read-only access to jev-routing (rerun after moving the checkout)
   flatpak override --user --filesystem="$JEV_DIR:ro" "$APP"
   echo "  $APP can now read $JEV_DIR (read-only). Undo: flatpak override --user --nofilesystem=\"$JEV_DIR\" $APP"
+  # flatpak applies filesystem grants at sandbox start; a running Cherry can't see the folder and jev closes at once
+  if flatpak ps --columns=application 2>/dev/null | grep -qx "$APP"; then
+    read -rp "  Quit Cherry Studio completely (tray icon too) and start it again, then press Enter. "
+  fi
   local KEY=${TYPESAFE_API_KEY:-}
   [[ -n $KEY ]] || { read -rsp "TypeSafe (jev) key (input hidden): " KEY; echo; }
   [[ -n $KEY ]] || { echo "  no key; jev skipped"; return 0; }
