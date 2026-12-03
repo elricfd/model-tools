@@ -4,7 +4,7 @@ One script sets up Cherry Studio (Flatpak, 2.2.6+) with DeepSeek V4.1 uncensored
 
 ```bash
 bash cherry-studio/setup.sh              # every provider, then jev
-bash cherry-studio/setup.sh batchwell    # only the providers you name: crowllm batchwell gemini anthropic jev
+bash cherry-studio/setup.sh batchwell    # only the providers you name: crowllm batchwell gemini anthropic subq jev
 ```
 
 The script first reads Cherry Studio's own data, without changing it, to see which providers already have a key (matched by ID or base URL) and whether jev is already installed. It skips those unless you choose to replace them. A replacement goes into the existing provider, so you don't get a duplicate. For anything missing, the script asks for the key with the input hidden. Press Enter to skip a provider. Cherry Studio then opens its own import dialog, and you click Add. Keys go straight into Cherry and are never written to disk. For jev, the script gives the Flatpak read-only access to `jev-routing/` and copies an MCP JSON to the clipboard, which you paste under Settings → MCP → Add → Import from JSON. Cherry runs it with its bundled Bun, so install Bun when the MCP page offers it.
@@ -19,8 +19,11 @@ The script first reads Cherry Studio's own data, without changing it, to see whi
 | Gemini 4 Neon | CrowLLM | `gemini-4-neon`, `gemini-4-neon-thinking` | CrowLLM credits |
 | Claude Fable 5.2 | Anthropic | `claude-fable-5-2` | 8 / 40 |
 | Claude Opus 5.5 (cheaper fallback) | Anthropic or CrowLLM | `claude-opus-5-5` | 4 / 20 (Anthropic) |
+| SubQ Savant 1.4 (4M context, preview) | SubQ | `subq-savant-1.4` | 0.10 / 0.50 (cached input 0.01) |
 
 CrowLLM lists only `claude-fable-5`, not 5.2, so Fable 5.2 needs an Anthropic API key.
+
+SubQ Savant always reasons and only accepts temperature 1. In any Cherry Studio assistant that uses it, turn the temperature setting off (or set it to 1), and don't set thinking to "off". Either one makes SubQ return `400 unsupported_value`. SubQ keeps prompts and completions for up to 60 days unless you ask them for zero data retention.
 
 ## What the subscriptions do and don't cover
 

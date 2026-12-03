@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cherry Studio (flatpak) setup: API providers through Cherry's own cherrystudio:// import link, jev as an MCP server.
 #   bash cherry-studio/setup.sh                 -> every provider, then jev
-#   bash cherry-studio/setup.sh crowllm jev     -> only the ones named (crowllm batchwell gemini anthropic jev)
+#   bash cherry-studio/setup.sh crowllm jev     -> only the ones named (crowllm batchwell gemini anthropic subq jev)
 # Keys are read hidden and never written to disk or history; each one opens Cherry's import dialog: click Add.
 # (A key is briefly visible in this machine's process list while xdg-open runs.)
 set -euo pipefail
@@ -12,7 +12,8 @@ JEV_DIR=$(cd "$(dirname "$0")/../jev-routing" && pwd)
 PROVIDERS='crowllm|CrowLLM|openai|https://crowllm.com/v1|crowllm.com dashboard
 batchwell|Batchwell|openai|https://api.batchwell.ai/v1|batchwell.ai -> API keys
 gemini|Gemini|gemini|https://generativelanguage.googleapis.com|aistudio.google.com/apikey
-anthropic|Anthropic|anthropic|https://api.anthropic.com|platform.claude.com -> API keys (pay per token, not your Pro/Max plan)'
+anthropic|Anthropic|anthropic|https://api.anthropic.com|platform.claude.com -> API keys (pay per token, not your Pro/Max plan)
+subq|SubQ|openai|https://api.subq.ai/v1|console.subq.ai/api-keys'
 
 DB=~/.var/app/$APP/config/CherryStudio/Data/cherrystudio.sqlite
 
@@ -103,7 +104,7 @@ print(json.dumps({"mcpServers": {"jev": {"name": "jev", "type": "stdio", "comman
   command -v wl-copy >/dev/null && wl-copy --clear || true
 }
 
-[[ $# -gt 0 ]] || set -- crowllm batchwell gemini anthropic jev
+[[ $# -gt 0 ]] || set -- crowllm batchwell gemini anthropic subq jev
 for x in "$@"; do
   if [[ $x == jev ]]; then jev; else provider "$x"; fi
 done
