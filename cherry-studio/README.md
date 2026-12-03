@@ -44,11 +44,14 @@ Cherry can't switch models by itself. jev decides, and you switch with `@model` 
 
 Normal assistant chats only take attachments. To give a model a whole folder, use an **Agent** (Cherry Studio runs agents on a built-in Claude Code engine, with file, search and shell tools):
 
-1. Give the Flatpak access to the repo once (read-write, so the agent can edit), then quit Cherry Studio completely and start it again:
-   ```bash
-   flatpak override --user --filesystem=$HOME/path/to/repo com.cherry_ai.CherryStudio
-   ```
-2. Open **Agents** and start a conversation. Below the message box, click **Select work directory** (it shows **No work directory** until you pick one), then **Add new work directory**, and pick the repo.
+1. Open **Agents** and start a conversation.
+2. Below the message box, click **Select work directory** (it shows **No work directory** until you pick one), then **Add new work directory**, and pick the repo.
+
+Cherry Studio's file picker goes through Flatpak's folder-sharing service (the document portal), so picking the folder gives the app read-write access with no terminal step. The agent then sees it under a path like `/run/user/1000/doc/…/repo`. If the agent says the work directory is inaccessible, or git is slow through that shared path, grant the real path once and fully restart Cherry Studio (quit from the tray, not just close the window):
+
+```bash
+flatpak override --user --filesystem=$HOME/path/to/repo com.cherry_ai.CherryStudio
+```
 
 Keep repos where they normally live, not under `~/.var/app/com.cherry_ai.CherryStudio`. That's Cherry Studio's private app data, and resetting or uninstalling the app with its data deletes it.
 
