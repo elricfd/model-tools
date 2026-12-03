@@ -69,8 +69,12 @@ provider() {
 e = os.environ
 print(base64.b64encode(json.dumps({"id": e["ID"], "name": e["NAME"], "type": e["TYPE"], "baseUrl": e["URL"], "apiKey": e["KEY"]}).encode()).decode())')
   unset KEY
-  xdg-open "cherrystudio://providers/api-keys?v=1&data=$DATA"
-  read -rp "  Cherry Studio is showing '$name' ($url): click Add, then press Enter here. "
+  # a second Cherry instance starts, hands the link to the running one and exits; its Chromium noise is not ours
+  xdg-open "cherrystudio://providers/api-keys?v=1&data=$DATA" >/dev/null 2>&1
+  read -rp "  Cherry Studio is showing an import dialog for '$name' (check behind this window): click Add, then press Enter here. "
+  [[ -n $HAVE_ID ]] && return 0  # a replaced key can't be told apart from the old one here
+  if installed provider "$id" "$url" >/dev/null; then echo "  saved $name"
+  else echo "  $name has no key yet: Add wasn't clicked or the import failed. Rerun: bash $0 $id"; fi
 }
 
 jev() {
