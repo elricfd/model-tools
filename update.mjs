@@ -10,8 +10,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import assert from 'node:assert';
 
-const NAME = 'claude-tools-update';
-const LABEL = 'com.claude-tools.update';
+const NAME = 'model-tools-update';
+const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
@@ -83,8 +83,8 @@ export function update(o = {}) {
   const repo = o.repo ?? import.meta.dirname;
   const git = o.git ?? realGit;
   const home = o.home ?? homedir();
-  const log = o.log ?? fileLogger(o.logPath ?? join(home, '.claude-tools-update.log'));
-  const statePath = o.statePath ?? join(home, '.claude-tools-update.json');
+  const log = o.log ?? fileLogger(o.logPath ?? join(home, '.model-tools-update.log'));
+  const statePath = o.statePath ?? join(home, '.model-tools-update.json');
   const lockPath = o.lockPath ?? join(tmpdir(), `${NAME}.lock`);
   const tests = o.tests ?? TESTS;
   const runTest = o.runTest ?? realTest;
@@ -201,8 +201,8 @@ const plist = (node, script) => `<?xml version="1.0" encoding="UTF-8"?>
 `;
 
 const units = (node, script) => ({
-  service: `[Unit]\nDescription=claude-tools auto-update check\n\n[Service]\nType=oneshot\nExecStart="${unitEsc(node)}" "${unitEsc(script)}"\n`,
-  timer: `[Unit]\nDescription=claude-tools auto-update every 6 hours\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=6h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`,
+  service: `[Unit]\nDescription=model-tools auto-update check\n\n[Service]\nType=oneshot\nExecStart="${unitEsc(node)}" "${unitEsc(script)}"\n`,
+  timer: `[Unit]\nDescription=model-tools auto-update every 6 hours\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=6h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`,
 });
 
 const cronLine = (node, script) => `0 */6 * * * ${cronQ(node)} ${cronQ(script)} ${MARK}`;
@@ -306,13 +306,13 @@ function manage(action, dry) {
   const code = act(plan(os, action, env, cron), dry ? dryIo : realIo);
   if (action === 'status') {
     let tail = [];
-    try { tail = readFileSync(join(homedir(), '.claude-tools-update.log'), 'utf8').split('\n').filter(Boolean).slice(-5); } catch { /* no log yet */ }
+    try { tail = readFileSync(join(homedir(), '.model-tools-update.log'), 'utf8').split('\n').filter(Boolean).slice(-5); } catch { /* no log yet */ }
     console.log(tail.length ? `last log lines:\n${tail.join('\n')}` : 'no log yet');
   }
   return code;
 }
 
-// ---------- selftest (offline; temp dirs only, never ~/.claude-tools-update.*, the real log or scheduler) ----------
+// ---------- selftest (offline; temp dirs only, never ~/.model-tools-update.*, the real log or scheduler) ----------
 
 function selftest() {
   // (a) installers
@@ -345,9 +345,9 @@ function selftest() {
   assert.deepEqual(plan('darwin', 'uninstall', sp).map((s) => s.run ?? s.rm), [['launchctl', 'bootout', `gui/501/${LABEL}`], `/home/u/Library/LaunchAgents/${LABEL}.plist`]);
   assert.deepEqual(plan('darwin', 'status', sp)[0].run, ['launchctl', 'print', `gui/501/${LABEL}`]);
   const lin = plan('linux', 'install', sp);
-  assert.deepEqual(lin.map((s) => s.w ?? s.run), ['/home/u/.config/systemd/user/claude-tools-update.service', '/home/u/.config/systemd/user/claude-tools-update.timer',
-    ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', 'claude-tools-update.timer']]);
-  assert.deepEqual(plan('linux', 'status', sp)[0].run, ['systemctl', '--user', 'list-timers', 'claude-tools-update.timer']);
+  assert.deepEqual(lin.map((s) => s.w ?? s.run), ['/home/u/.config/systemd/user/model-tools-update.service', '/home/u/.config/systemd/user/model-tools-update.timer',
+    ['systemctl', '--user', 'daemon-reload'], ['systemctl', '--user', 'enable', '--now', 'model-tools-update.timer']]);
+  assert.deepEqual(plan('linux', 'status', sp)[0].run, ['systemctl', '--user', 'list-timers', 'model-tools-update.timer']);
   assert.deepEqual(plan('linux', 'install', sp, true), [{ cron: 'add', line }]);
   // act() against a fake io: crontab merge goes through `crontab -`, ignore:true steps do not fail the run
   const calls = [];
