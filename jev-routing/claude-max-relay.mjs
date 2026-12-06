@@ -6,6 +6,7 @@
 // (429 rate_limit_error on every model, no ratelimit headers, while the CLI answers in 1.1 s).
 // Inside Cherry's sandbox the binary lives on the host, hence flatpak-spawn --host; set CLAUDE_BIN to override.
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import assert from 'node:assert';
 
 const args = process.argv.slice(2);
@@ -18,6 +19,9 @@ const TIMEOUT = Number(arg('timeout', 600)) * 1000;
 const HOST = !process.env.CLAUDE_BIN && spawnSync('which', ['claude']).status !== 0;
 const BIN = process.env.CLAUDE_BIN ?? 'claude';
 const wrap = HOST ? ['flatpak-spawn', '--host'] : [];
+// Cherry's sandbox cwd is a portal path that disappears mid-run, and Claude Code refuses to start from a
+// directory that no longer exists, so every run gets a stable one
+const CWD = process.env.CLAUDE_CWD ?? homedir();
 // Cherry exports the address with literal single quotes, which GLib reads as transport "'unix"
 const bus = () => (process.env.DBUS_SESSION_BUS_ADDRESS ?? 'unix:path=/run/flatpak/bus').replace(/^'|'$/g, '');
 const ENV = { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus() };
@@ -35,7 +39,7 @@ export function run({ model, messages }) {
   const { sys, prompt } = split(messages);
   const argv = [...wrap, BIN, '-p', '--model', model, '--output-format', 'json'];
   if (sys) argv.push('--append-system-prompt', sys);
-  const r = spawnSync(argv[0], argv.slice(1), { input: prompt, timeout: TIMEOUT, env: ENV, maxBuffer: 32 << 20, encoding: 'utf8' });
+  const r = spawnSync(argv[0], argv.slice(1), { input: prompt, timeout: TIMEOUT, env: ENV, cwd: CWD, maxBuffer: 32 << 20, encoding: 'utf8' });
   // a model-level refusal exits 1 with a valid payload, stop_reason "refusal" and 0 output tokens, which is
   // the empty answer ROUTING.md measures; only a run with no parseable json is a transport failure
   let d;
@@ -92,12 +96,12 @@ Bun.serve({
           usage: { input_tokens: r.usage.prompt_tokens, output_tokens: r.usage.completion_tokens },
           ...(r.refusal ? { refusal: r.refusal } : {}),
         });
-      } catch (e) { return Response.json({ type: 'error', error: { type: 'api_error', message: e.message } }, { status: e.status ?? 502 }); }
+      } catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ type: 'error', error: { type: 'api_error', message: e.message } }, { status: e.status ?? 502 }); }
     }
     if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const b = await req.json();
       try { return Response.json(run({ model: b.model, messages: b.messages ?? [] })); }
-      catch (e) { return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
+      catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
     }
     return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });
   },
