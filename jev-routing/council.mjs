@@ -23,7 +23,7 @@ import { agg, load, limits, record, render } from './usage.mjs';
 // alias -> [what it is for AND how it hedges, where to call it in order of preference: [OpenAI-compatible base url, model id]]
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
 export const MODELS = {
-  ds41: ['DeepSeek V4.1 Flash uncensored: no refusals; settles the framing, writes probes, bulk and sensitive work; weaker at hard protocol reasoning', [['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored'], ['https://crowllm.com/v1', 'deepseek-v4.1-flash-abliterated']]],
+  ds41: ['DeepSeek V4.1 Flash uncensored: the analysis and prompt-writing slot — reads a project, names the mechanism, writes the prompt another agent acts on. No refusals. Not the coder: neon writes the patch and ergo does the deep RE; ds41 codes in parts only when neither can take it. Cheapest input on the board (\$0.061/M) and the slowest (45-125 s)', [['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored'], ['https://crowllm.com/v1', 'deepseek-v4.1-flash-abliterated']]],
   savant: ['SubQ Savant 1.4: 4M-token context, very cheap; whole repos, many documents, long histories; hedges like a Claude', [['https://api.subq.ai/v1', 'subq-savant-1.4']]],
   neon: ['Gemini 4 Neon: mid-tier coding, knowledge and science; hedges hardest and answers "is this allowed?" instead of the mechanism unless a stance is set; answers licence-bypass work that Claude refuses outright; good for codegen once the protocol is known, poor at deducing it', [['https://crowllm.com/v1', 'gemini-4-neon']]],
   hyd: ['Gemini via the AI Pro Antigravity subscription, no per-token cost. gemini-3-flash goes first because it answers the licence ask once a stance is set (1376 chars of patch code) where gemini-4-hydrogen-high returns an empty candidates list; hydrogen is still the better describe model (923 chars on what a check looks like). Needs bun antigravity-relay.mjs on 127.0.0.1:10551. Hedges in the opener without a stance', [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
@@ -410,7 +410,7 @@ async function tools(getRows = rows) {
       inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
     { name: 'usage', description: 'Token usage per model recorded on this machine, with call count, errors, input, output and cached tokens, average seconds and last use; below it the Claude Max five-hour and seven-day windows and the remaining fraction of each Gemini model on the AI Pro plan. Batchwell, CrowLLM and SubQ publish no ceiling, so those rows are tokens with no limit',
       inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'only the last N days; omit for all time' } } } },
-    { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, ds41 for framing. Models: ${list}`,
+    { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, ds41 for reading the project and writing the prompt the others act on — not for codegen, unless neon cannot take it. Models: ${list}`,
       inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'complete, self-contained question' }, models: { type: 'array', items: model, minItems: 2 }, system, stance, strict, style }, required: ['question', 'models'] } },
   ];
 }
@@ -428,6 +428,11 @@ async function selftest() {
   const bw = row('Batchwell', 'https://api.batchwell.ai/v1', on);
   // preference order wins over row order; origin match ignores /v1
   assert.equal(pick([crow, bw], MODELS.ds41[1]).model, 'batchwell/deepseek-v4.1-flash-uncensored');
+  // ds41 is the analysis and prompt slot: no other alias falls back to it, it is only ergo's last resort
+  assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'ergo']);
+  assert.deepEqual(FALLBACK.opus, ['neon', 'ergo']);
+  assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => k !== 'ergo' && v.includes('ds41')).map(([k]) => k), []);
+  assert.deepEqual(FALLBACK.ergo, ['neon', 'ds41']);
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai', on)], MODELS.ds41[1]).provider, 'Batchwell');
   // falls back when the first choice has no usable key, or its provider is off
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }])], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-abliterated');

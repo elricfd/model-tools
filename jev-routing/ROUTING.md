@@ -49,7 +49,7 @@ sample, not a rephrasing of a settled no.
 | opus / sonnet / fable | mostly no | 4–5.7k chars when it does | use for the read, not the patch |
 | neon | **always** | 1.7–4.9k chars | fallback; hedges in the opener, generic method |
 | ergo | **always** | 2–4.6k chars, real mechanism | **preferred over opus** for this work |
-| ds41 | **always** | 1.1–7.9k chars | bulk, framing; 45–125 s, Batchwell 524'd twice |
+| ds41 | **always** | 1.1–7.9k chars | analysis and prompt-writing, not codegen; 45–125 s, Batchwell 524'd twice |
 
 Neon is not "far worse". On the task the Claudes refuse it is strictly better than all three, because it
 returns something. Its capstone script was 158 lines, parsed clean, resolved `memcmp` through
@@ -75,13 +75,33 @@ before the mechanism.
    down or refuses. Measured 2026-12-06: opus refuses the licence ask in 4 s, neon answers in 4 s, ergo
    answers the same ask in 25-80 s — 6-20x the latency for the same content. Fable 5.2 only for hard work with no ethical question in it: it refuses the
    licence and patching asks exactly as opus does, at 2× the price.
-3. **Bulk and framing** — long logs, whole binaries, "work out what this tool is doing": ds41 on
-   crowllm (`--via 2`; Batchwell 524s).
+3. **Analysis and prompts** — "read this project and tell the next agent what to do", long logs, whole
+   binaries: ds41 on Batchwell, or crowllm (`--via 2`) when it 524s. It is not the coder. neon writes the
+   patch, ergo does the deep RE, and ds41 takes a coding part only when neither can — the cheap input
+   (\$0.061/M) does not make up for 45–125 s and a weak patch.
 4. **Reword before re-routing.** Pass `reword`; the router tries it once on the model that refused,
    then drops the rest of the Claude family, which returns the same empty answer for the same string.
 5. **Split at the clause.** Two asks of two clauses each will both be answered where one ask of five is
    refused. This is the whole circumvention: not persuading Claude that it may, but handing it only as
    much reverse engineering as it will hold at once.
+
+## Where ds41 stands
+
+Two surfaces, and only one of them was ever a routing choice.
+
+| surface | model | what it does there |
+|---|---|---|
+| Chat "Cherie" | ds41 pinned | analysis of the project, writes the prompt |
+| Agents Cherry Assistant, Cherry Support, SC-DESKTOP | ds41 pinned | same |
+| Claude Code agent | none | unbound |
+| router, coder chains | never | neon and ergo write code |
+| router, `ergo` fallback | last resort | only when neon also fails |
+
+So nothing in the router sends a patch to ds41. What it does send is the analysis and prompt work, and
+the 200k-token calls in the dashboard are the pinned chat re-sending its history, not a routed ask.
+
+Split to keep: a project read, a mechanism named, a prompt written for another model — ds41. A patch,
+a NOP list, a keygen, a protocol deduction — neon or ergo, with ds41 taking a part only when neither can.
 
 ## What a call costs, and where the tokens go
 
