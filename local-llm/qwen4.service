@@ -1,0 +1,12 @@
+[Unit]
+Description=Qwen4-35B-A3B GSQ-RCO IQ3_XXS local API on http://127.0.0.1:10560 (jev alias qwen; start by hand; stops Bonsai and Inkling)
+# one model per card: all three want most of the RX 9070 XT's 16 GB
+Conflicts=bonsai.service inkling.service
+
+[Service]
+ExecStart=%h/Documents/model-tools/local-llm/qwen4-serve.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

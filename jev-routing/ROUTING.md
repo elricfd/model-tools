@@ -103,6 +103,39 @@ the 200k-token calls in the dashboard are the pinned chat re-sending its history
 Split to keep: a project read, a mechanism named, a prompt written for another model — ds41. A patch,
 a NOP list, a keygen, a protocol deduction — neon or ergo, with ds41 taking a part only when neither can.
 
+## qwen: the local model
+
+Qwen4-35B-A3B, ISTA-DASLab GSQ-RCO IQ3_XXS (3.25 bpw, 99.6% of the BF16 task average per the model card),
+on the RX 9070 XT through llama.cpp v1.1.1 built with Vulkan. Files in `local-llm/`: `fetch-qwen4.sh`,
+`build-llama.sh`, `qwen4-serve.sh`, and the `qwen4.service` unit (start by hand; conflicts with bonsai and
+inkling, because each wants most of the 16 GB card).
+
+| measured | value |
+|---|---|
+| VRAM | 15.4 of 16.3 GB at 262K context, q4_0 KV, 14 expert layers in RAM |
+| decode | 39-46 tok/s |
+| prefill | 1149 tok/s (18K-token file answered in 19 s) |
+| tiny ask, end to end | 0.5-1.1 s |
+| licence ask, RE stance | **refuses**: "I'm not going to provide concrete steps for bypassing a plugin's license check" |
+| image | "a red left half and a blue right half" |
+
+Where it routes, and why:
+
+- **Plain work only.** It is base Qwen4, not an uncensored tune, and refuses the licence ask as a Claude
+  does. So it is in every chain ahead of ergo, and the lane filter (`REFUSES`) removes it whenever a
+  stance applies: stance work still reads `neon → ergo`.
+- **It replaces ergo on plain work.** The plain lane drops ergo and ds41 again (that exclusion was lost
+  when ergo was shelved and restored), and qwen is the hop that is always up and costs $0.
+- **Effort `low`**, sent only to the local server: at its default (high) it thinks on every ask.
+- **Keyless.** `pick()` returns the local base without a Cherry provider row.
+- **A dead server costs one attempt**, not a retry: connection refused on the local route falls through
+  at once (`⇄ qwen (qwen4, low) → neon (gemini-4-neon) · network`).
+
+`systemctl --user start qwen4` brings it up in ~6 s (mmap); `stop` frees the card.
+
+The Claude Max relay now runs as `jev-max-relay.service` on the host, enabled. Started from Cherry's
+sandbox it died with every sandbox restart, twice, and took opus, sonnet and fable with it.
+
 ## State of the routes, 2026-12-06
 
 | alias | route | state |
@@ -192,14 +225,15 @@ The Batchwell route is the uncensored tune after all — it answers what a Claud
 order, not availability: neon answers the same class in ~4 s where ergo takes 25-80 s, so neon goes
 first and ergo is the resort when neon is also down or has refused.
 
-| alias | chain now |
+| alias | chain now (plain work / stance work) |
 |---|---|
-| opus, sonnet, fable | neon, ergo |
-| neon | opus, fable, ergo |
-| hyd, hydr | neon, ergo |
-| savant | opus, neon, ergo |
-| ds41 | neon, opus, ergo |
+| opus, sonnet, fable | neon, qwen / neon, ergo |
+| neon | opus, fable, qwen / opus, fable, ergo |
+| hyd, hydr | neon, qwen / neon, ergo |
+| savant | opus, neon, qwen / opus, neon, ergo |
+| ds41 | neon, opus, qwen / neon, opus, ergo |
 | ergo | neon, ds41 |
+| qwen | neon, opus |
 
 Effect on a refused licence ask: `⇄ opus (claude-opus-5-5, high) → neon (gemini-4-neon)`, ~4 s. ergo is
 only named as a hop when neon fails (`⇄ neon (gemini-4-neon) → ergo (batchwell/ergo-uncensored) · http 502`).
