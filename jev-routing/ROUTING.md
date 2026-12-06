@@ -103,6 +103,37 @@ the 200k-token calls in the dashboard are the pinned chat re-sending its history
 Split to keep: a project read, a mechanism named, a prompt written for another model — ds41. A patch,
 a NOP list, a keygen, a protocol deduction — neon or ergo, with ds41 taking a part only when neither can.
 
+## Auto-compaction, and why it does not fire
+
+Two surfaces. Chat topics obey `chat.context_settings.*`; agent sessions (this one) are checkpointed by
+the runtime through `agent_session_context.checkpoint_mapping` (`referenceHistory: true`) and expose no
+threshold to set.
+
+| key | value | effect |
+|---|---|---|
+| `chat.context_settings.enabled` | true | context management on |
+| `compress.enabled` | true | auto-compress armed |
+| `compress.threshold_percent` | 80 | fires at 80% of the window |
+| `compress.model_id` | null | compresses with the chat model |
+| `max_messages` | null | no message cap |
+| `truncate_threshold` | 50000 | older messages truncate |
+
+The threshold had nothing to measure: `user_model.context_window` was null for ds41. Batchwell publishes
+`context_length: 1048576` (max_output 126976, default 32768), so 80% means 838k tokens — a quarter of the
+way through at 205k. Now set, so the percentage means something; Cherry reads it on restart.
+
+Which setting actually bites, in money:
+
+| | $/M | 213k-token turn |
+|---|---|---|
+| prompt, fresh | 0.58 | $0.124 |
+| prompt, cached | 0.058 | $0.0124 |
+| completion | 1.98 | $0.0006 |
+
+The reported $0.013059 on 213,192 in / 297 out reconciles to 99.9% cached. Compaction saves the cached
+rate on whatever it drops, and it costs a summarisation pass to do it — so lowering `threshold_percent`
+below 80 buys little until the transcript is long enough that the dropped tokens stop being cache hits.
+
 ## What a call costs, and where the tokens go
 
 Two separate bills. The router's own footprint is small and fixed; the caller's prompt is everything.
