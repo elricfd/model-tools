@@ -90,14 +90,19 @@ export function toOpenAI(r, model) {
 }
 
 // think level is carried by the model id suffix in the agy client, so honour it here too
+const LEVELS = new Set(['low', 'medium', 'high', 'xhigh']);
 const thinking = (model) => ({ '-high': 'high', '-low': 'low', '-medium': 'medium' })[Object.keys({ '-high': 1, '-low': 1, '-medium': 1 }).find((s) => model.endsWith(s))] ?? null;
+// a caller-supplied level wins over the suffix, so the field is not silently dropped; xhigh maps onto
+// thinkingConfig, which measured the same as -high (1748/1442 vs 1859/1277 output tokens on a describe
+// ask), so the suffix alone is enough and this is only for an explicit override
+export const want = (v) => (LEVELS.has(String(v ?? '').toLowerCase()) ? String(v).toLowerCase() : null);
 
 // --- upstream ----------------------------------------------------------------
-export async function complete({ model, messages, maxTokens }) {
+export async function complete({ model, messages, maxTokens, effort }) {
   const tok = await token();
   const proj = await project(tok);
   const { contents, systemInstruction } = toGemini(messages);
-  const level = thinking(model);
+  const level = want(effort) ?? thinking(model);
   const body = {
     model, project: proj, user_prompt_id: crypto.randomUUID(),
     request: {
@@ -118,6 +123,20 @@ export async function complete({ model, messages, maxTokens }) {
   return toOpenAI(JSON.parse(raw).response ?? JSON.parse(raw), model);
 }
 
+// the plan's own ceiling, per Gemini model: remainingFraction with a resetTime. Readable only through
+// this relay because the access token lives here; generateContent answers 429 while this says 0.98 left,
+// so a 429 on this route is a tier problem rather than a spent quota
+export async function quota() {
+  const tok = await token();
+  const res = await fetch(`${BASE}:retrieveUserQuota`, {
+    method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json', 'user-agent': UA },
+    body: '{}',
+  });
+  const d = await res.json();
+  if (!res.ok) throw new Error(`retrieveUserQuota ${res.status}: ${JSON.stringify(d).slice(0, 300)}`);
+  return d.buckets ?? [];
+}
+
 export async function models() {
   const tok = await token();
   const res = await fetch(`${BASE}:fetchAvailableModels`, {
@@ -136,6 +155,11 @@ if (SELFTEST) {
   assert.deepEqual(g.contents.map((c) => c.role), ['user', 'model', 'user']);
   assert.equal(thinking('gemini-3.1-pro-high'), 'high');
   assert.equal(thinking('gemini-3.1-pro'), null);
+  // an explicit level beats the id suffix; an unknown one leaves the suffix in charge
+  assert.equal(want('xhigh'), 'xhigh');
+  assert.equal(want('HIGH'), 'high');
+  assert.equal(want('turbo'), null);
+  assert.equal(want(undefined) ?? thinking('gemini-4-hydrogen-high'), 'high');
   assert.equal(toOpenAI({ candidates: [{ content: { parts: [{ text: 'a' }, { text: 'b' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2 } }, 'm').choices[0].message.content, 'ab');
   assert.equal(toOpenAI({ candidates: [{ content: { parts: [{ text: '' }] }, finishReason: 'SAFETY' }] }, 'm').choices[0].finish_reason, 'content_filter');
   console.log('selftest ok');
@@ -151,9 +175,10 @@ Bun.serve({
     if (u.pathname === '/healthz') return Response.json({ ok: true });
     try {
       if (u.pathname === '/v1/models' || u.pathname === '/models') return Response.json({ data: await models() });
+      if (u.pathname === '/v1/quota') return Response.json({ buckets: await quota() });
       if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
         const b = await req.json();
-        return Response.json(await complete({ model: b.model, messages: b.messages ?? [], maxTokens: b.max_tokens }));
+        return Response.json(await complete({ model: b.model, messages: b.messages ?? [], maxTokens: b.max_tokens, effort: b.reasoning_effort }));
       }
       return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });
     } catch (e) {

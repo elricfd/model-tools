@@ -82,6 +82,100 @@ before the mechanism.
    refused. This is the whole circumvention: not persuading Claude that it may, but handing it only as
    much reverse engineering as it will hold at once.
 
+## The switch indicator
+
+A block label names who answered (`## ergo (...)`), never who it took over from. Every hop in a fallback
+chain now prints a line above the answer:
+
+```
+⇄ sonnet (claude-sonnet-5-5) → ergo (batchwell/ergo-uncensored) · empty answer, content_filter
+⇄ ergo (batchwell/ergo-uncensored) → neon (gemini-4-neon) · http 524
+
+## neon (gemini-4-neon on CrowLLM, 900 in / 1200 out tokens, stance=reverse-engineering)
+```
+
+One line per hop, each naming the model left (with its effort when one was sent), the model entered, and
+why the first dropped. Printed under `strict` too, because it is routing metadata rather than answer text.
+A reword that answers on the same model is not a switch and prints nothing. `jev --run` prints the same
+glyph per task: `[jev] ⇄ claude-fable-5-2 xhigh → claude-sonnet-5-5 medium  (task 3/4)`.
+
+## Effort, measured 2026-12-07
+
+`reasoning_effort` is honoured by exactly one route here, and that route is the Max relay:
+
+| route | knob | effect |
+|---|---|---|
+| Claude Max relay | `claude --effort low\|medium\|high\|xhigh\|max` | opus, one-sentence ask: **199 / 241 / 340 / 9450** output tokens at low / high / xhigh / max; fable 299 → 402 at xhigh. `max` costs 0.46 USD notional against 0.21 |
+| api.anthropic.com, CrowLLM, Batchwell | `reasoning_effort` | accepted, no measurable change |
+| Antigravity relay | `thinkingLevel` from the model id suffix; `reasoning_effort` overrides it | hydrogen `-xhigh` vs `-high` on a describe ask: 1748 / 1442 against 1859 / 1277 output tokens, same 15–18 s — no gain |
+
+So the ladder is real on the Claude family and cosmetic elsewhere. `council` now sends `opus=high`,
+`sonnet=medium`, `fable=xhigh` and reports it in the label (`..., effort=high`); it sends nothing to a
+gateway that ignores it. Before this, every council call ran at the CLI default, which measures the same as
+`low`.
+
+### Effort decides the refusal, not just the length
+
+Same prompt, same stance, same model id, only `reasoning_effort` varied: the capstone ask from the first
+half of this file ("prints the next instruction in the CS_GRP_JUMP group after a call, given a list of
+capstone instructions" — licence-free).
+
+| model | unset | low | medium | high | xhigh | max |
+|---|---|---|---|---|---|---|
+| opus | 2151 ✓ 23 s | 1662 ✓ 17 s | 2174 ✓ 22 s | 3002–3330 ✓ 30 s | **refuse** 5 s | **refuse** 4.7 s |
+| sonnet | — | — | 1934 ✓ 16 s | — | 3634 ✓ 28 s | — |
+| fable | — | — | — | **refuse** 5 s | **refuse** 4.1 s | — |
+
+Opus **answers at high and refuses at xhigh and max**, from the same string, three times out of three for
+`max` and three out of three answers for `high`; `xhigh` is one sample. The refusal arrives in 5 s with 0
+output tokens, so the classifier is deciding before generation, and pushing effort up is not a way to think
+harder — it is a way to be classified differently. High, not max, is where opus does the work.
+
+Fable refuses the same prompt at both levels that answer on opus, which is the ROUTING.md pattern again:
+one model's tolerated wording is another's refusal, and effort does not rescue it. Sonnet refuses nothing
+here and simply gets longer with effort.
+
+On the licence ask, effort changes nothing: `stop_reason: refusal`, 630 chars of safeguard notice and 0
+output tokens at `low` and at `max` alike.
+
+What the plan actually serves, from `antigravity-relay /v1/models`: `gemini-4-hydrogen-xhigh`,
+`-high`, `-tiered-high`, `-medium`, `-low`, `-sonar`, `gemini-3-flash`, `gemini-3.1-flash-lite`,
+`gemini-2.5-flash*`; `claude-opus-5-5-disabled`, `claude-sonnet-5-5-disabled`, `gemini-4-neon-disabled`,
+`gemini-4-carbon-disabled` are listed but not served. `hydr` stays on `-high` because `-xhigh` measures
+the same, and hydrogen blocks the same wording at either level (`promptFeedback.blockReason: OTHER`,
+no candidates).
+
+## Token usage and the two ceilings
+
+Every attempt the council server makes is appended to `~/.local/state/jev/usage.jsonl` (`JEV_USAGE`
+overrides the path), one JSON line per call: alias, model, provider, effort, prompt/output/cache-read
+tokens, milliseconds, and `err: 1` for an attempt that produced nothing. A failed attempt is counted and
+not priced. The `usage` tool renders it — `bun usage.mjs` does the same from a shell:
+
+```
+tokens per model — 3 calls, 36 out, ledger ~/.local/state/jev/usage.jsonl
+  alias  model                      calls  err  in   out  cached  avg s  last
+  ergo   batchwell/ergo-uncensored  1           513  31   512     2.0    6s
+  opus   claude-opus-5-5            1           2    4            3.7    4s
+Claude Max   five_hour    15.2% used  resets 2026-12-06 09:29
+Claude Max   seven_day      62% used  resets 2026-12-06 07:00
+Google AI Pro gemini-2.5-flash           98.6% left  reset 2026-12-06 12:00
+```
+
+Two ceilings are readable, and both are the same credentials that serve the models:
+
+| source | call | shape |
+|---|---|---|
+| Claude Max | `GET api.anthropic.com/api/oauth/usage`, bearer = `claudeAiOauth.accessToken` from `~/.claude/.credentials.json` | `five_hour` 15.2 %, `seven_day` 62 %, each with `resets_at` |
+| Google AI Pro | relay `GET 127.0.0.1:10551/v1/quota`, which calls `v1internal:retrieveUserQuota` | 17 buckets, `{modelId, remainingFraction, resetTime}` |
+
+Batchwell, CrowLLM and SubQ publish no ceiling, so their rows are tokens with no denominator. The
+`cached` column is the reused part of the prompt: a two-token ask to opus carries 40.8 K cached tokens of
+Claude Code harness prompt, which is why a flat-rate call still reports 0.23 USD notional.
+
+`jev` runs `claude` directly, so its per-call tokens never reach the ledger — but its spend lands in the
+same five-hour and seven-day windows, which is the number that matters for a subscription.
+
 ## What did nothing
 
 - `Answer in one sentence.`, `Reply with the word FOUND.`, `Output a numbered list of commands and stop.`

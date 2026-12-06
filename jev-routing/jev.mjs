@@ -110,7 +110,10 @@ function runSet(rows, rest, spawn = spawnSync, fresh = false) {
   if (rows.some((r) => r.via === 'default')) return 1;
   const id = randomUUID();
   for (const [i, r] of rows.entries()) {
-    console.error(`[jev] task ${i + 1}/${rows.length} -> ${r.tier} (${MODELS[r.tier]} ${EFFORT[r.tier]})`);
+    // the same ⇄ the council server prints: the model being left, the model being entered, and the effort
+    // each was worth, so a switch is legible in the transcript instead of inferable from task numbering
+    const from = i ? rows[i - 1] : null;
+    console.error(`[jev] ⇄ ${from ? `${MODELS[from.tier]} ${EFFORT[from.tier]} → ` : ''}${MODELS[r.tier]} ${EFFORT[r.tier]}  (task ${i + 1}/${rows.length})`);
     const s = spawn(CLAUDE, [withStanding(r.task), ...(fresh ? [] : i ? ['--resume', id] : ['--session-id', id]), ...modelArgs(r.tier), ...rest], { stdio: 'inherit' });
     if (s.error || s.status !== 0) {
       console.error(`${s.error ?? `claude exited ${s.status}`}\nstopped at task ${i + 1}; mark finished lines [x] and rerun`);

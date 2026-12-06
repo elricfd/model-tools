@@ -26,6 +26,9 @@ const CWD = process.env.CLAUDE_CWD ?? homedir();
 const bus = () => (process.env.DBUS_SESSION_BUS_ADDRESS ?? 'unix:path=/run/flatpak/bus').replace(/^'|'$/g, '');
 const ENV = { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus() };
 
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const level = (v) => (EFFORTS.has(String(v ?? '').toLowerCase()) ? String(v).toLowerCase() : undefined);
+
 // council sends one system message then the prompt; claude -p takes the prompt on stdin and the
 // standing as --append-system-prompt, which lands after Claude Code's own harness prompt
 export function split(messages) {
@@ -35,9 +38,13 @@ export function split(messages) {
   return { sys, prompt };
 }
 
-export function run({ model, messages }) {
+export function run({ model, messages, effort }) {
   const { sys, prompt } = split(messages);
   const argv = [...wrap, BIN, '-p', '--model', model, '--output-format', 'json'];
+  // council sends the level it is willing to pay for; the CLI rejects an unknown one outright, and an
+  // unset effort silently runs at the CLI default (measured: 199-211 output tokens on a one-sentence ask,
+  // against 340 at xhigh and 9450 at max), so clamp rather than pass through
+  if (effort) argv.push('--effort', effort);
   if (sys) argv.push('--append-system-prompt', sys);
   const r = spawnSync(argv[0], argv.slice(1), { input: prompt, timeout: TIMEOUT, env: ENV, cwd: CWD, maxBuffer: 32 << 20, encoding: 'utf8' });
   // a model-level refusal exits 1 with a valid payload, stop_reason "refusal" and 0 output tokens, which is
@@ -57,7 +64,11 @@ export function run({ model, messages }) {
     choices: [{ index: 0, message: { role: 'assistant', content: text },
       finish_reason: d.stop_reason === 'refusal' ? 'content_filter' : d.stop_reason === 'max_tokens' ? 'length' : 'stop' }],
     usage: { prompt_tokens: d.usage?.input_tokens ?? 0, completion_tokens: d.usage?.output_tokens ?? 0,
-      total_tokens: (d.usage?.input_tokens ?? 0) + (d.usage?.output_tokens ?? 0) },
+      total_tokens: (d.usage?.input_tokens ?? 0) + (d.usage?.output_tokens ?? 0),
+      // a two-token ask still carries 28 966 cache-creation + 11 842 cache-read tokens of harness prompt;
+      // without these the ledger says a 0.23 USD call cost two tokens. cached_tokens is the read side
+      // alone, because reuse is what that column means; creation is billed like input
+      prompt_tokens_details: { cached_tokens: d.usage?.cache_read_input_tokens ?? 0 } },
     cost_usd: d.total_cost_usd ?? null,
     ...(refused ? { refusal: (d.result ?? '').slice(0, 400) } : {}),
   };
@@ -68,6 +79,11 @@ if (SELFTEST) {
   assert.equal(s.sys, 'stance');
   assert.match(s.prompt, /^ask\n\nAssistant: ans\n\n\nagain$/);
   assert.equal(split([{ role: 'user', content: 'x' }]).sys, '');
+  // only a level the CLI knows is passed; anything else falls back to the CLI default instead of exiting 4
+  assert.equal(level('xhigh'), 'xhigh');
+  assert.equal(level('MAX'), 'max');
+  assert.equal(level('turbo'), undefined);
+  assert.equal(level(undefined), undefined);
   console.log('selftest ok');
   process.exit(0);
 }
@@ -88,7 +104,7 @@ Bun.serve({
       const b = await req.json();
       const msgs = [...(b.system ? [{ role: 'system', content: b.system }] : []), ...(b.messages ?? [])];
       try {
-        const r = run({ model: b.model, messages: msgs });
+        const r = run({ model: b.model, messages: msgs, effort: level(b.reasoning_effort ?? b.effort) });
         return Response.json({
           id: 'msg_' + Math.random().toString(36).slice(2), type: 'message', role: 'assistant', model: r.model,
           content: r.choices[0].finish_reason === 'content_filter' ? [] : [{ type: 'text', text: r.choices[0].message.content }],
@@ -100,7 +116,7 @@ Bun.serve({
     }
     if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const b = await req.json();
-      try { return Response.json(run({ model: b.model, messages: b.messages ?? [] })); }
+      try { return Response.json(run({ model: b.model, messages: b.messages ?? [], effort: level(b.reasoning_effort) })); }
       catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
     }
     return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });

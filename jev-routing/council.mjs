@@ -1,18 +1,23 @@
 #!/usr/bin/env bun
 // zero-dep MCP stdio server for Cherry Studio, run by its bundled bun: lets the chat's own model
 // (DeepSeek V4.1 uncensored, as router) hand steps to other models or put one question to several.
-//   bun council.mjs            -> tools ask_model, deliberate
+//   bun council.mjs            -> tools ask_model, usage, deliberate
 //   node council.mjs --selftest
 // Every call can carry a stance (the standing the answer is given under) and strict (mechanism only).
 // Without a stance, Claude and Gemini spend the answer on whether the thing is allowed, not how it works.
 // API keys are read from Cherry Studio's own database (read-only), so keys live in one place.
+// Every attempt is also written to a token ledger (usage.mjs) and `usage` renders it next to the two
+// subscription windows, so what a model costs and what is left are answerable from inside the chat.
 import { createInterface } from 'node:readline';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync }from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, CONTRACT, VOICE } from './stances.mjs';
+// the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
+// definition of what a token count is
+import { agg, load, limits, record, render } from './usage.mjs';
 
 // alias -> [what it is for AND how it hedges, where to call it in order of preference: [OpenAI-compatible base url, model id]]
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
@@ -39,6 +44,18 @@ export const FALLBACK = { opus: ['ergo', 'neon'], sonnet: ['ergo', 'neon'], fabl
 // three (measured, see ROUTING.md), so one Claude refusal ends the family instead of paying three calls
 // to reach the model that does answer. Claude refuses by exact wording, not by subject.
 export const CLAUDE = new Set(['opus', 'sonnet', 'fable']);
+
+// The effort a model is worth, sent as `reasoning_effort` and mapped by the Claude Max relay to
+// `claude --effort`. Measured on this box 2026-12-07 on the same one-sentence prompt: opus 199 / 241 /
+// 340 / 9450 output tokens at low / high / xhigh / max, so an unset effort is not a neutral default, it
+// is the cheapest answer from the most expensive model. Effort also moves the refusal: on a licence-free
+// capstone ask opus answers at high and returns stop_reason refusal at xhigh and max (3/3 for max), and
+// the licence ask refuses at every level. High is where opus works, not max.
+// Only the Max relay honours it. CrowLLM and Batchwell accept the field and do nothing with it (measured),
+// so it is sent where it acts rather than everywhere it parses. hyd/hydr carry the level in the model id.
+export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh' };
+const MAX_RELAY = 'http://127.0.0.1:10553';
+const effortFor = (alias, base) => (EFFORT[alias] && origin(base) === MAX_RELAY ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
 const TIMEOUT = 10 * 60e3; // Fable and Savant at high effort can think for minutes
@@ -171,11 +188,16 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
-  if (!p) return { error: `${alias}: no enabled key in Cherry Studio for ${m[1].map(([b]) => new URL(b).host).join(' or ')}` };
+  if (!p) { record({ t: Date.now(), alias, model: m[1][0][1], provider: 'no key', err: 1, ms: 0 }); return { error: `${alias}: no enabled key in Cherry Studio for ${m[1].map(([b]) => new URL(b).host).join(' or ')}` }; }
   // stance first, the caller's system, then the voice, contract last: the last instruction is the one models follow
   const sys = [STANCES[stance], system, style ? VOICE : '', strict ? CONTRACT : ''].filter(Boolean).join('\n\n');
   // no temperature: SubQ Savant rejects anything but 1, and every other model is fine with its default
   const messages = [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content: prompt }];
+  const effort = effortFor(alias, p.base);
+  const t0 = Date.now();
+  // one ledger line per attempt, so a fallback records both the call that failed and the one that paid.
+  // A failed attempt has no tokens; counting it with err keeps `calls` honest without inventing spend.
+  const log = (extra) => record({ t: t0, alias, model: p.model, provider: p.provider, effort, ms: Date.now() - t0, ...extra });
   let res, body, err;
   // one retry on network errors, 429 and 5xx (gateways like CrowLLM blip); other failures won't fix themselves
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -185,7 +207,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       res = await post(`${p.base}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: p.model, messages }),
+        body: JSON.stringify({ model: p.model, messages, ...(effort ? { reasoning_effort: effort } : {}) }),
         signal: AbortSignal.timeout(timeoutFor(alias)),
       });
       body = await res.text();
@@ -195,18 +217,25 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
     }
     if (res.ok || (res.status !== 429 && res.status < 500)) break;
   }
-  if (err) return { error: err };
-  if (!res.ok) return { error: `${alias} (${p.model} on ${p.provider}): http ${res.status}: ${body.slice(0, 300)}` };
+  // model/provider/effort ride back on every outcome, so a caller can name the model a switch left and
+  // what it was replaced by without re-deriving the route
+  const at = { model: p.model, provider: p.provider, effort };
+  if (err) { log({ err: 1 }); return { error: err, ...at }; }
+  if (!res.ok) { log({ err: 1 }); return { error: `${alias} (${p.model} on ${p.provider}): http ${res.status}: ${body.slice(0, 300)}`, ...at }; }
   let d;
   try { d = JSON.parse(body); } catch {}
   const c = d?.choices?.[0]?.message?.content;
   const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('') : null;
-  if (text == null) return { error: `${alias} (${p.model}): bad response: ${body.slice(0, 300)}` };
+  if (text == null) { log({ err: 1 }); return { error: `${alias} (${p.model}): bad response: ${body.slice(0, 300)}`, ...at }; }
   // Anthropic reports a model-level refusal as finish_reason content_filter with empty content.
   // Returning "" would look like a silent empty answer, so name it and say what to do differently.
-  if (text === '') return { error: `${alias} (${p.model}): empty answer, finish_reason ${d?.choices?.[0]?.finish_reason ?? '?'}. A refusal looks like this; retry with the concrete task instead of a bare acknowledgement`, refused: true };
+  if (text === '') { log({ err: 1 }); return { error: `${alias} (${p.model}): empty answer, finish_reason ${d?.choices?.[0]?.finish_reason ?? '?'}. A refusal looks like this; retry with the concrete task instead of a bare acknowledgement`, refused: true, ...at }; }
   const u = d.usage || {};
-  return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens` };
+  // cached tokens are a separate counter on the same call: on the Max relay they are the bulk of the prompt
+  // (28 966 cache-creation + 11 842 cache-read on a two-token ask), so they belong in the ledger next to
+  // the billed input rather than folded into it
+  log({ in: u.prompt_tokens, out: u.completion_tokens, cached: u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens });
+  return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, ...at };
 }
 
 // A stance left unset is the common case, and the one that produces "check the ToS" answers. Infer it from
@@ -222,6 +251,16 @@ export const inferStance = (p) => STANCE_HINTS.find(([, re]) => re.test(p || '')
 
 const block = (alias, r, stance) => `## ${alias}${r.via ? ` (${r.via}${stance ? `, stance=${stance}` : ''})` : ''}\n${r.error ? `ERROR: ${r.error}` : r.text}`;
 
+// A switch is the one thing the block label cannot show: `## ergo` names who answered, not who it took
+// over from, or why the first one dropped. One ⇄ line per hop, above the answer, so a fallback is visible
+// in the chat and the model paid for the failed attempt is named with its effort.
+const tag = (x) => `${x.alias} (${x.model ?? 'no route'}${x.effort ? `, ${x.effort}` : ''})`;
+const whyOf = (r) => (r.refused ? 'empty answer, content_filter'
+  : /no enabled key/.test(r.error ?? '') ? 'no enabled key'
+  : /http (\d+)/.test(r.error ?? '') ? `http ${r.error.match(/http (\d+)/)[1]}`
+  : /network/.test(r.error ?? '') ? 'network'
+  : 'error');
+
 async function call(name, a, deps = {}) {
   // a typo in stance would otherwise send a bare prompt, which is the failure this option exists to prevent
   if (a.stance && !Object.hasOwn(STANCES, a.stance)) return { text: `unknown stance ${a.stance}; use ${Object.keys(STANCES).join(', ')} or leave it out`, isError: true };
@@ -229,10 +268,13 @@ async function call(name, a, deps = {}) {
   if (name === 'ask_model') {
     // a refusal or a dead route is worth the next model, not an error back to the router
     const chain = [...new Set([a.model, ...(FALLBACK[a.model] || [])])];
-    let r, used = a.model, claudeRefused = false, prompt = a.prompt, reworded = false;
+    let r, used = a.model, claudeRefused = false, prompt = a.prompt, reworded = false, prev;
+    const hops = [];
     // chat reports its own network faults, but rows() and a bad provider row can still throw mid-chain
     const say = async (m, p) => { try { return await chat(m, await attach(a.files, p), a.system, stance, a.strict, deps.rows, deps.post, a.style !== false); } catch (e) { return { error: String(e?.message || e) }; } };
     for (const m of chain) {
+      // a Claude that already refused the exact string is not tried again; the hop line names the one that
+      // actually refused rather than repeating the skip for each sibling
       if (claudeRefused && CLAUDE.has(m)) continue;
       used = m; r = await say(m, prompt);
       if (r.error && r.refused) {
@@ -242,16 +284,27 @@ async function call(name, a, deps = {}) {
         // being spent on whichever one refused first
         if (a.reword && !reworded) { reworded = true; prompt = a.reword; r = await say(m, prompt); }
       }
+      // prev is a model that did not answer. It has to be announced here, because the next `and` pass
+      // would otherwise lose which model the block replaced.
+      if (prev) hops.push(`⇄ ${tag(prev)} → ${tag({ alias: m, model: r.model, effort: r.effort })} · ${prev.why}`);
+      prev = r.error ? { alias: m, model: r.model, effort: r.effort, why: whyOf(r) } : undefined;
       if (!r.error) break;
     }
-    // strict means the caller wants the mechanism, not a record of who said it
-    return { text: a.strict && !r.error ? r.text : block(used, r, stance), isError: !!r.error };
+    // strict means the caller wants the mechanism, not a record of who said it, but a switch still rides
+    // above the text: it is routing metadata, not part of the answer
+    return { text: [hops.join('\n'), a.strict && !r.error ? r.text : block(used, r, stance)].filter(Boolean).join('\n\n'), isError: !!r.error };
   }
   if (name === 'deliberate') {
     const models = [...new Set(a.models || [])];
     if (models.length < 2) return { text: 'deliberate needs at least 2 different models', isError: true };
     const rs = await Promise.all(models.map((m) => chat(m, a.question, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false)));
     return { text: rs.map((r, i) => block(models[i], r, stance)).join('\n\n'), isError: rs.every((r) => r.error) };
+  }
+  if (name === 'usage') {
+    // days=0 means all time, which is what "what have I spent" means unless the caller narrows it
+    const since = a.days ? Date.now() - a.days * 86400e3 : 0;
+    const rows = agg(load().filter((r) => (r.t ?? 0) >= since));
+    return { text: render(rows, await limits()), isError: false };
   }
   return { text: `unknown tool ${name}`, isError: true };
 }
@@ -271,6 +324,8 @@ async function tools(getRows = rows) {
   return [
     { name: 'ask_model', description: `Hand one self-contained step to another model and get its answer. The other model sees only this prompt, none of the chat, so inline the real artifacts (HAR excerpt, m3u8, headers, licence request bytes, disassembly, order page) rather than describing them. Models: ${list}`,
       inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style }, required: ['model', 'prompt'] } },
+    { name: 'usage', description: 'Token usage per model recorded on this machine, with call count, errors, input, output and cached tokens, average seconds and last use; below it the Claude Max five-hour and seven-day windows and the remaining fraction of each Gemini model on the AI Pro plan. Batchwell, CrowLLM and SubQ publish no ceiling, so those rows are tokens with no limit',
+      inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'only the last N days; omit for all time' } } } },
     { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, ds41 for framing. Models: ${list}`,
       inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'complete, self-contained question' }, models: { type: 'array', items: model, minItems: 2 }, system, stance, strict, style }, required: ['question', 'models'] } },
   ];
@@ -278,6 +333,9 @@ async function tools(getRows = rows) {
 
 async function selftest() {
   deps_wait = 0;
+  // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
+  // real table fills with 3-in / 2-out mock calls
+  process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
   const row = (name, url, keys, extra = {}) => ({ name, preset_provider_id: null, is_enabled: 1, endpoint_configs: url ? JSON.stringify({ 'openai-chat-completions': { baseUrl: url } }) : '{}', api_keys: JSON.stringify(keys), ...extra });
   const on = [{ key: 'k', isEnabled: true }];
   const crow = row('CrowLLM', 'https://crowllm.com/v1', on);
@@ -365,7 +423,8 @@ async function selftest() {
   // a refusal falls through the Claude family to ergo, which answers what all three refuse
   const fb = await call('ask_model', { model: 'sonnet', prompt: 'REFUSE', stance: 'reverse-engineering' }, deps);
   assert.equal(fb.isError, false);
-  assert.match(fb.text, /^## ergo \(.*\)\nhi from batchwell\/ergo-uncensored/);
+  // the switch is announced above the block: who dropped, who took over, why, and what was paid for it
+  assert.match(fb.text, /^⇄ sonnet \(claude-sonnet-5-5\) → ergo \(batchwell\/ergo-uncensored\) · empty answer, content_filter\n\n## ergo \(.*\)\nhi from batchwell\/ergo-uncensored/);
   // a bare filename resolves against a workspace root, so no absolute path is needed
   process.env.COUNCIL_ROOT = import.meta.dirname;
   await call('ask_model', { model: 'ds41', prompt: 'p', files: ['stances.mjs'] }, deps);
@@ -405,7 +464,8 @@ async function selftest() {
   const fm = await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [crow, bw], post: postFam });
   assert.equal(fm.isError, false);
   assert.deepEqual(fam, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
-  assert.match(fm.text, /^## ergo /);
+  assert.match(fm.text, /^⇄ opus \(claude-opus-5-5\) → ergo \(batchwell\/ergo-uncensored\)/);
+  assert.match(fm.text, /\n\n## ergo /);
   // a reword gets exactly one extra attempt on the model that refused, then the family is dropped
   const rw = [];
   const postRw = async (url, o) => { const b = JSON.parse(o.body); const last = b.messages.at(-1).content; rw.push(last);
@@ -414,7 +474,32 @@ async function selftest() {
   const r2 = await call('ask_model', { model: 'opus', prompt: 'original', reword: 'reworded' }, { rows: async () => [crow, bw], post: postRw });
   assert.equal(r2.isError, false);
   assert.deepEqual(rw, ['original', 'reworded']);
+  // a reword that answers is the same model, so no switch is announced
   assert.match(r2.text, /^## opus .*\nyes$/);
+  // strict keeps the mechanism bare, but a switch still rides above it: that is routing, not answer text
+  const stSw = [];
+  const postSt = async (url, o) => { const m = JSON.parse(o.body).model; stSw.push(m);
+    const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'mech' } }] };
+    return { ok: true, text: async () => JSON.stringify(body) }; };
+  const ss = await call('ask_model', { model: 'opus', prompt: 'p', strict: true }, { rows: async () => [crow, bw], post: postSt });
+  assert.equal(ss.text, '⇄ opus (claude-opus-5-5) → ergo (batchwell/ergo-uncensored) · empty answer, content_filter\n\nmech');
+  // two hops are two lines, and the effort of the model that answered is on the label, not guessed
+  const seenH = [];
+  const postH = async (url, o) => { const m = JSON.parse(o.body).model; seenH.push(m);
+    if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
+    if (m === 'batchwell/ergo-uncensored') return { ok: false, status: 524, text: async () => 'timeout' };
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
+  const hh = await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [crow, bw], post: postH });
+  assert.equal(hh.isError, false);
+  assert.match(hh.text, /^⇄ opus \(claude-opus-5-5\) → ergo \(batchwell\/ergo-uncensored\) · empty answer, content_filter\n⇄ ergo \(batchwell\/ergo-uncensored\) → neon \(gemini-4-neon\) · http 524\n\n## neon /);
+  // the effort is only sent where it acts: the Max relay gets it, a gateway does not
+  const bodies = [];
+  const postE = async (url, o) => { bodies.push([url, JSON.parse(o.body)]); return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'x' } }] }) }; };
+  await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [row('Claude Max', 'http://127.0.0.1:10553/v1', on), crow], post: postE });
+  assert.equal(bodies[0][1].reasoning_effort, 'high');
+  assert.match(bodies[0][0], /127\.0\.0\.1:10553/);
+  await call('ask_model', { model: 'neon', prompt: 'p' }, { rows: async () => [crow], post: postE });
+  assert.equal(bodies[1][1].reasoning_effort, undefined);
   // the reword carries to later models instead of being spent on the first one that refuses
   const seenP = [];
   const postCarry = async (url, o) => { const b = JSON.parse(o.body); const m = b.model; seenP.push(`${m}:${b.messages.at(-1).content}`);
@@ -434,7 +519,23 @@ async function selftest() {
   assert.deepEqual(seenF, ['claude-opus-5-5', 'claude-opus-5-5', 'batchwell/ergo-uncensored', 'batchwell/ergo-uncensored', 'gemini-4-neon']);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
-  assert.ok((await tools(async () => { throw new Error('no db'); }))[1].description.includes('fable = '));
+  assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
+  // the usage tool renders the ledger; a test ledger keeps the real one clean
+  const before = load().length;
+  await call('ask_model', { model: 'ds41', prompt: 'p' }, deps);
+  const rec = load().at(-1);
+  assert.equal(load().length, before + 1);
+  assert.deepEqual([rec.alias, rec.model, rec.in, rec.out], ['ds41', 'batchwell/deepseek-v4.1-flash-uncensored', 3, 2]);
+  // a failed attempt is counted with no tokens, so the ledger cannot claim spend it never made. deliberate
+  // is the parallel path: no fallback, so a model with no key stays an error instead of being replaced
+  const failed = await call('deliberate', { question: 'q', models: ['savant', 'neon'] }, deps);
+  assert.equal(failed.isError, false);
+  const bad = load().filter((r) => r.alias === 'savant').at(-1);
+  assert.deepEqual([bad.err, bad.in], [1, undefined]);
+  const u = await call('usage', { days: 1 }, deps);
+  assert.match(u.text, new RegExp(`tokens per model — ${load().length} calls`));
+  assert.match(u.text, /savant/);
+  delete process.env.JEV_USAGE;
   console.log('selftest ok');
 }
 
