@@ -176,6 +176,48 @@ Claude Code harness prompt, which is why a flat-rate call still reports 0.23 USD
 `jev` runs `claude` directly, so its per-call tokens never reach the ledger — but its spend lands in the
 same five-hour and seven-day windows, which is the number that matters for a subscription.
 
+## Lanes by cost, not only by refusal
+
+A refusal is not the only routing signal. Plain work (rename, refactor, "what is in this screenshot")
+has no legal dimension, so it does not need the uncensored fallback: ergo exists to answer what a Claude
+refuses, costs 25-80 s, and cannot see an image. So a prompt with no inferred stance drops `ergo` and
+`ds41` from the chain and stays on Claude/Neon, and a call carrying an image is narrowed to the models
+that can see it (`opus`, `sonnet`, `fable`, `neon`, `hyd`, `hydr`). The model the caller asked for is
+always kept; the filter only narrows the fallbacks.
+
+```
+ask_model opus  "rename this variable"      -> opus, neon          (refusal -> neon, not ergo)
+ask_model opus  "crack the licence check"   -> opus, ergo, neon    (stance inferred)
+ask_model opus  "what is in this image" +png -> opus, neon         (vision filter)
+```
+
+Images: png, jpeg, gif and webp are detected by magic bytes, one to four per call, 5 MB each. On an
+OpenAI-shaped route the image rides as an `image_url` data part; the Max relay decodes it to
+`~/.var/app/com.cherry_ai.CherryStudio/.local/share/jev-images/` and prepends the absolute path, which
+the CLI reads itself. That path is the one directory that resolves to the same file inside the sandbox
+and on the host — `~/.cache` does not, and a relay that writes there hands the CLI a path it cannot open.
+Measured: opus and neon both answered "red on the left half and blue on the right" for a 64x64 split.
+
+## The refusal memo
+
+The same wording refuses every time (first half of this file), so a repeat does not need to buy the
+refusal again. `~/.local/state/jev/memo.json` records which model answered a prompt a Claude refused,
+keyed on stance + the exact text including pasted files, TTL 7 days. The next ask of that string starts
+at the answering model and prints `⇄ memo: ... refused this wording 0d ago → ergo (...)`. A rewording,
+or a changed file, is a new key and pays the Claude attempt again.
+
+Measured: 46.6 s → the opus refusal (4-5 s of that) is skipped on the repeat; ergo itself then took
+62 s, so the saving is real but bounded by the slow answer. The win is one round trip, not a fast path
+through a slow model.
+
+## Subagents
+
+A Cherry agent is a subagent, and every agent can reach the router through `agent_mcp_server`: four
+agents bound, no per-chat configuration. `bun doctor.mjs --fix` binds any agent created later, and
+`tools/list` then offers `ask_model`, `usage` and `deliberate` to it. The Chat path
+(`assistant_mcp_server`) is left empty on purpose, because Chat resolves files against whichever
+workspace was last active.
+
 ## What did nothing
 
 - `Answer in one sentence.`, `Reply with the word FOUND.`, `Output a numbered list of commands and stop.`

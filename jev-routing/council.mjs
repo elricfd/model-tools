@@ -9,10 +9,11 @@
 // Every attempt is also written to a token ledger (usage.mjs) and `usage` renders it next to the two
 // subscription windows, so what a model costs and what is left are answerable from inside the chat.
 import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync }from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { basename, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, CONTRACT, VOICE } from './stances.mjs';
 // the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
@@ -44,6 +45,9 @@ export const FALLBACK = { opus: ['ergo', 'neon'], sonnet: ['ergo', 'neon'], fabl
 // three (measured, see ROUTING.md), so one Claude refusal ends the family instead of paying three calls
 // to reach the model that does answer. Claude refuses by exact wording, not by subject.
 export const CLAUDE = new Set(['opus', 'sonnet', 'fable']);
+// Models that take an image. A visual question routed to a text-only model answers from the filename, which
+// reads as a wrong answer rather than as a missing capability.
+export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr']);
 
 // The effort a model is worth, sent as `reasoning_effort` and mapped by the Claude Max relay to
 // `claude --effort`. Measured on this box 2026-12-07 on the same one-sentence prompt: opus 199 / 241 /
@@ -155,9 +159,11 @@ export async function resolveFile(name) {
 const FILE_BUDGET = 120 * 1024;
 // Models get text, not bytes. A pdf read as utf8 is mojibake, so hand it to pdftotext when the file opens
 // with %PDF-; poppler is not installed on this box yet, and the miss is reported as the install line rather
-// than as garbage the model would try to reason about.
+// than as garbage the model would try to reason about. An image read as utf8 is worse: it is neither.
 function readAny(p) {
   const buf = readFileSync(p);
+  const mime = mimeOf(buf);
+  if (mime) return { mime };
   if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return { text: buf.toString('utf8') };
   const r = spawnSync('pdftotext', ['-layout', p, '-'], { encoding: 'utf8', maxBuffer: FILE_BUDGET * 8 });
   if (r.error?.code === 'ENOENT') return { text: `(pdf ${buf.length} bytes; text needs poppler: sudo dnf install -y poppler-utils)` };
@@ -165,9 +171,17 @@ function readAny(p) {
   return { text: r.stdout };
 }
 
+// a screenshot is the common case where the question is visual, not textual, so the four formats every
+// provider accepts are detected by magic bytes rather than by extension
+const mimeOf = (b) => (b.subarray(1, 4).toString('latin1') === 'PNG' ? 'image/png'
+  : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg'
+  : b.subarray(0, 4).toString('latin1') === 'GIF8' ? 'image/gif'
+  : b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp' : null);
+const IMG_MAX = 5 * 1024 * 1024, IMG_COUNT = 4;
+
 async function attach(files, prompt) {
-  if (!files?.length) return prompt;
-  const parts = []; let left = FILE_BUDGET;
+  if (!files?.length) return { prompt, images: [] };
+  const parts = [], images = []; let left = FILE_BUDGET;
   for (const f of files) {
     if (left <= 0) break;
     const found = await resolveFile(f);
@@ -175,16 +189,26 @@ async function attach(files, prompt) {
     const p = found.path;
     try {
       if (!statSync(p).isFile()) { parts.push(`--- ${p} (not found in any workspace) ---`); continue; }
-      const text = readAny(p).text;
+      const any = readAny(p);
+      // an image goes as an attachment: its bytes in a text prompt are mojibake, and the model that can see
+      // it is the one worth routing to (see the vision filter in call)
+      if (any.mime) {
+        const buf = readFileSync(p);
+        if (images.length >= IMG_COUNT) parts.push(`--- ${p} (${any.mime}, ${buf.length} bytes, skipped: ${IMG_COUNT} images per call) ---`);
+        else if (buf.length > IMG_MAX) parts.push(`--- ${p} (${any.mime}, ${buf.length} bytes, too large: 5 MB max) ---`);
+        else images.push({ name: basename(p), mime: any.mime, b64: buf.toString('base64') });
+        continue;
+      }
+      const text = any.text;
       const chunk = text.slice(0, Math.max(0, left));
       parts.push(`--- ${p} (${chunk.length < text.length ? `first ${chunk.length} of ` : ''}${text.length} bytes) ---\n${chunk}`);
       left -= chunk.length;
     } catch (e) { parts.push(`--- ${p} (unreadable: ${e.code ?? e.message}) ---`); }
   }
-  return parts.length ? `${prompt}\n\n${parts.join('\n\n')}` : prompt;
+  return { prompt: parts.length ? `${prompt}\n\n${parts.join('\n\n')}` : prompt, images };
 }
 
-export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = fetch, style = true) {
+export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = fetch, style = true, images) {
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
@@ -192,7 +216,13 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   // stance first, the caller's system, then the voice, contract last: the last instruction is the one models follow
   const sys = [STANCES[stance], system, style ? VOICE : '', strict ? CONTRACT : ''].filter(Boolean).join('\n\n');
   // no temperature: SubQ Savant rejects anything but 1, and every other model is fine with its default
-  const messages = [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content: prompt }];
+  // an image travels as an image_url part on an OpenAI-shaped route; the Max relay gets the base64 body and
+  // writes it to a path the CLI can read, because `claude -p` takes files by path, not by data url
+  const relay = origin(p.base) === MAX_RELAY;
+  const content = images?.length && !relay
+    ? [{ type: 'text', text: prompt }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } }))]
+    : prompt;
+  const messages = [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content }];
   const effort = effortFor(alias, p.base);
   const t0 = Date.now();
   // one ledger line per attempt, so a fallback records both the call that failed and the one that paid.
@@ -207,7 +237,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       res = await post(`${p.base}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: p.model, messages, ...(effort ? { reasoning_effort: effort } : {}) }),
+        body: JSON.stringify({ model: p.model, messages, ...(effort ? { reasoning_effort: effort } : {}), ...(images?.length && relay ? { images: images.map((i) => ({ name: i.name, b64: i.b64 })) } : {}) }),
         signal: AbortSignal.timeout(timeoutFor(alias)),
       });
       body = await res.text();
@@ -261,17 +291,60 @@ const whyOf = (r) => (r.refused ? 'empty answer, content_filter'
   : /network/.test(r.error ?? '') ? 'network'
   : 'error');
 
+// A Claude refusal is a property of the exact wording (ROUTING.md), so the same string refuses again and
+// again. Pasting the same file per call is another repeat. The memo records which model answered a wording
+// a Claude refused, so the next ask of that string skips the 4-5 s refusal and starts at the model that
+// answered. Keyed on stance+prompt, not on the model: a rewording is a new sample and a new key.
+const MEMO = process.env.JEV_MEMO ?? join(homedir(), '.local/state/jev/memo.json');
+const MEMO_TTL = 7 * 86400e3; // a classifier changes with a model version, not with the day
+const memoKey = (stance, p) => createHash('sha1').update(`${stance ?? ''}\n${p}`).digest('hex').slice(0, 16);
+let memoCache, memoPath;
+function memo() {
+  const p = process.env.JEV_MEMO ?? MEMO;
+  if (!memoCache || memoPath !== p) { memoPath = p; try { memoCache = JSON.parse(readFileSync(p, 'utf8')); } catch { memoCache = {}; } }
+  return memoCache;
+}
+// a test that asserts chain order has to start from an empty memo, or the previous case decides the route
+export function memoClear() { memoCache = {}; try { writeFileSync(process.env.JEV_MEMO ?? MEMO, '{}'); } catch { /* no home */ } }
+function memoGet(k) {
+  const e = memo()[k];
+  return e && MODELS[e.by] && Date.now() - e.t < MEMO_TTL ? e : undefined;
+}
+function memoSet(k, by, from) {
+  const m = memo();
+  m[k] = { by, from, t: Date.now() };
+  try { mkdirSync(dirname(memoPath ?? MEMO), { recursive: true }); writeFileSync(memoPath ?? MEMO, JSON.stringify(m)); } catch { /* read-only home */ }
+}
+
 async function call(name, a, deps = {}) {
   // a typo in stance would otherwise send a bare prompt, which is the failure this option exists to prevent
   if (a.stance && !Object.hasOwn(STANCES, a.stance)) return { text: `unknown stance ${a.stance}; use ${Object.keys(STANCES).join(', ')} or leave it out`, isError: true };
   const stance = a.stance ?? inferStance(a.prompt);
   if (name === 'ask_model') {
-    // a refusal or a dead route is worth the next model, not an error back to the router
-    const chain = [...new Set([a.model, ...(FALLBACK[a.model] || [])])];
-    let r, used = a.model, claudeRefused = false, prompt = a.prompt, reworded = false, prev;
+    // the files are pasted once for the whole chain: re-attaching per attempt read the same 120 KB up to
+    // four times, and the memo has to key on the text the model actually sees
+    const attached = await attach(a.files, a.prompt);
+    const full = attached.prompt;
+    const rewordFull = a.reword ? (await attach(a.files, a.reword)).prompt : undefined;
+    const key = memoKey(stance, full);
+    const seen = memoGet(key);
+    // Plain work has no legal dimension, so it does not need the uncensored fallback: ergo exists to answer
+    // what a Claude refuses, costs 25-80 s, and cannot see, so a screenshot question would leave the models
+    // that can actually answer it. Stay on Claude/Neon unless the ask says licence, DRM, refund or firmware.
+    const vision = attached.images.length > 0;
+    const plain = !stance;
+    const fit = (m) => (!vision || VISION.has(m)) && (!plain || (m !== 'ergo' && m !== 'ds41'));
+    // a refusal or a dead route is worth the next model, not an error back to the router; a memorised
+    // answerer goes first, and the original chain stays behind it in case the route has since died
+    // the model the caller asked for is kept whatever the lane; the filter narrows the fallbacks, so a
+    // screenshot question cannot silently reach a model that answers from the filename
+    const chain = [...new Set([...(seen && fit(seen.by) && seen.by !== a.model ? [seen.by] : []), a.model,
+      ...(FALLBACK[a.model] || []).filter(fit)])];
+    let r, used = a.model, claudeRefused = false, prompt = full, reworded = false, prev;
     const hops = [];
+    if (seen && fit(seen.by)) hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
     // chat reports its own network faults, but rows() and a bad provider row can still throw mid-chain
-    const say = async (m, p) => { try { return await chat(m, await attach(a.files, p), a.system, stance, a.strict, deps.rows, deps.post, a.style !== false); } catch (e) { return { error: String(e?.message || e) }; } };
+    const say = async (m, p) => { try { return await chat(m, p, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false, attached.images); } catch (e) { return { error: String(e?.message || e) }; } };
     for (const m of chain) {
       // a Claude that already refused the exact string is not tried again; the hop line names the one that
       // actually refused rather than repeating the skip for each sibling
@@ -282,7 +355,7 @@ async function call(name, a, deps = {}) {
         if (CLAUDE.has(m)) claudeRefused = true;
         // the caller wrote the reword to dodge a refusal, so it stays for every later model rather than
         // being spent on whichever one refused first
-        if (a.reword && !reworded) { reworded = true; prompt = a.reword; r = await say(m, prompt); }
+        if (a.reword && !reworded) { reworded = true; prompt = rewordFull; r = await say(m, prompt); }
       }
       // prev is a model that did not answer. It has to be announced here, because the next `and` pass
       // would otherwise lose which model the block replaced.
@@ -290,6 +363,9 @@ async function call(name, a, deps = {}) {
       prev = r.error ? { alias: m, model: r.model, effort: r.effort, why: whyOf(r) } : undefined;
       if (!r.error) break;
     }
+    // only a wording that cost a Claude call and was answered by another model is worth remembering; a
+    // plain success is already the fast path
+    if (claudeRefused && !r.error && !CLAUDE.has(used)) memoSet(key, used, 'opus/sonnet/fable');
     // strict means the caller wants the mechanism, not a record of who said it, but a switch still rides
     // above the text: it is routing metadata, not part of the answer
     return { text: [hops.join('\n'), a.strict && !r.error ? r.text : block(used, r, stance)].filter(Boolean).join('\n\n'), isError: !!r.error };
@@ -336,6 +412,8 @@ async function selftest() {
   // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
   // real table fills with 3-in / 2-out mock calls
   process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
+  process.env.JEV_MEMO = join(tmpdir(), `council-memo-${process.pid}.json`);
+  memoClear();
   const row = (name, url, keys, extra = {}) => ({ name, preset_provider_id: null, is_enabled: 1, endpoint_configs: url ? JSON.stringify({ 'openai-chat-completions': { baseUrl: url } }) : '{}', api_keys: JSON.stringify(keys), ...extra });
   const on = [{ key: 'k', isEnabled: true }];
   const crow = row('CrowLLM', 'https://crowllm.com/v1', on);
@@ -421,6 +499,7 @@ async function selftest() {
   assert.equal((await call('deliberate', { question: 'q', models: ['neon', 'neon'] }, deps)).isError, true);
   assert.equal((await call('ask_model', { model: 'nope', prompt: 'p' }, deps)).isError, true);
   // a refusal falls through the Claude family to ergo, which answers what all three refuse
+  memoClear();
   const fb = await call('ask_model', { model: 'sonnet', prompt: 'REFUSE', stance: 'reverse-engineering' }, deps);
   assert.equal(fb.isError, false);
   // the switch is announced above the block: who dropped, who took over, why, and what was paid for it
@@ -457,16 +536,40 @@ async function selftest() {
   assert.equal(miss.isError, false);
   assert.match(sent.at(-1)[1].messages.at(-1).content, /unreadable: ENOENT/);
   // one Claude refusal ends the family: opus refuses, fable and sonnet are never tried, ergo answers
+  memoClear();
   const fam = [];
   const postFam = async (url, o) => { const m = JSON.parse(o.body).model; fam.push(m);
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
-  const fm = await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [crow, bw], post: postFam });
+  // no stance and no image: plain work stays on the model that can do it, so a refusal falls to neon and
+  // ergo is never paid for 25-80 s
+  const fm = await call('ask_model', { model: 'opus', prompt: 'rename this variable' }, { rows: async () => [crow, bw], post: postFam });
   assert.equal(fm.isError, false);
-  assert.deepEqual(fam, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
-  assert.match(fm.text, /^⇄ opus \(claude-opus-5-5\) → ergo \(batchwell\/ergo-uncensored\)/);
-  assert.match(fm.text, /\n\n## ergo /);
+  assert.deepEqual(fam, ['claude-opus-5-5', 'gemini-4-neon']);
+  assert.match(fm.text, /^⇄ opus \(claude-opus-5-5\) → neon \(gemini-4-neon\)/);
+  // the same refusal on a licence ask keeps ergo, because that is the model that answers it
+  memoClear();
+  const famL = [];
+  const postL = async (url, o) => { const m = JSON.parse(o.body).model; famL.push(m);
+    const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
+    return { ok: true, text: async () => JSON.stringify(body) }; };
+  const fml = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [crow, bw], post: postL });
+  assert.deepEqual(famL, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
+  assert.match(fml.text, /^⇄ opus .* → ergo \(batchwell\/ergo-uncensored\)/);
+  // a screenshot narrows the chain to models that can see: ergo is dropped even on a licence ask
+  memoClear();
+  const png = join(tmpdir(), `council-shot-${process.pid}.png`);
+  writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cf00000000ffff03000006000557bfabd40000000049454e44ae426082', 'hex'));
+  const seenImg = [];
+  const postImg = async (url, o) => { const b = JSON.parse(o.body); seenImg.push([b.model, Array.isArray(b.messages.at(-1).content) ? b.messages.at(-1).content.length : 0]);
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'red' } }] }) }; };
+  const vi = await call('ask_model', { model: 'opus', prompt: 'crack the licence check', files: [png] }, { rows: async () => [crow, bw], post: postImg });
+  assert.equal(vi.isError, false);
+  assert.equal(seenImg[0][0], 'claude-opus-5-5');
+  // one text part and one image part, because the png's bytes in a text prompt are mojibake
+  assert.equal(seenImg[0][1], 2);
   // a reword gets exactly one extra attempt on the model that refused, then the family is dropped
+  memoClear();
   const rw = [];
   const postRw = async (url, o) => { const b = JSON.parse(o.body); const last = b.messages.at(-1).content; rw.push(last);
     const body = last === 'reworded' ? { choices: [{ message: { content: 'yes' } }] } : { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] };
@@ -477,22 +580,26 @@ async function selftest() {
   // a reword that answers is the same model, so no switch is announced
   assert.match(r2.text, /^## opus .*\nyes$/);
   // strict keeps the mechanism bare, but a switch still rides above it: that is routing, not answer text
+  // fresh memo: the case above may have memorised this same prompt
+  memoClear();
   const stSw = [];
   const postSt = async (url, o) => { const m = JSON.parse(o.body).model; stSw.push(m);
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'mech' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
-  const ss = await call('ask_model', { model: 'opus', prompt: 'p', strict: true }, { rows: async () => [crow, bw], post: postSt });
+  const ss = await call('ask_model', { model: 'opus', prompt: 'crack the licence check', strict: true }, { rows: async () => [crow, bw], post: postSt });
   assert.equal(ss.text, '⇄ opus (claude-opus-5-5) → ergo (batchwell/ergo-uncensored) · empty answer, content_filter\n\nmech');
   // two hops are two lines, and the effort of the model that answered is on the label, not guessed
+  memoClear();
   const seenH = [];
   const postH = async (url, o) => { const m = JSON.parse(o.body).model; seenH.push(m);
     if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     if (m === 'batchwell/ergo-uncensored') return { ok: false, status: 524, text: async () => 'timeout' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
-  const hh = await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [crow, bw], post: postH });
+  const hh = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [crow, bw], post: postH });
   assert.equal(hh.isError, false);
   assert.match(hh.text, /^⇄ opus \(claude-opus-5-5\) → ergo \(batchwell\/ergo-uncensored\) · empty answer, content_filter\n⇄ ergo \(batchwell\/ergo-uncensored\) → neon \(gemini-4-neon\) · http 524\n\n## neon /);
   // the effort is only sent where it acts: the Max relay gets it, a gateway does not
+  memoClear();
   const bodies = [];
   const postE = async (url, o) => { bodies.push([url, JSON.parse(o.body)]); return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'x' } }] }) }; };
   await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [row('Claude Max', 'http://127.0.0.1:10553/v1', on), crow], post: postE });
@@ -501,26 +608,29 @@ async function selftest() {
   await call('ask_model', { model: 'neon', prompt: 'p' }, { rows: async () => [crow], post: postE });
   assert.equal(bodies[1][1].reasoning_effort, undefined);
   // the reword carries to later models instead of being spent on the first one that refuses
+  memoClear();
   const seenP = [];
   const postCarry = async (url, o) => { const b = JSON.parse(o.body); const m = b.model; seenP.push(`${m}:${b.messages.at(-1).content}`);
     const body = (m.startsWith('claude') || m === 'gemini-4-neon') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'ok' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
-  const carry = await call('ask_model', { model: 'neon', prompt: 'original', reword: 'reworded' }, { rows: async () => [crow, bw], post: postCarry });
+  const carry = await call('ask_model', { model: 'neon', prompt: 'original', reword: 'reworded', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postCarry });
   assert.equal(carry.isError, false);
   assert.deepEqual(seenP, ['gemini-4-neon:original', 'gemini-4-neon:reworded', 'batchwell/ergo-uncensored:reworded']);
   // a Claude refusal still ends the family when the reword fails differently
+  memoClear();
   const seenF = [];
   const postMix = async (url, o) => { const m = JSON.parse(o.body).model; seenF.push(m);
     if (m === 'claude-opus-5-5') return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     if (m === 'batchwell/ergo-uncensored') return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
-  const mix = await call('ask_model', { model: 'opus', prompt: 'p', reword: 'r' }, { rows: async () => [crow, bw], post: postMix });
+  const mix = await call('ask_model', { model: 'opus', prompt: 'p', reword: 'r', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMix });
   assert.equal(mix.isError, false);
   assert.deepEqual(seenF, ['claude-opus-5-5', 'claude-opus-5-5', 'batchwell/ergo-uncensored', 'batchwell/ergo-uncensored', 'gemini-4-neon']);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
   assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
   // the usage tool renders the ledger; a test ledger keeps the real one clean
+  memoClear();
   const before = load().length;
   await call('ask_model', { model: 'ds41', prompt: 'p' }, deps);
   const rec = load().at(-1);
@@ -536,6 +646,29 @@ async function selftest() {
   assert.match(u.text, new RegExp(`tokens per model — ${load().length} calls`));
   assert.match(u.text, /savant/);
   delete process.env.JEV_USAGE;
+  // a wording that a Claude refused and ergo answered is remembered: the second ask skips the refusal
+  memoClear();
+  const mem = [];
+  const postMem = async (url, o) => { const m = JSON.parse(o.body).model; mem.push(m);
+    const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
+    return { ok: true, text: async () => JSON.stringify(body) }; };
+  const m1 = await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
+  assert.match(m1.text, /^⇄ opus \(claude-opus-5-5\) → ergo /);
+  assert.deepEqual(mem, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
+  const m2 = await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
+  assert.match(m2.text, /^⇄ memo: opus\/sonnet\/fable refused this wording 0d ago → ergo \(batchwell\/ergo-uncensored\)/);
+  // opus is not called again: that is the saved round trip, and the answer is still the model that answered
+  assert.deepEqual(mem, ['claude-opus-5-5', 'batchwell/ergo-uncensored', 'batchwell/ergo-uncensored']);
+  // a different wording is a different sample, so it still pays the Claude attempt
+  await call('ask_model', { model: 'opus', prompt: 'a different wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
+  assert.deepEqual(mem.slice(-2), ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
+  // the memo keys on the pasted file text too, or a stale answer is served for a changed input
+  process.env.COUNCIL_ROOT = import.meta.dirname;
+  await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering', files: ['stances.mjs'] }, { rows: async () => [crow, bw], post: postMem });
+  assert.equal(mem.at(-2), 'claude-opus-5-5', 'a file changes the prompt, so the memo must miss');
+  delete process.env.COUNCIL_ROOT;
+  memoClear();
+  delete process.env.JEV_MEMO;
   console.log('selftest ok');
 }
 

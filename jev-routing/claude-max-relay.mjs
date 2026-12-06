@@ -5,6 +5,8 @@
 // transport Anthropic supports for Max; the OAuth token in ~/.claude is not accepted by api.anthropic.com
 // (429 rate_limit_error on every model, no ratelimit headers, while the CLI answers in 1.1 s).
 // Inside Cherry's sandbox the binary lives on the host, hence flatpak-spawn --host; set CLAUDE_BIN to override.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import assert from 'node:assert';
@@ -38,8 +40,32 @@ export function split(messages) {
   return { sys, prompt };
 }
 
-export function run({ model, messages, effort }) {
-  const { sys, prompt } = split(messages);
+// `claude -p` cannot take a data url, but it can read a file whose absolute path is in the prompt: measured
+// 2026-12-06, a 64x64 red/blue png at ~/.cache/jev-images/t.png came back as "red on the left half and blue
+// on the right". So the image is decoded here, where the CLI's own home is, and the path is prepended.
+// The relay runs inside Cherry's sandbox, and its $HOME is not the host's: ~/.cache is the app cache, which
+// the `claude` process on the host cannot see (it answered "the only file there is t.png"). The app
+// directory is a real path on both sides, so an image written there is readable by the CLI by absolute path.
+const IMG_DIR = [join(homedir(), '.var/app/com.cherry_ai.CherryStudio/.local/share/jev-images'), join(homedir(), '.local/share/jev-images')]
+  .find((d) => existsSync(dirname(d))) ?? join(homedir(), 'jev-images');
+export function placeImages(images = []) {
+  const paths = [];
+  for (const [i, im] of images.slice(0, 4).entries()) {
+    const b64 = String(im?.b64 ?? '');
+    if (!b64) continue;
+    const name = String(im?.name ?? 'image').replace(/[^\w.-]/g, '_').slice(0, 40);
+    const p = join(IMG_DIR, `${Date.now()}-${i}-${name}`);
+    mkdirSync(IMG_DIR, { recursive: true });
+    writeFileSync(p, Buffer.from(b64, 'base64'));
+    paths.push(p);
+  }
+  return paths;
+}
+
+export function run({ model, messages, effort, images }) {
+  const { sys, prompt: asked } = split(messages);
+  const paths = placeImages(images);
+  const prompt = paths.length ? `${paths.map((p) => `Image: ${p}`).join('\n')}\n\n${asked}` : asked;
   const argv = [...wrap, BIN, '-p', '--model', model, '--output-format', 'json'];
   // council sends the level it is willing to pay for; the CLI rejects an unknown one outright, and an
   // unset effort silently runs at the CLI default (measured: 199-211 output tokens on a one-sentence ask,
@@ -79,6 +105,13 @@ if (SELFTEST) {
   assert.equal(s.sys, 'stance');
   assert.match(s.prompt, /^ask\n\nAssistant: ans\n\n\nagain$/);
   assert.equal(split([{ role: 'user', content: 'x' }]).sys, '');
+  // an image is written where the CLI can read it, and a nameless one still lands with a safe name
+  const tmp = IMG_DIR;
+  const ps = placeImages([{ name: 'a b/c.png', b64: Buffer.from('hi').toString('base64') }]);
+  assert.equal(ps.length, 1);
+  assert.ok(ps[0].startsWith(tmp) && ps[0].endsWith('a_b_c.png'));
+  assert.equal(readFileSync(ps[0]).length, 2);
+  assert.deepEqual(placeImages([{ b64: '' }]), []);
   // only a level the CLI knows is passed; anything else falls back to the CLI default instead of exiting 4
   assert.equal(level('xhigh'), 'xhigh');
   assert.equal(level('MAX'), 'max');
@@ -104,7 +137,7 @@ Bun.serve({
       const b = await req.json();
       const msgs = [...(b.system ? [{ role: 'system', content: b.system }] : []), ...(b.messages ?? [])];
       try {
-        const r = run({ model: b.model, messages: msgs, effort: level(b.reasoning_effort ?? b.effort) });
+        const r = run({ model: b.model, messages: msgs, effort: level(b.reasoning_effort ?? b.effort), images: b.images });
         return Response.json({
           id: 'msg_' + Math.random().toString(36).slice(2), type: 'message', role: 'assistant', model: r.model,
           content: r.choices[0].finish_reason === 'content_filter' ? [] : [{ type: 'text', text: r.choices[0].message.content }],
@@ -116,7 +149,7 @@ Bun.serve({
     }
     if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const b = await req.json();
-      try { return Response.json(run({ model: b.model, messages: b.messages ?? [], effort: level(b.reasoning_effort) })); }
+      try { return Response.json(run({ model: b.model, messages: b.messages ?? [], effort: level(b.reasoning_effort), images: b.images })); }
       catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
     }
     return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });
