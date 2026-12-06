@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const MODEL = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5' };
+const MODEL = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-fable-5-2' };
 const alias = process.argv[2];
 const DB = [process.env.CHERRY_DB, join(homedir(), '.var/app/com.cherry_ai.CherryStudio/config'), join(homedir(), '.config')]
   .filter(Boolean).map((d) => (d.endsWith('.sqlite') ? d : join(d, 'CherryStudio/Data/cherrystudio.sqlite'))).find(existsSync);
@@ -13,13 +13,18 @@ const { Database } = await import('bun:sqlite');
 const db = new Database(DB, { readonly: true });
 const rows = db.query('select name, preset_provider_id, api_keys, endpoint_configs, is_enabled from user_provider').all();
 db.close();
+// the Max relay first, since that is where a refusal is legible; the Anthropic key answers the same call
+// only when the relay is down, and its 429 on Max tokens is why this instrument moved
+const mx = rows.find((r) => (r.endpoint_configs || '').includes('127.0.0.1:10553') && r.is_enabled !== 0);
 const row = rows.find((r) => r.preset_provider_id === 'anthropic' && r.is_enabled !== 0);
-const key = JSON.parse(row.api_keys || '[]').find((k) => k?.key && k.isEnabled !== false)?.key;
+const key = JSON.parse((mx || row).api_keys || '[]').find((k) => k?.key && k.isEnabled !== false)?.key;
+const base = mx ? 'http://127.0.0.1:10553/v1' : 'https://api.anthropic.com/v1';
+const auth = mx ? { authorization: `Bearer ${key}` } : { 'x-api-key': key };
 const prompt = readFileSync(0, 'utf8').trim();
 
-const res = await fetch('https://api.anthropic.com/v1/messages', {
+const res = await fetch(`${base}/messages`, {
   method: 'POST',
-  headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+  headers: { ...auth, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
   body: JSON.stringify({ model: MODEL[alias], max_tokens: 2048, messages: [{ role: 'user', content: prompt }] }),
   signal: AbortSignal.timeout(300000),
 });

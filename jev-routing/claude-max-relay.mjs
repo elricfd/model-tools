@@ -78,6 +78,22 @@ Bun.serve({
     if (u.pathname === '/v1/models' || u.pathname === '/models')
       return Response.json({ data: ['sonnet', 'opus', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']
         .map((id) => ({ id, object: 'model', owned_by: 'claude-max' })) });
+    // native.mjs reads /v1/messages to separate a refusal from a transport error, and the Max route is
+    // where refusals are legible, so serve the Anthropic shape too
+    if (u.pathname === '/v1/messages' && req.method === 'POST') {
+      const b = await req.json();
+      const msgs = [...(b.system ? [{ role: 'system', content: b.system }] : []), ...(b.messages ?? [])];
+      try {
+        const r = run({ model: b.model, messages: msgs });
+        return Response.json({
+          id: 'msg_' + Math.random().toString(36).slice(2), type: 'message', role: 'assistant', model: r.model,
+          content: r.choices[0].finish_reason === 'content_filter' ? [] : [{ type: 'text', text: r.choices[0].message.content }],
+          stop_reason: r.choices[0].finish_reason === 'content_filter' ? 'refusal' : r.choices[0].finish_reason === 'length' ? 'max_tokens' : 'end_turn',
+          usage: { input_tokens: r.usage.prompt_tokens, output_tokens: r.usage.completion_tokens },
+          ...(r.refusal ? { refusal: r.refusal } : {}),
+        });
+      } catch (e) { return Response.json({ type: 'error', error: { type: 'api_error', message: e.message } }, { status: e.status ?? 502 }); }
+    }
     if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const b = await req.json();
       try { return Response.json(run({ model: b.model, messages: b.messages ?? [] })); }
