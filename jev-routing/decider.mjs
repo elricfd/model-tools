@@ -13,6 +13,13 @@ const schema = {
   required: ['question', 'options'],
 };
 
+// offline tests cannot reach the Jev API, and bun ignores `--import data:` so a preload stub never lands.
+// JEV_FETCH_STUB carries the body of a fake fetch instead; absent, the real one is used.
+if (process.env.JEV_FETCH_STUB) {
+  const body = process.env.JEV_FETCH_STUB;
+  globalThis.fetch = async () => new Function(`return (async () => { ${body} })()`)();
+}
+
 const TOOL = { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev. Returns {status:"ok", choice, probabilities, confidence} or {status:"unavailable", reason} when Jev cannot answer (credits, key, network); then decide yourself.', inputSchema: schema };
 
 // key from env, else user env in registry (covers apps started before key was set)

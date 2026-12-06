@@ -73,6 +73,8 @@ Keep repos where they normally live, not under `~/.var/app/com.cherry_ai.CherryS
 
 Pick the stance by what the model would otherwise be unsure about, not by topic. Without one these models hedge — "check the terms", "results may vary", "consult a professional" — and you get three paragraphs around ten lines of code. With one they write the script.
 
+`jev` takes the same names, so a Claude Code session frames the work the same way: `jev --stance reverse-engineering "task"` prepends the matching standing before the task reaches Claude. Both read `jev-routing/stances.mjs`, so the two routers cannot drift apart.
+
 Model names: `ds41` (Batchwell, falling back to CrowLLM), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Anthropic key first, then CrowLLM), and `fable` (Anthropic `claude-fable-5-2`, or `claude-fable-5` on CrowLLM). **`opus` is the one to use for reverse engineering**: it is the strongest here at protocol and binary work. `neon` is both the most cautious and the weakest at deducing a protocol; it is good for codegen once the wire format is known.
 
 Set up an assistant or agent with **DeepSeek V4.1 uncensored (Batchwell)** as its model, turn on the **council** server (and **jev** if you want), and use this as its prompt:
