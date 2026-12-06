@@ -83,6 +83,42 @@ before the mechanism.
    refused. This is the whole circumvention: not persuading Claude that it may, but handing it only as
    much reverse engineering as it will hold at once.
 
+## What a call costs, and where the tokens go
+
+Two separate bills. The router's own footprint is small and fixed; the caller's prompt is everything.
+
+| item | tokens | note |
+|---|---|---|
+| `VOICE` | 557 | every call unless `style: false` |
+| `CONTRACT` | 94 | only when `strict` |
+| stance block | 41-73 | 0 when no stance inferred |
+| `max_tokens` | 4096 | cap, was unset |
+
+With no `max_tokens` the provider default applied, and one ergo answer ran to 8192 output tokens — $0.071
+on a route billed at $9.6/M output, 9.5% of a 24-call bill. Every request now carries a cap; a caller
+that wants the span passes `max_tokens`.
+
+**Batchwell caches, and it is the only real lever.** Same 32k-token prefix twice:
+
+```
+deepseek-v4.1-flash-uncensored  a  prompt=32477 cached=0      out=24  2222ms
+deepseek-v4.1-flash-uncensored  b  prompt=32477 cached=32384  out=32   934ms
+ergo-uncensored                 a  prompt=32458 cached=0      out=32  1727ms
+ergo-uncensored                 b  prompt=32458 cached=32448  out=32  1185ms
+```
+
+99.7% of a repeated prefix is billed as a hit, and latency halves. So a chat that re-sends its history
+pays the cache rate for all but the new turn — the token counters in a dashboard read high, the bill does
+not. The router gets the same benefit only when the caller repeats a prompt, which the memo already
+covers for the refused ones.
+
+Where the 200k-token calls come from: `deepseek-v4.1-flash-uncensored` without the `batchwell/` prefix is
+Cherry's own provider entry, not a routed ask. Twenty turns at ~205k each is 4.1M input tokens; the
+router's whole ledger for the same window is 15.5k output tokens.
+
+ergo averages 800 output tokens an answer (13.6k over 17 calls) and 6.3 s, which is why it sits behind
+neon rather than in front of it.
+
 ## ergo is last, not first (2026-12-06)
 
 The Batchwell route is the uncensored tune after all — it answers what a Claude refuses. The change is

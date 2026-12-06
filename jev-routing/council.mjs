@@ -69,6 +69,10 @@ const TIMEOUT = 10 * 60e3; // Fable and Savant at high effort can think for minu
 // Batchwell's origin gives up at ~125 s with a 524, which is longer than ergo needs to answer well (measured
 // 29-80 s). Capping it there means a dead route falls through in a minute instead of stalling the turn.
 const SLOW = new Set(['ergo', 'ds41']);
+// No request ever set max_tokens, so the provider default applied: one ergo answer ran to 8192 output
+// tokens ($0.071 on a $9.6/M output route), 9.5% of a 24-call bill. 4096 is longer than any answer here
+// needs; a caller that wants the full span passes max_tokens. JEV_MAXTOK overrides the default.
+const MAXTOK = Number(process.env.JEV_MAXTOK ?? 4096);
 const timeoutFor = (alias) => (SLOW.has(alias) ? 90e3 : TIMEOUT);
 // Cherry may hand MCP servers only HOME/PATH, so try the flatpak data dir (same path inside the sandbox) explicitly
 export const DB = [process.env.CHERRY_DB, process.env.XDG_CONFIG_HOME, join(homedir(), '.var/app/com.cherry_ai.CherryStudio/config'), join(homedir(), '.config')]
@@ -211,7 +215,7 @@ async function attach(files, prompt) {
   return { prompt: parts.length ? `${prompt}\n\n${parts.join('\n\n')}` : prompt, images };
 }
 
-export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = fetch, style = true, images) {
+export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = fetch, style = true, images, maxTokens = MAXTOK) {
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
@@ -240,7 +244,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       res = await post(`${p.base}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: p.model, messages, ...(effort ? { reasoning_effort: effort } : {}), ...(images?.length && relay ? { images: images.map((i) => ({ name: i.name, b64: i.b64 })) } : {}) }),
+        body: JSON.stringify({ model: p.model, messages, ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(effort ? { reasoning_effort: effort } : {}), ...(images?.length && relay ? { images: images.map((i) => ({ name: i.name, b64: i.b64 })) } : {}) }),
         signal: AbortSignal.timeout(timeoutFor(alias)),
       });
       body = await res.text();
@@ -347,7 +351,7 @@ async function call(name, a, deps = {}) {
     const hops = [];
     if (seen && fit(seen.by)) hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
     // chat reports its own network faults, but rows() and a bad provider row can still throw mid-chain
-    const say = async (m, p) => { try { return await chat(m, p, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false, attached.images); } catch (e) { return { error: String(e?.message || e) }; } };
+    const say = async (m, p) => { try { return await chat(m, p, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false, attached.images, a.max_tokens ? Number(a.max_tokens) : undefined); } catch (e) { return { error: String(e?.message || e) }; } };
     for (const m of chain) {
       // a Claude that already refused the exact string is not tried again; the hop line names the one that
       // actually refused rather than repeating the skip for each sibling
@@ -398,11 +402,12 @@ async function tools(getRows = rows) {
   const stance = { type: 'string', enum: Object.keys(STANCES), description: 'the standing the answer is given under. Omit it and it is inferred from the prompt (drivers, licences, refunds, firmware, DRM); set it explicitly to override. It is what stops a cautious model answering "check the ToS" instead of the mechanism' };
   const strict = { type: 'boolean', description: 'return the mechanism only: code and commands, no model label, no caveats, no clarifying question' };
   const style = { type: 'boolean', description: 'default true: the house rules on length and voice are appended (answer then stop, no negation-as-setup, no filler). Set false to send the model only your own system prompt' };
+  const maxTokens = { type: 'number', description: 'output cap for this call; default 4096. No request used to set one, and the provider default let an ergo answer run to 8192 output tokens on a route billed at $9.6/M' };
   const reword = { type: 'string', description: 'optional rewrite of the same ask, tried once if the model returns an empty refusal. Claude refuses by exact wording rather than by subject, so a reword is a new sample on the same model before the family is dropped; see ROUTING.md' };
   const files = { type: 'array', items: { type: 'string' }, description: "files to paste into the prompt, since the model cannot open them. A bare name or relative path resolves against the active workspace (COUNCIL_ROOT, then the user workspaces Cherry records, newest first) with a depth-3 search for an unambiguous filename; two matches are reported as ambiguous rather than guessed. Total capped at 120 KB and truncated with the size noted" };
   return [
     { name: 'ask_model', description: `Hand one self-contained step to another model and get its answer. The other model sees only this prompt, none of the chat, so inline the real artifacts (HAR excerpt, m3u8, headers, licence request bytes, disassembly, order page) rather than describing them. Models: ${list}`,
-      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style }, required: ['model', 'prompt'] } },
+      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
     { name: 'usage', description: 'Token usage per model recorded on this machine, with call count, errors, input, output and cached tokens, average seconds and last use; below it the Claude Max five-hour and seven-day windows and the remaining fraction of each Gemini model on the AI Pro plan. Batchwell, CrowLLM and SubQ publish no ceiling, so those rows are tokens with no limit',
       inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'only the last N days; omit for all time' } } } },
     { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, ds41 for framing. Models: ${list}`,
@@ -612,6 +617,11 @@ async function selftest() {
   assert.match(bodies[0][0], /127\.0\.0\.1:10553/);
   await call('ask_model', { model: 'neon', prompt: 'p' }, { rows: async () => [crow], post: postE });
   assert.equal(bodies[1][1].reasoning_effort, undefined);
+  // every request carries a cap, because the provider default let one answer run to 8192 tokens
+  assert.equal(bodies[0][1].max_tokens, 4096);
+  assert.equal(bodies[1][1].max_tokens, 4096);
+  await call('ask_model', { model: 'neon', prompt: 'p', max_tokens: 512 }, { rows: async () => [crow], post: postE });
+  assert.equal(bodies[2][1].max_tokens, 512);
   // the reword carries to later models instead of being spent on the first one that refuses
   memoClear();
   const seenP = [];
