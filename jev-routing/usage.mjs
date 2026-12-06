@@ -45,9 +45,10 @@ export function agg(rows) {
   const by = new Map();
   for (const r of rows) {
     const k = `${r.alias}\u0000${r.model ?? '?'}`;
-    const a = by.get(k) ?? { alias: r.alias, model: r.model ?? '?', provider: r.provider, calls: 0, err: 0, in: 0, out: 0, cached: 0, ms: 0, last: 0 };
+    const a = by.get(k) ?? { alias: r.alias, model: r.model ?? '?', provider: r.provider, calls: 0, err: 0, nousage: 0, in: 0, out: 0, cached: 0, ms: 0, last: 0 };
     a.calls++;
-    if (r.err) a.err++; else { a.in += r.in ?? 0; a.out += r.out ?? 0; a.cached += r.cached ?? 0; }
+    // an answer that came back without usage is counted separately: it is not an error and not a free call
+    if (r.err) a.err++; else if (r.nousage) a.nousage++; else { a.in += r.in ?? 0; a.out += r.out ?? 0; a.cached += r.cached ?? 0; }
     a.ms += r.ms ?? 0;
     a.last = Math.max(a.last, r.t ?? 0);
     a.provider = r.provider ?? a.provider;
@@ -102,8 +103,8 @@ export function render(rows, lim, { now = Date.now(), ledger = LEDGER } = {}) {
   lines.push(`tokens per model — ${sums.calls} calls, ${k(sums.out)} out, ledger ${ledger}`);
   if (!rows.length) lines.push('  (no calls recorded yet)');
   else {
-    const head = ['alias', 'model', 'calls', 'err', 'in', 'out', 'cached', 'avg s', 'last'];
-    const body = rows.map((r) => [r.alias, r.model, String(r.calls), String(r.err || ''), k(r.in), k(r.out), k(r.cached || ''), (r.ms / r.calls / 1000).toFixed(1), ago(r.last, now)]);
+    const head = ['alias', 'model', 'calls', 'err', 'nousg', 'in', 'out', 'cached', 'avg s', 'last'];
+    const body = rows.map((r) => [r.alias, r.model, String(r.calls), String(r.err || ''), String(r.nousage || ''), k(r.in), k(r.out), k(r.cached || ''), (r.ms / r.calls / 1000).toFixed(1), ago(r.last, now)]);
     const w = head.map((h, i) => Math.max(h.length, ...body.map((b) => b[i].length)));
     lines.push('  ' + head.map((h, i) => h.padEnd(w[i])).join('  '));
     for (const b of body) lines.push('  ' + b.map((s, i) => (i === b.length - 1 ? s : s.padEnd(w[i]))).join('  '));

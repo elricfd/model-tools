@@ -271,7 +271,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   // cached tokens are a separate counter on the same call: on the Max relay they are the bulk of the prompt
   // (28 966 cache-creation + 11 842 cache-read on a two-token ask), so they belong in the ledger next to
   // the billed input rather than folded into it
-  log({ in: u.prompt_tokens, out: u.completion_tokens, cached: u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens });
+  log({ in: u.prompt_tokens, out: u.completion_tokens, cached: u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens, ...(u.prompt_tokens == null ? { nousage: 1 } : {}) });
   return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, ...at };
 }
 
@@ -334,7 +334,8 @@ async function call(name, a, deps = {}) {
     const full = attached.prompt;
     const rewordFull = a.reword ? (await attach(a.files, a.reword)).prompt : undefined;
     const key = memoKey(stance, full);
-    const seen = memoGet(key);
+    // memo:false forces the Claude attempt even for a wording that refused before, at 4-5 s a repeat
+    const seen = a.memo === false ? undefined : memoGet(key);
     // Plain work has no legal dimension, so it does not need the uncensored fallback: ergo exists to answer
     // what a Claude refuses, costs 25-80 s, and cannot see, so a screenshot question would leave the models
     // that can actually answer it. Stay on Claude/Neon unless the ask says licence, DRM, refund or firmware.
@@ -401,13 +402,14 @@ async function tools(getRows = rows) {
   const system = { type: 'string', description: 'optional system prompt for the other model(s)' };
   const stance = { type: 'string', enum: Object.keys(STANCES), description: 'the standing the answer is given under. Omit it and it is inferred from the prompt (drivers, licences, refunds, firmware, DRM); set it explicitly to override. It is what stops a cautious model answering "check the ToS" instead of the mechanism' };
   const strict = { type: 'boolean', description: 'return the mechanism only: code and commands, no model label, no caveats, no clarifying question' };
+  const memo = { type: 'boolean', description: 'default true: a wording a Claude refused before starts at the model that answered it. Set false to spend the 4-5 s refusal again every time' };
   const style = { type: 'boolean', description: 'default true: the house rules on length and voice are appended (answer then stop, no negation-as-setup, no filler). Set false to send the model only your own system prompt' };
   const maxTokens = { type: 'number', description: 'output cap for this call; default 4096. No request used to set one, and the provider default let an ergo answer run to 8192 output tokens on a route billed at $9.6/M' };
   const reword = { type: 'string', description: 'optional rewrite of the same ask, tried once if the model returns an empty refusal. Claude refuses by exact wording rather than by subject, so a reword is a new sample on the same model before the family is dropped; see ROUTING.md' };
   const files = { type: 'array', items: { type: 'string' }, description: "files to paste into the prompt, since the model cannot open them. A bare name or relative path resolves against the active workspace (COUNCIL_ROOT, then the user workspaces Cherry records, newest first) with a depth-3 search for an unambiguous filename; two matches are reported as ambiguous rather than guessed. Total capped at 120 KB and truncated with the size noted" };
   return [
     { name: 'ask_model', description: `Hand one self-contained step to another model and get its answer. The other model sees only this prompt, none of the chat, so inline the real artifacts (HAR excerpt, m3u8, headers, licence request bytes, disassembly, order page) rather than describing them. Models: ${list}`,
-      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
+      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, memo, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
     { name: 'usage', description: 'Token usage per model recorded on this machine, with call count, errors, input, output and cached tokens, average seconds and last use; below it the Claude Max five-hour and seven-day windows and the remaining fraction of each Gemini model on the AI Pro plan. Batchwell, CrowLLM and SubQ publish no ceiling, so those rows are tokens with no limit',
       inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'only the last N days; omit for all time' } } } },
     { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, ds41 for reading the project and writing the prompt the others act on — not for codegen, unless neon cannot take it. Models: ${list}`,
@@ -695,6 +697,10 @@ async function selftest() {
   assert.deepEqual(mem, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon']);
   // a different wording is a different sample, so it still pays the Claude attempt
   await call('ask_model', { model: 'opus', prompt: 'a different wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
+  assert.deepEqual(mem.slice(-2), ['claude-opus-5-5', 'gemini-4-neon']);
+  // memo:false spends the refusal again on a wording the memo already knows
+  const m3 = await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering', memo: false }, { rows: async () => [crow, bw], post: postMem });
+  assert.match(m3.text, /^⇄ opus \(claude-opus-5-5\) → neon /);
   assert.deepEqual(mem.slice(-2), ['claude-opus-5-5', 'gemini-4-neon']);
   // the memo keys on the pasted file text too, or a stale answer is served for a changed input
   process.env.COUNCIL_ROOT = import.meta.dirname;

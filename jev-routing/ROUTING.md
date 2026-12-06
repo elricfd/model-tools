@@ -103,6 +103,22 @@ the 200k-token calls in the dashboard are the pinned chat re-sending its history
 Split to keep: a project read, a mechanism named, a prompt written for another model — ds41. A patch,
 a NOP list, a keygen, a protocol deduction — neon or ergo, with ds41 taking a part only when neither can.
 
+## State of the routes, 2026-12-06
+
+| alias | route | state |
+|---|---|---|
+| opus | Claude Max relay, effort high | answers, 3.2 s, 14.7k cached |
+| sonnet | Claude Max relay, effort medium | answers, 3.8 s |
+| fable | Claude Max relay, effort xhigh | answers, 3.2 s |
+| neon | CrowLLM | answers, 2.1 s |
+| hyd, hydr | Antigravity | **403 TOS_VIOLATION upstream** — the account is disabled pending an appeal, so both fall through to neon |
+
+`bun doctor.mjs --live=opus,sonnet,fable,neon` is the check; it makes one tiny call per alias and prints
+the route and the latency. `hyd` and `hydr` failing there is not a routing bug: Google disabled the account,
+and `⇄ hyd (gemini-3-flash) → neon (gemini-4-neon) · http 403` is the route doing its job.
+
+A 403 is not retried — only 429 and 5xx are — so a disabled account costs one round trip, not two.
+
 ## Auto-compaction, and why it does not fire
 
 Two surfaces. Chat topics obey `chat.context_settings.*`; agent sessions (this one) are checkpointed by
