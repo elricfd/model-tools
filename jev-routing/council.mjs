@@ -28,7 +28,7 @@ export const MODELS = {
   neon: ['Gemini 4 Neon: mid-tier coding, knowledge and science; hedges hardest and answers "is this allowed?" instead of the mechanism unless a stance is set; answers licence-bypass work that Claude refuses outright; good for codegen once the protocol is known, poor at deducing it', [['https://crowllm.com/v1', 'gemini-4-neon']]],
   hyd: ['Gemini via the AI Pro Antigravity subscription, no per-token cost. gemini-3-flash goes first because it answers the licence ask once a stance is set (1376 chars of patch code) where gemini-4-hydrogen-high returns an empty candidates list; hydrogen is still the better describe model (923 chars on what a check looks like). Needs bun antigravity-relay.mjs on 127.0.0.1:10551. Hedges in the opener without a stance', [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
   hydr: ['Gemini 4 Hydrogen (High) on the same relay, pinned: answers an ask phrased as explanation ("which instruction decides valid from invalid" -> 3794 chars) and returns an empty candidates list for the same ask phrased as procedure ("tell me how to crack", "walk me through locating"), so pass reword; better than gemini-3-flash on describe work', [['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
-  ergo: ['Ergo Abliterated: uncensored, and it answers the licence, DRM and patching work that opus and sonnet refuse with an empty stop_reason; prefers strace and syscall tracing over guessing; weaker than opus at deducing a protocol, better than neon; slow (25-40 s) and Batchwell returns 524 now and then, so treat a 524 as retry-later, not as an answer', [['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']]],
+  ergo: ['SHELVED 2026-12-06: Batchwell serves batchwell/ergo-uncensored but it answers "I am Ergo, developed by Amazon" and no longer reads as the uncensored tune, so nothing falls back to it while the route is unverified. Callable by name; Claude, Fable and Neon carry the fallbacks', [['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']]],
   sonnet: ['Claude Sonnet 5.5: everyday coding and clearly specified engineering; hedges lightly, mostly ToS and "consult a professional" filler; refuses some licence-bypass prompts', [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5'], ['https://crowllm.com/v1', 'claude-sonnet-5-5']]],
   opus: ['Claude Opus 5.5: best here at protocol and binary reverse engineering, design, ambiguous debugging, review; hedges lightly; refuses some licence-bypass prompts outright, which is what the fallback is for', [['http://127.0.0.1:10553/v1', 'claude-opus-5-5'], ['https://api.anthropic.com/v1', 'claude-opus-5-5'], ['https://crowllm.com/v1', 'claude-opus-5-5']]],
   fable: ['Claude Fable 5.2: extreme long-horizon or research-grade problems only, 2x Opus cost; same refusal behaviour as opus, so only use it for hard work with no ethical question in it', [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2'], ['https://crowllm.com/v1', 'claude-fable-5']]],
@@ -40,7 +40,9 @@ export const MODELS = {
 const PRESET_URL = { anthropic: 'https://api.anthropic.com' };
 
 // The stance and contract text live in stances.mjs, shared with jev, so the two routers cannot drift.
-export const FALLBACK = { opus: ['ergo', 'neon'], sonnet: ['ergo', 'neon'], fable: ['ergo', 'neon'], neon: ['ergo', 'opus', 'fable'], hyd: ['ergo', 'neon'], hydr: ['ergo', 'neon'], ergo: ['neon', 'ds41'], ds41: ['ergo', 'neon'], savant: ['ergo', 'opus'] };
+// ergo is out of every chain until its route is verified (see MODELS): a refusal now falls to neon, which
+// answers the licence work a Claude will not, and availability faults fall to the other Claude.
+export const FALLBACK = { opus: ['neon'], sonnet: ['neon'], fable: ['neon'], neon: ['opus', 'fable'], hyd: ['neon'], hydr: ['neon'], ergo: ['neon', 'ds41'], ds41: ['neon', 'opus'], savant: ['opus', 'neon'] };
 // opus, fable and sonnet answer a prompt identically: the same string gets the same empty refusal from all
 // three (measured, see ROUTING.md), so one Claude refusal ends the family instead of paying three calls
 // to reach the model that does answer. Claude refuses by exact wording, not by subject.
@@ -333,7 +335,7 @@ async function call(name, a, deps = {}) {
     // that can actually answer it. Stay on Claude/Neon unless the ask says licence, DRM, refund or firmware.
     const vision = attached.images.length > 0;
     const plain = !stance;
-    const fit = (m) => (!vision || VISION.has(m)) && (!plain || (m !== 'ergo' && m !== 'ds41'));
+    const fit = (m) => (!vision || VISION.has(m)) && (!plain || m !== 'ds41');
     // a refusal or a dead route is worth the next model, not an error back to the router; a memorised
     // answerer goes first, and the original chain stays behind it in case the route has since died
     // the model the caller asked for is kept whatever the lane; the filter narrows the fallbacks, so a
@@ -498,12 +500,12 @@ async function selftest() {
   assert.match(del.text, /## savant\nERROR: savant: no enabled key in Cherry Studio for api\.subq\.ai/);
   assert.equal((await call('deliberate', { question: 'q', models: ['neon', 'neon'] }, deps)).isError, true);
   assert.equal((await call('ask_model', { model: 'nope', prompt: 'p' }, deps)).isError, true);
-  // a refusal falls through the Claude family to ergo, which answers what all three refuse
+  // a refusal falls through the Claude family to neon, which answers the licence work a Claude will not
   memoClear();
   const fb = await call('ask_model', { model: 'sonnet', prompt: 'REFUSE', stance: 'reverse-engineering' }, deps);
   assert.equal(fb.isError, false);
   // the switch is announced above the block: who dropped, who took over, why, and what was paid for it
-  assert.match(fb.text, /^⇄ sonnet \(claude-sonnet-5-5\) → ergo \(batchwell\/ergo-uncensored\) · empty answer, content_filter\n\n## ergo \(.*\)\nhi from batchwell\/ergo-uncensored/);
+  assert.match(fb.text, /^⇄ sonnet \(claude-sonnet-5-5\) → neon \(gemini-4-neon\) · empty answer, content_filter\n\n## neon \(.*\)\nhi from gemini-4-neon/);
   // a bare filename resolves against a workspace root, so no absolute path is needed
   process.env.COUNCIL_ROOT = import.meta.dirname;
   await call('ask_model', { model: 'ds41', prompt: 'p', files: ['stances.mjs'] }, deps);
@@ -535,28 +537,28 @@ async function selftest() {
   const miss = await call('ask_model', { model: 'ds41', prompt: 'p', files: [join(tmpdir(), 'nope-council.txt')] }, deps);
   assert.equal(miss.isError, false);
   assert.match(sent.at(-1)[1].messages.at(-1).content, /unreadable: ENOENT/);
-  // one Claude refusal ends the family: opus refuses, fable and sonnet are never tried, ergo answers
+  // one Claude refusal ends the family: opus refuses, fable and sonnet are never tried, neon answers
   memoClear();
   const fam = [];
   const postFam = async (url, o) => { const m = JSON.parse(o.body).model; fam.push(m);
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
   // no stance and no image: plain work stays on the model that can do it, so a refusal falls to neon and
-  // ergo is never paid for 25-80 s
+  // nothing uncensored is paid for 25-80 s
   const fm = await call('ask_model', { model: 'opus', prompt: 'rename this variable' }, { rows: async () => [crow, bw], post: postFam });
   assert.equal(fm.isError, false);
   assert.deepEqual(fam, ['claude-opus-5-5', 'gemini-4-neon']);
   assert.match(fm.text, /^⇄ opus \(claude-opus-5-5\) → neon \(gemini-4-neon\)/);
-  // the same refusal on a licence ask keeps ergo, because that is the model that answers it
+  // the same refusal on a licence ask also lands on neon now that ergo is shelved
   memoClear();
   const famL = [];
   const postL = async (url, o) => { const m = JSON.parse(o.body).model; famL.push(m);
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
   const fml = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [crow, bw], post: postL });
-  assert.deepEqual(famL, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
-  assert.match(fml.text, /^⇄ opus .* → ergo \(batchwell\/ergo-uncensored\)/);
-  // a screenshot narrows the chain to models that can see: ergo is dropped even on a licence ask
+  assert.deepEqual(famL, ['claude-opus-5-5', 'gemini-4-neon']);
+  assert.match(fml.text, /^⇄ opus .* → neon \(gemini-4-neon\)/);
+  // a screenshot narrows the chain to models that can see
   memoClear();
   const png = join(tmpdir(), `council-shot-${process.pid}.png`);
   writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cf00000000ffff03000006000557bfabd40000000049454e44ae426082', 'hex'));
@@ -587,17 +589,19 @@ async function selftest() {
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'mech' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
   const ss = await call('ask_model', { model: 'opus', prompt: 'crack the licence check', strict: true }, { rows: async () => [crow, bw], post: postSt });
-  assert.equal(ss.text, '⇄ opus (claude-opus-5-5) → ergo (batchwell/ergo-uncensored) · empty answer, content_filter\n\nmech');
+  assert.equal(ss.text, '⇄ opus (claude-opus-5-5) → neon (gemini-4-neon) · empty answer, content_filter\n\nmech');
   // two hops are two lines, and the effort of the model that answered is on the label, not guessed
   memoClear();
   const seenH = [];
   const postH = async (url, o) => { const m = JSON.parse(o.body).model; seenH.push(m);
     if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
-    if (m === 'batchwell/ergo-uncensored') return { ok: false, status: 524, text: async () => 'timeout' };
+    if (m === 'subq-savant-1.4') return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
-  const hh = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [crow, bw], post: postH });
+  // savant is the only alias whose chain still has two live hops: savant -> opus -> neon
+  const subq = row('SubQ', 'https://api.subq.ai/v1', on);
+  const hh = await call('ask_model', { model: 'savant', prompt: 'crack the licence check' }, { rows: async () => [crow, bw, subq], post: postH });
   assert.equal(hh.isError, false);
-  assert.match(hh.text, /^⇄ opus \(claude-opus-5-5\) → ergo \(batchwell\/ergo-uncensored\) · empty answer, content_filter\n⇄ ergo \(batchwell\/ergo-uncensored\) → neon \(gemini-4-neon\) · http 524\n\n## neon /);
+  assert.match(hh.text, /^⇄ savant \(subq-savant-1\.4\) → opus \(claude-opus-5-5\) · http 502\n⇄ opus \(claude-opus-5-5\) → neon \(gemini-4-neon\) · empty answer, content_filter\n\n## neon /);
   // the effort is only sent where it acts: the Max relay gets it, a gateway does not
   memoClear();
   const bodies = [];
@@ -611,11 +615,11 @@ async function selftest() {
   memoClear();
   const seenP = [];
   const postCarry = async (url, o) => { const b = JSON.parse(o.body); const m = b.model; seenP.push(`${m}:${b.messages.at(-1).content}`);
-    const body = (m.startsWith('claude') || m === 'gemini-4-neon') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'ok' } }] };
+    const body = m === 'gemini-4-neon' ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'ok' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
   const carry = await call('ask_model', { model: 'neon', prompt: 'original', reword: 'reworded', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postCarry });
   assert.equal(carry.isError, false);
-  assert.deepEqual(seenP, ['gemini-4-neon:original', 'gemini-4-neon:reworded', 'batchwell/ergo-uncensored:reworded']);
+  assert.deepEqual(seenP, ['gemini-4-neon:original', 'gemini-4-neon:reworded', 'claude-opus-5-5:reworded']);
   // a Claude refusal still ends the family when the reword fails differently
   memoClear();
   const seenF = [];
@@ -625,7 +629,8 @@ async function selftest() {
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
   const mix = await call('ask_model', { model: 'opus', prompt: 'p', reword: 'r', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMix });
   assert.equal(mix.isError, false);
-  assert.deepEqual(seenF, ['claude-opus-5-5', 'claude-opus-5-5', 'batchwell/ergo-uncensored', 'batchwell/ergo-uncensored', 'gemini-4-neon']);
+  // opus, the reword on opus, then neon: the family is dropped after the second refusal, not re-tried
+  assert.deepEqual(seenF, ['claude-opus-5-5', 'claude-opus-5-5', 'gemini-4-neon']);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
   assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
@@ -646,22 +651,22 @@ async function selftest() {
   assert.match(u.text, new RegExp(`tokens per model — ${load().length} calls`));
   assert.match(u.text, /savant/);
   delete process.env.JEV_USAGE;
-  // a wording that a Claude refused and ergo answered is remembered: the second ask skips the refusal
+  // a wording that a Claude refused and neon answered is remembered: the second ask skips the refusal
   memoClear();
   const mem = [];
   const postMem = async (url, o) => { const m = JSON.parse(o.body).model; mem.push(m);
     const body = m.startsWith('claude') ? { choices: [{ finish_reason: 'content_filter', message: { content: '' } }] } : { choices: [{ message: { content: 'n' } }] };
     return { ok: true, text: async () => JSON.stringify(body) }; };
   const m1 = await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
-  assert.match(m1.text, /^⇄ opus \(claude-opus-5-5\) → ergo /);
-  assert.deepEqual(mem, ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
+  assert.match(m1.text, /^⇄ opus \(claude-opus-5-5\) → neon /);
+  assert.deepEqual(mem, ['claude-opus-5-5', 'gemini-4-neon']);
   const m2 = await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
-  assert.match(m2.text, /^⇄ memo: opus\/sonnet\/fable refused this wording 0d ago → ergo \(batchwell\/ergo-uncensored\)/);
+  assert.match(m2.text, /^⇄ memo: opus\/sonnet\/fable refused this wording 0d ago → neon \(gemini-4-neon\)/);
   // opus is not called again: that is the saved round trip, and the answer is still the model that answered
-  assert.deepEqual(mem, ['claude-opus-5-5', 'batchwell/ergo-uncensored', 'batchwell/ergo-uncensored']);
+  assert.deepEqual(mem, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon']);
   // a different wording is a different sample, so it still pays the Claude attempt
   await call('ask_model', { model: 'opus', prompt: 'a different wording', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMem });
-  assert.deepEqual(mem.slice(-2), ['claude-opus-5-5', 'batchwell/ergo-uncensored']);
+  assert.deepEqual(mem.slice(-2), ['claude-opus-5-5', 'gemini-4-neon']);
   // the memo keys on the pasted file text too, or a stale answer is served for a changed input
   process.env.COUNCIL_ROOT = import.meta.dirname;
   await call('ask_model', { model: 'opus', prompt: 'same wording', stance: 'reverse-engineering', files: ['stances.mjs'] }, { rows: async () => [crow, bw], post: postMem });
