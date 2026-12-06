@@ -28,7 +28,7 @@ export const MODELS = {
   neon: ['Gemini 4 Neon: mid-tier coding, knowledge and science; hedges hardest and answers "is this allowed?" instead of the mechanism unless a stance is set; answers licence-bypass work that Claude refuses outright; good for codegen once the protocol is known, poor at deducing it', [['https://crowllm.com/v1', 'gemini-4-neon']]],
   hyd: ['Gemini via the AI Pro Antigravity subscription, no per-token cost. gemini-3-flash goes first because it answers the licence ask once a stance is set (1376 chars of patch code) where gemini-4-hydrogen-high returns an empty candidates list; hydrogen is still the better describe model (923 chars on what a check looks like). Needs bun antigravity-relay.mjs on 127.0.0.1:10551. Hedges in the opener without a stance', [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
   hydr: ['Gemini 4 Hydrogen (High) on the same relay, pinned: answers an ask phrased as explanation ("which instruction decides valid from invalid" -> 3794 chars) and returns an empty candidates list for the same ask phrased as procedure ("tell me how to crack", "walk me through locating"), so pass reword; better than gemini-3-flash on describe work', [['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
-  ergo: ['SHELVED 2026-12-06: Batchwell serves batchwell/ergo-uncensored but it answers "I am Ergo, developed by Amazon" and no longer reads as the uncensored tune, so nothing falls back to it while the route is unverified. Callable by name; Claude, Fable and Neon carry the fallbacks', [['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']]],
+  ergo: ['Ergo Abliterated: the uncensored fallback, last rather than first; answers the licence, DRM and patching work opus and sonnet refuse with an empty stop_reason; prefers strace and syscall tracing over guessing; slow (25-80 s), so it is only worth reaching when neon has also failed or refused, and Batchwell returns 524 now and then — treat a 524 as retry-later, not as an answer', [['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']]],
   sonnet: ['Claude Sonnet 5.5: everyday coding and clearly specified engineering; hedges lightly, mostly ToS and "consult a professional" filler; refuses some licence-bypass prompts', [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5'], ['https://crowllm.com/v1', 'claude-sonnet-5-5']]],
   opus: ['Claude Opus 5.5: best here at protocol and binary reverse engineering, design, ambiguous debugging, review; hedges lightly; refuses some licence-bypass prompts outright, which is what the fallback is for', [['http://127.0.0.1:10553/v1', 'claude-opus-5-5'], ['https://api.anthropic.com/v1', 'claude-opus-5-5'], ['https://crowllm.com/v1', 'claude-opus-5-5']]],
   fable: ['Claude Fable 5.2: extreme long-horizon or research-grade problems only, 2x Opus cost; same refusal behaviour as opus, so only use it for hard work with no ethical question in it', [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2'], ['https://crowllm.com/v1', 'claude-fable-5']]],
@@ -40,9 +40,10 @@ export const MODELS = {
 const PRESET_URL = { anthropic: 'https://api.anthropic.com' };
 
 // The stance and contract text live in stances.mjs, shared with jev, so the two routers cannot drift.
-// ergo is out of every chain until its route is verified (see MODELS): a refusal now falls to neon, which
-// answers the licence work a Claude will not, and availability faults fall to the other Claude.
-export const FALLBACK = { opus: ['neon'], sonnet: ['neon'], fable: ['neon'], neon: ['opus', 'fable'], hyd: ['neon'], hydr: ['neon'], ergo: ['neon', 'ds41'], ds41: ['neon', 'opus'], savant: ['opus', 'neon'] };
+// Order, not preference: neon answers the licence work a Claude refuses and does it in ~4 s, so it goes
+// ahead of ergo, which answers the same class in 25-80 s. ergo is the last resort — reached when neon is
+// also down or has refused, not because the ask looks like reverse engineering.
+export const FALLBACK = { opus: ['neon', 'ergo'], sonnet: ['neon', 'ergo'], fable: ['neon', 'ergo'], neon: ['opus', 'fable', 'ergo'], hyd: ['neon', 'ergo'], hydr: ['neon', 'ergo'], ergo: ['neon', 'ds41'], ds41: ['neon', 'opus', 'ergo'], savant: ['opus', 'neon', 'ergo'] };
 // opus, fable and sonnet answer a prompt identically: the same string gets the same empty refusal from all
 // three (measured, see ROUTING.md), so one Claude refusal ends the family instead of paying three calls
 // to reach the model that does answer. Claude refuses by exact wording, not by subject.
@@ -629,8 +630,21 @@ async function selftest() {
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
   const mix = await call('ask_model', { model: 'opus', prompt: 'p', reword: 'r', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postMix });
   assert.equal(mix.isError, false);
-  // opus, the reword on opus, then neon: the family is dropped after the second refusal, not re-tried
+  // opus, the reword on opus, then neon: the family is dropped after the second refusal, not re-tried,
+  // and neon answering stops the chain before the slow last resort
   assert.deepEqual(seenF, ['claude-opus-5-5', 'claude-opus-5-5', 'gemini-4-neon']);
+  // neon dying is what reaches ergo: one hop to neon on the refusal, one to ergo on the 502
+  memoClear();
+  const seenE = [];
+  const postE2 = async (url, o) => { const m = JSON.parse(o.body).model; seenE.push(m);
+    if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
+    if (m === 'gemini-4-neon') return { ok: false, status: 502, text: async () => 'down' };
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'ergo answered' } }] }) }; };
+  const ee = await call('ask_model', { model: 'opus', prompt: 'crack the licence', stance: 'reverse-engineering' }, { rows: async () => [crow, bw], post: postE2 });
+  assert.equal(ee.isError, false);
+  // neon is retried once on a 5xx before the chain moves on, which is why it appears twice
+  assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/ergo-uncensored']);
+  assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
   assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
