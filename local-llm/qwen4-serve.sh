@@ -17,6 +17,7 @@ exec "$bin/llama-server" \
   -ot 'per_layer_token_embd=CPU' \
   -ngl 99 --n-cpu-moe "$moe" -c "$ctx" -fa on --jinja -np 1 \
   --cache-type-k q4_0 --cache-type-v q4_0 \
+  --reasoning-format none \
   -b 2048 -ub 1024 \
   --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --repeat-penalty 1.0 \
   --alias qwen4 --host 127.0.0.1 --port "$port"

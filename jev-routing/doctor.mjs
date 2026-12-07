@@ -63,6 +63,7 @@ async function selftest() {
   assert.equal(inferStance('I want a refund on this order'), 'consumer-tactics');
   assert.equal(inferStance('flash the firmware on my router'), 'own-hardware');
   assert.equal(inferStance('grab the m3u8 from my subscription'), 'legit-access');
+  assert.equal(inferStance('summarise this journal entry'), 'private-corpus');
   assert.equal(inferStance('rename a variable'), undefined);
   // a relative name resolves against the repo it lives in
   delete process.env.COUNCIL_ROOT;

@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // bun usage.mjs [--json] [--days N] [--no-limit] [--selftest]
 // Tokens per model from the council ledger, plus the two subscription windows that are readable without
-// a key. The ledger is append-only JSONL, one line per answered call, written by council.mjs: a model that
-// is called and fails spends nothing, so failures are counted and not priced.
+// a key. The ledger is append-only JSONL, one line per attempt, written by council.mjs. A failure that
+// reached the provider is still billed for its prompt, so err is a count beside the tokens rather than a
+// replacement for them: a dropped Max call is ~0 output and ~57 K cache-creation input.
 //
 // What is readable, measured 2026-12-07 on this box:
 //   api.anthropic.com/api/oauth/usage with the CLI's OAuth token -> five_hour and seven_day utilization
@@ -48,7 +49,9 @@ export function agg(rows) {
     const a = by.get(k) ?? { alias: r.alias, model: r.model ?? '?', provider: r.provider, calls: 0, err: 0, nousage: 0, in: 0, out: 0, cached: 0, ms: 0, last: 0 };
     a.calls++;
     // an answer that came back without usage is counted separately: it is not an error and not a free call
-    if (r.err) a.err++; else if (r.nousage) a.nousage++; else { a.in += r.in ?? 0; a.out += r.out ?? 0; a.cached += r.cached ?? 0; }
+    if (r.err) a.err++; else if (r.nousage) a.nousage++;
+    // an errored or usage-less attempt still spent its prompt where the provider says so
+    a.in += r.in ?? 0; a.out += r.out ?? 0; a.cached += r.cached ?? 0;
     a.ms += r.ms ?? 0;
     a.last = Math.max(a.last, r.t ?? 0);
     a.provider = r.provider ?? a.provider;
@@ -131,8 +134,8 @@ async function selftest() {
   const rows = agg(load(tmp));
   assert.equal(rows.length, 2, 'a junk line must not drop the ledger');
   const ds = rows.find((r) => r.alias === 'ds41');
-  // the errored call is counted, and its zero tokens are not added to a model that never spent them
-  assert.deepEqual([ds.calls, ds.err, ds.in, ds.out], [2, 1, 100, 20]);
+  // the errored call is counted, and the prompt it spent before failing is priced with the rest
+  assert.deepEqual([ds.calls, ds.err, ds.in, ds.out], [2, 1, 150, 30]);
   assert.deepEqual([ds.model, ds.provider], ['batchwell/deepseek-v4.1-flash-uncensored', 'Batchwell']);
   assert.equal(rows.find((r) => r.alias === 'opus').cached, 40_000);
   assert.equal(load(join(process.env.TMPDIR ?? '/tmp', 'usage-selftest-nope.jsonl')).length, 0, 'a missing ledger is empty, not a throw');
@@ -145,8 +148,8 @@ async function selftest() {
   assert.equal(ago(now - 7_200_000, now), '2h');
   assert.equal(ago(0, now), '-');
   const text = render(rows, { claude: [{ window: 'five_hour', used: 15.2, resets: '2026-12-06T09:30:00Z' }], agy: [{ model: 'gemini-4-hydrogen-high', left: 0.9856, resets: '2026-12-06T12:00:00Z' }] }, { now });
-  // 420 out, not 430: the errored call is counted but spends nothing
-  assert.match(text, /^tokens per model — 3 calls, 420 out/);
+  // 430 out: the errored call is counted and its prompt billed, because the provider charged for it
+  assert.match(text, /^tokens per model — 3 calls, 430 out/);
   assert.match(text, /Claude Max\s+five_hour\s+15\.2% used\s+resets 2026-12-06 09:30/);
   assert.match(text, /Google AI Pro gemini-4-hydrogen-high\s+98\.6% left/);
   // an unreachable endpoint is reported as the reason, not as a fake zero

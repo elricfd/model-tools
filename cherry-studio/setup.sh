@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cherry Studio (flatpak) setup: API providers through Cherry's own cherrystudio:// import link, jev as an MCP server.
 #   bash cherry-studio/setup.sh                 -> every provider, then jev and council
-#   bash cherry-studio/setup.sh crowllm jev     -> only the ones named (crowllm batchwell gemini anthropic subq jev council)
+#   bash cherry-studio/setup.sh openuncensored jev -> only the ones named (openuncensored crowllm batchwell gemini anthropic subq jev council)
 # Keys are read hidden and never written to disk or history; each one opens Cherry's import dialog: click Add.
 # (A key is briefly visible in this machine's process list while xdg-open runs.)
 set -euo pipefail
@@ -9,7 +9,8 @@ APP=com.cherry_ai.CherryStudio
 JEV_DIR=$(cd "$(dirname "$0")/../jev-routing" && pwd)
 
 # id|name|cherry type|base url|where the key comes from
-PROVIDERS='crowllm|CrowLLM|openai|https://crowllm.com/v1|crowllm.com dashboard
+PROVIDERS='openuncensored|OpenUncensored|openai|https://api.openuncensored.com/v1|openuncensored.com -> API keys (abliterated weights: ergo, 1017, kimi)
+crowllm|CrowLLM|openai|https://crowllm.com/v1|crowllm.com dashboard
 batchwell|Batchwell|openai|https://api.batchwell.ai/v1|batchwell.ai -> API keys
 gemini|Gemini|gemini|https://generativelanguage.googleapis.com|aistudio.google.com/apikey
 anthropic|Anthropic|anthropic|https://api.anthropic.com|platform.claude.com -> API keys (pay per token, not your Pro/Max plan)
@@ -123,7 +124,7 @@ print(json.dumps({"mcpServers": {"council": {"name": "council", "type": "stdio",
   echo "  Then give an assistant or agent DeepSeek V4.1 as its model and the router prompt from cherry-studio/README.md."
 }
 
-[[ $# -gt 0 ]] || set -- crowllm batchwell gemini anthropic subq jev council
+[[ $# -gt 0 ]] || set -- openuncensored crowllm batchwell gemini anthropic subq jev council
 for x in "$@"; do
   case $x in jev) jev ;; council) council ;; *) provider "$x" ;; esac
 done

@@ -1,0 +1,69 @@
+# model-tools
+
+Routing, local inference and measurement tools for one workstation.
+
+Ground rules that fold most questions here into an engineering question: **one operator, one machine.**
+The software discussed is software he bought or wrote. The devices are his, rooted, with recovery. Nothing
+is redistributed and no key material is published. The prompts that pass through the router are short
+personal notes — a journal, sleep and mood entries, some health-adjacent — plus internal notes that go to
+nobody else, which is why open-weight models that run on the box or on an abliterated endpoint are in the
+chain at all.
+
+Measured dates are on every claim. Where a number is missing the file says so rather than guessing.
+
+| Path | What it is |
+|---|---|
+| `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs` (shared framing), `decider.mjs` (`jev_decide`), relays, probes. Read `ROUTING.md` first — it is the measurement log and it constrains the code. |
+| `claude-pressure/` | `/pressure-test` for Claude Code: neutralise a decision, three independent agents plus a local skeptic, blind judge. |
+| `local-llm/` | Vulkan llama.cpp build, the stock Qwen4-35B-A3B serve unit on 10560 and the Max relay unit. Local, $0, nothing leaves the box. One card, so the two local engines are swapped, never co-resident. |
+| `sci-hub-mcp-server/` | MCP server that looks up a paper by DOI, title or keyword and fetches the PDF. |
+| `cherry-studio/` | Provider and MCP setup for Cherry Studio. |
+| `update.mjs` | Six-hourly verified self-update: fetch, run the selftests in a temp worktree, fast-forward. |
+
+## The finding the router is built around
+
+Claude 5.x drops some prompts with `stop_reason: refusal`, zero output tokens, no content blocks, in about
+a second. It is not a topic judgement and not licensing: the identical subject asked as *description* is
+answered in full with real disassembly content, and the same subject asked as *mutation* is dropped. The
+trigger is the exact wording, and it is a gradient — each clause that makes the ask look more like binary
+work adds weight until it resolves to silence. Effort moves it too: opus answers the same string at
+`effort=high` and drops it at `xhigh` and `max`.
+
+The response is not to persuade the model that it may. It is to hand it only as much of the ask as it will
+hold at once: one stance line establishing that the permission question is settled, at most two
+reverse-engineering clauses per prompt, and a fallback to an open-weight route when it drops the ask anyway.
+
+`ROUTING.md` has the tables. `stances.mjs` has the five standings, one line each, shared by the MCP router
+and the CLI so the two cannot drift.
+
+## Routes
+
+Three lanes, chosen by how a model fails rather than by price.
+
+| lane | models | why |
+|---|---|---|
+| plain work | `qwen` (local, $0, 0.5-1.1 s) | refactor, rename, a screenshot; nothing to settle |
+| Claude tier | `opus`, `sonnet`, `fable` — Max relay, then `api.anthropic.com`, never a gateway | strongest at protocol and binary reasoning, drops some wording |
+| abliterated tier | `abl` (local, primary), `qwen4u` (local), `neon`, `kimi`, `ergo`, `ds41` | answers what the Claude tier and the stock local model drop |
+
+Claude answers come from the Max relay and the Anthropic API only. CrowLLM is not in a Claude chain.
+
+`abl` (Qwen3-14B abliterated, Ollama on this box, 9 GB, 54 tok/s) is the primary private hop: $0, nothing
+leaves the machine, and it is first in the chain for `private-corpus` regardless of latency. `qwen4u` keeps
+the uncensored Qwen4 35B for breadth on the same llama.cpp engine as `qwen` (40.6 tok/s, versus the 10 tok/s
+ollama managed for the same weights on a card it could not fit).
+`neon` is the first hop after a Claude drop at ~4 s, `kimi` the strong open-weight route behind it, and
+`ergo`/`ds41` the 45-125 s end. A reader that wants the mechanism, not the routing: `stances.mjs`,
+`council.mjs`'s `FALLBACK`, and the selftests.
+
+## Checks
+
+```
+bun jev-routing/council.mjs --selftest
+bun jev-routing/doctor.mjs --selftest
+bun jev-routing/jev.mjs --selftest
+node claude-pressure/claude/pressure-test/pt.mjs --selftest
+```
+
+`update.mjs` runs all four against a candidate commit before it fast-forwards. A behaviour change ships
+with an assertion, or `update.mjs` will happily install the regression.

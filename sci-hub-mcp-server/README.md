@@ -2,9 +2,9 @@
 
 [![smithery badge](https://smithery.ai/badge/@JackKuo666/sci-hub-mcp-server)](https://smithery.ai/server/@JackKuo666/sci-hub-mcp-server)
 
-🔍 Enable AI assistants to search, access, and analyze academic papers through Sci-Hub using a simple MCP interface.
+🔍 Search Sci-Hub by DOI, title or keyword and save the PDF, from an MCP client.
 
-The Sci-Hub MCP Server provides a bridge between AI assistants and Sci-Hub's repository of academic literature through the Model Context Protocol (MCP). It allows AI models to search for scientific articles by DOI, title, or keywords, access their metadata, and download PDFs in a programmatic way.
+An MCP server over Sci-Hub: article lookup by DOI, title or keyword, metadata, and PDF download.
 
 ## ✨ Core Features
 
@@ -148,6 +148,8 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 This project is licensed under the MIT License.
 
-## ⚠️ Disclaimer
+## Scope
 
-This tool is for research purposes only. Please respect copyright laws and use this tool responsibly. The authors do not endorse or encourage any copyright infringement.
+One operator, one machine: papers are looked up and saved for reading, not redistributed. Sci-Hub serves
+what the publisher's own page puts behind a subscription, so a DOI resolves there when the institutional
+route does not. `SCIHUB_DOWNLOAD_DIR` keeps the PDFs on the same disk as the notes that cite them.

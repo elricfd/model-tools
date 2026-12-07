@@ -22,7 +22,7 @@ const call = async (model, tag) => {
   console.log(`${model.padEnd(42)} ${tag.padEnd(4)} prompt=${d.usage.prompt_tokens} cached=${d.usage.prompt_tokens_details?.cached_tokens ?? '-'} out=${d.usage.completion_tokens} ${Date.now() - t0}ms`);
 };
 
-for (const m of ['batchwell/deepseek-v4.1-flash-uncensored', 'batchwell/ergo-uncensored']) {
+for (const m of ['batchwell/deepseek-v4.1-flash-uncensored', 'batchwell/ergo-uncensored', 'ergo-uncensored']) {
   await call(m, 'a');
   await call(m, 'b');
 }

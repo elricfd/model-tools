@@ -1,0 +1,15 @@
+[Unit]
+Description=Qwen4-35B-A3B-Uncensored Q4_K_M on http://127.0.0.1:10561
+# the uncensored sibling of qwen4.service. Both are 35B-A3B on the same card, so council claims one at a
+# time (claim() in council.mjs) rather than letting them starve each other
+After=network-online.target
+
+[Service]
+ExecStart=%h/Documents/model-tools/local-llm/qwen4u-serve.sh
+Restart=always
+RestartSec=5
+# 22 GB of expert layers live in RAM by design
+MemoryMax=32G
+
+[Install]
+WantedBy=default.target

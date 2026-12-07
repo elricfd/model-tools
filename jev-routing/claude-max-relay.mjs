@@ -17,8 +17,13 @@ const PORT = Number(arg('port', 10553));
 const KEY = arg('key', 'local');
 const SELFTEST = args.includes('--selftest');
 const TIMEOUT = Number(arg('timeout', 600)) * 1000;
-// the sandbox has no ~/.local/bin, so reach the host binary; outside it, plain `claude` is fine
-const HOST = !process.env.CLAUDE_BIN && spawnSync('which', ['claude']).status !== 0;
+// the sandbox has no ~/.local/bin, so reach the host binary; outside it, plain `claude` is fine.
+// Both halves are checked: flatpak-spawn is a sandbox-side helper and is NOT on the host PATH, so a relay
+// running on the host under systemd would otherwise spawn it, get ENOENT and report `claude exited undefined`
+// for every call. HOST is only true where the launcher exists as well as where claude does not.
+const has = (b) => spawnSync('which', [b]).status === 0;
+export const viaHost = (hasClaude = has('claude'), hasLauncher = has('flatpak-spawn'), bin = process.env.CLAUDE_BIN) => !bin && !hasClaude && hasLauncher;
+const HOST = viaHost();
 const BIN = process.env.CLAUDE_BIN ?? 'claude';
 const wrap = HOST ? ['flatpak-spawn', '--host'] : [];
 // Cherry's sandbox cwd is a portal path that disappears mid-run, and Claude Code refuses to start from a
@@ -112,6 +117,11 @@ if (SELFTEST) {
   assert.ok(ps[0].startsWith(tmp) && ps[0].endsWith('a_b_c.png'));
   assert.equal(readFileSync(ps[0]).length, 2);
   assert.deepEqual(placeImages([{ b64: '' }]), []);
+  // on the host claude resolves and flatpak-spawn does not: no wrapper. In the sandbox it is the reverse.
+  assert.equal(viaHost(true, false), false, 'host: claude on PATH, no launcher -> call claude directly');
+  assert.equal(viaHost(false, true), true, 'sandbox: claude absent, launcher present -> wrap');
+  assert.equal(viaHost(false, false), false, 'neither: no wrapper to wrap with');
+  assert.equal(viaHost(false, true, '/opt/claude'), false, 'CLAUDE_BIN overrides the decision');
   // only a level the CLI knows is passed; anything else falls back to the CLI default instead of exiting 4
   assert.equal(level('xhigh'), 'xhigh');
   assert.equal(level('MAX'), 'max');
