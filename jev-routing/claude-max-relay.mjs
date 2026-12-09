@@ -57,7 +57,8 @@ export function split(messages) {
 // The relay runs inside Cherry's sandbox, and its $HOME is not the host's: ~/.cache is the app cache, which
 // the `claude` process on the host cannot see (it answered "the only file there is t.png"). The app
 // directory is a real path on both sides, so an image written there is readable by the CLI by absolute path.
-const IMG_DIR = [join(homedir(), '.var/app/com.cherry_ai.CherryStudio/.local/share/jev-images'), join(homedir(), '.local/share/jev-images')]
+// let: the selftest points it at a temp dir, so neither it nor a mutant ever writes into Cherry's
+let IMG_DIR = [join(homedir(), '.var/app/com.cherry_ai.CherryStudio/.local/share/jev-images'), join(homedir(), '.local/share/jev-images')]
   .find((d) => existsSync(dirname(d))) ?? join(homedir(), 'jev-images');
 export function placeImages(images = []) {
   const paths = [];
@@ -160,6 +161,8 @@ async function claude(model, sys, prompt, effort, o) {
 export const hostOk = (h) => /^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(h ?? '');
 
 if (SELFTEST) {
+  const realImg = IMG_DIR;
+  IMG_DIR = mkdtempSync(join(tmpdir(), 'relay-img-'));
   const s = split([{ role: 'system', content: 'stance' }, { role: 'user', content: 'ask' }, { role: 'assistant', content: 'ans' }, { role: 'user', content: 'again' }]);
   assert.equal(s.sys, 'stance');
   assert.match(s.prompt, /^ask\n\nAssistant: ans\n\n\nagain$/);
@@ -170,7 +173,6 @@ if (SELFTEST) {
   assert.equal(ps.length, 1);
   assert.ok(ps[0].startsWith(tmp) && ps[0].endsWith('a_b_c.png'));
   assert.equal(readFileSync(ps[0]).length, 2);
-  rmSync(ps[0]); // IMG_DIR is the real one Cherry's claude reads, so the test image does not stay
   assert.deepEqual(placeImages([{ b64: '' }]), []);
   // on the host claude resolves and flatpak-spawn does not: no wrapper. In the sandbox it is the reverse.
   assert.equal(viaHost(true, false), false, 'host: claude on PATH, no launcher -> call claude directly');
@@ -235,7 +237,8 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
     assert.ok(await gone(pids()[0]), 'the timed-out run is still running');
     // a missing binary is a transport error, not a hang
     await assert.rejects(run({ model: 'm', messages: [{ role: 'user', content: 'x' }] }, { bin: join(fd, 'nope') }), /claude exited null/);
-  } finally { rmSync(fd, { recursive: true, force: true }); }
+  } finally { rmSync(fd, { recursive: true, force: true }); rmSync(IMG_DIR, { recursive: true, force: true }); }
+  assert.ok(!existsSync(realImg) || !readdirSync(realImg).some((f) => /probe\.png$|a_b_c\.png$/.test(f)), 'the selftest wrote into the real image dir');
   console.log('selftest ok');
   process.exit(0);
 }
