@@ -18,8 +18,36 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 | `local-llm/` | Vulkan llama.cpp build, the stock Qwen4-35B-A3B serve unit on 10560 and the Max relay unit. Local, $0, nothing leaves the box. One card, so the two local engines are swapped, never co-resident. |
 | `sci-hub-mcp-server/` | MCP server that looks up a paper by DOI, title or keyword and fetches the PDF. |
 | `cherry-studio/` | Provider and MCP setup for Cherry Studio. |
-| `check.mjs` | The one-command check: selftests, mutants, live-copy drift (see Checks). |
+| `install.mjs`, `setup.ps1` | Set up this checkout on a PC (see Install). `setup.ps1` is the Windows front door. |
+| `check.mjs` | The one-command check: selftests, mutants, what this PC runs (see Checks). |
 | `update.mjs` | Six-hourly verified self-update: fetch, run the selftests in a temp worktree, fast-forward. |
+
+## Install
+
+Clone the repo where it will stay (the routing runs from this checkout, and `update.mjs` keeps it current), then:
+
+```
+node install.mjs --dry-run      # macOS, Linux: what would change
+node install.mjs                # do it; rerun any time
+```
+
+```
+powershell -ExecutionPolicy Bypass -File setup.ps1 -DryRun    # Windows: same, after installing git, node and Claude Code
+powershell -ExecutionPolicy Bypass -File setup.ps1 -Fastsh
+```
+
+| | every OS | Windows | macOS | Linux |
+|---|---|---|---|---|
+| routing | `jev_decide` MCP in Claude Code and Claude Desktop, the `jev` command, typesafe and ponytail plugins, all pointing at this checkout | `jev.cmd` in `~\.local\bin`; jev finds the native `claude.exe` | `~/.local/bin/jev` link | `~/.local/bin/jev` link |
+| pressure-test | `CLAUDE.md`, `/pressure-test` and `pt.mjs` into `~/.claude` | | | |
+| web | sharp-search MCP (pinned image, read-only, no capabilities, 512 MB) when podman or docker is there | | | |
+| updates | `update.mjs --install` | Task Scheduler | launchd | systemd user timer |
+| OS-specific | | `--fastsh`: fastsh MCP shell, pinned release checked by sha256, rules without hooks | none yet | Max relay unit when Cherry Studio is installed; `--local-llm`: qwen4/qwen4u units and the Ollama fit drop-in (RX 9070 XT tuning) |
+
+Files that already exist and differ from the repo are reported and left alone; `--force` replaces them and
+keeps the old one as `<file>.bak`. A user `override.conf` for Ollama is never replaced. Cherry Studio keys
+stay with `bash cherry-studio/setup.sh`, which asks for each one. Restart Claude Code and Claude Desktop
+afterwards.
 
 ## The finding the router is built around
 

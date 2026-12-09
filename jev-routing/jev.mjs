@@ -10,7 +10,8 @@
 // instead: it falls through to the open-weight tier (neon, kimi, ergo), which answers that class.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
@@ -33,8 +34,11 @@ let standing = '';
 let voice = true;
 const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filter(Boolean).join('\n\n'); return pre ? `${pre}\n\n${task}` : task; };
 
-// claude.cmd needs a shell, and a shell mangles prompts containing quotes or &, so run the exe behind it
-const CLAUDE = process.env.CLAUDE_BIN || (process.platform === 'win32' ? join(process.env.APPDATA, 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe') : 'claude');
+// claude.cmd needs a shell, and a shell mangles prompts containing quotes or &, so run the exe behind it:
+// the native installer's (what setup.ps1 installs) first, then the npm one
+const CLAUDE = process.env.CLAUDE_BIN || (process.platform === 'win32'
+  ? [join(homedir(), '.local/bin/claude.exe'), join(process.env.APPDATA ?? '', 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe')].find(existsSync) ?? 'claude.exe'
+  : 'claude');
 
 // one decider process, one tools/call line per item (id = index); replies matched by id, returned in input order
 function ask(batch) {

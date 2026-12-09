@@ -15,7 +15,7 @@ const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
-export const TESTS = ['jev-routing/jev.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
+export const TESTS = ['install.mjs', 'jev-routing/jev.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
 // repo file -> ~/.claude/<rest>; only ever compared, never written
 const LIVE_PREFIX = 'claude-pressure/claude/';
 const LIVE = ['claude-pressure/claude/CLAUDE.md', 'claude-pressure/claude/commands/pressure-test.md', 'claude-pressure/claude/pressure-test/pt.mjs'];

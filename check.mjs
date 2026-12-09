@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // node check.mjs         -> every selftest, then every mutant below (each must make its selftest fail); offline, no credits
 // node check.mjs --live  -> also the jev routing cases against the real Jev API (needs TYPESAFE_API_KEY, spends credits)
+//                           and the pinned fastsh sha256 against the release's SHA256SUMS.txt
 // exit 1 if anything fails; skips and live-copy drift are reported but do not fail
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { TESTS } from './update.mjs';
+import { FASTSH, fastshUrl } from './install.mjs';
 
 const ROOT = import.meta.dirname;
 let failed = 0;
@@ -56,15 +58,23 @@ const MUTANTS = [
   [COUNCIL, "if (text === '')", 'if (false)', 'a Claude refusal (empty answer) is returned as an answer'],
   [COUNCIL, 'if (r.is_enabled === 0) continue;', '', 'a disabled Cherry provider is still used'],
   [COUNCIL, "qwen: ['neon', 'opus']", "qwen: ['opus', 'neon']", 'qwen falls back to a Claude before neon'],
+  ['install.mjs', 'else if (force && !st.keep)', 'else if (!st.keep)', 'a file that differs is overwritten without --force'],
+  ['install.mjs', 'else if (force && !st.keep)', 'else if (force)', '--force overwrites your ollama override.conf'],
+  ['install.mjs', 'if (got !== FASTSH.sha)', 'if (false)', 'a fastsh download that fails the sha256 check is run'],
+  ['install.mjs', "run(buf, [FASTSH.exe, 'install', '--with-rules', '--no-hooks'])", "run(buf, [FASTSH.exe, 'install', '--with-rules'])", 'fastsh installs PreToolUse hooks'],
+  ['install.mjs', '.some((a) => /decider\\.mjs$/.test(a))', '.some(() => true)', 'someone else\'s qwen MCP server is removed'],
+  ['install.mjs', '{ ...cfg.mcpServers, ...st.servers }', '{ ...st.servers }', 'other Claude Desktop MCP servers are dropped'],
+  ['install.mjs', "(engine) => [engine, 'run', '-i', '--rm',", "(engine) => [engine, 'run', '-i', '--rm', '--pull=always',", 'sharp-search pulls a new image on every start'],
+  ['install.mjs', 'if (st.sub) text =', 'if (false) text =', 'units keep the hard-coded checkout path'],
   ['update.mjs', "if (res.code) {\n            writeFileSync(statePath", "if (false) {\n            writeFileSync(statePath", 'a commit that fails its selftests is fast-forwarded'],
 ];
 console.log('\n# mutants (each must be caught)');
 const tmp = mkdtempSync(join(tmpdir(), 'check-mut-'));
 try {
-  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const files = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
   for (const f of files) if (existsSync(join(ROOT, f))) cpSync(join(ROOT, f), join(tmp, f), { recursive: true });
   for (const [file, from, to, why, test = file] of MUTANTS) {
-    const path = join(tmp, file), src = readFileSync(path, 'utf8');
+    const path = join(tmp, file), src = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const n = src.split(from).length - 1;
     if (n !== 1) { line('FAIL', `${file}: ${why}`, `stale mutant: text found ${n} times, update MUTANTS`); continue; }
     writeFileSync(path, src.replace(from, () => to));
@@ -75,15 +85,21 @@ try {
   }
 } finally { rmSync(tmp, { recursive: true, force: true }); }
 
-// ---------- 3. live copies: repo is the source; a difference is reported, not failed ----------
-console.log('\n# live copies');
-const LIVE = [['claude-pressure/claude/CLAUDE.md', '.claude/CLAUDE.md'], ['claude-pressure/claude/commands/pressure-test.md', '.claude/commands/pressure-test.md'],
-  [PT, '.claude/pressure-test/pt.mjs'], [JEV, '.config/decider/jev.mjs'], ['jev-routing/decider.mjs', '.config/decider/decider.mjs'], ['jev-routing/stances.mjs', '.config/decider/stances.mjs']];
+// ---------- 3. this PC: the ~/.claude copies and where jev runs from; reported, not failed (install.mjs fixes both) ----------
+console.log('\n# this PC');
+const LIVE = [['claude-pressure/claude/CLAUDE.md', '.claude/CLAUDE.md'], ['claude-pressure/claude/commands/pressure-test.md', '.claude/commands/pressure-test.md'], [PT, '.claude/pressure-test/pt.mjs']];
 for (const [repo, rel] of LIVE) {
   const live = join(homedir(), rel), crless = (p) => readFileSync(p, 'utf8').replace(/\r/g, '');
   if (!existsSync(live)) line('warn', repo, `no live copy at ~/${rel}`);
   else line(crless(join(ROOT, repo)) === crless(live) ? 'same' : 'warn', repo, crless(join(ROOT, repo)) === crless(live) ? '' : `differs from ~/${rel}`);
 }
+let mcpArgs = [];
+try { mcpArgs = JSON.parse(readFileSync(join(homedir(), '.claude.json'), 'utf8')).mcpServers?.jev?.args ?? []; } catch { /* no claude config */ }
+const here = (p) => typeof p === 'string' && p.startsWith(join(ROOT, 'jev-routing'));
+line(mcpArgs.some(here) ? 'same' : 'warn', 'jev MCP server (Claude Code)', mcpArgs.some(here) ? 'runs from this checkout' : `runs ${mcpArgs.join(' ') || 'nowhere (not configured)'}; node install.mjs points it here`);
+let link;
+try { link = readlinkSync(join(homedir(), '.local/bin/jev')); } catch { /* not a link */ }
+if (process.platform !== 'win32') line(here(link) ? 'same' : 'warn', 'jev command', here(link) ? 'runs from this checkout' : `~/.local/bin/jev -> ${link ?? 'missing'}; node install.mjs --force points it here`);
 
 // ---------- 4. --live: fixed routing cases through the real `jev --pick` path ----------
 // tiers follow the CLAUDE.md definitions; each case is meant to be unambiguous, so a miss means the TIERS text or jev drifted
@@ -99,6 +115,12 @@ const CASES = [
   ['fable', 'migrate the whole 400k-line codebase from Python 2 to Python 3 autonomously over a multi-hour run, keeping every test green'],
 ];
 if (process.argv.includes('--live')) {
+  console.log('\n# fastsh pin (live)');
+  try {
+    const sums = await (await fetch(fastshUrl('SHA256SUMS.txt'))).text();
+    const want = sums.split('\n').find((l) => l.trim().endsWith(FASTSH.exe))?.split(/\s+/)[0];
+    line(want === FASTSH.sha ? 'ok' : 'FAIL', `install.mjs fastsh ${FASTSH.ver}`, want === FASTSH.sha ? 'sha256 matches the release' : `release says ${want}, install.mjs pins ${FASTSH.sha}`);
+  } catch (e) { line('skip', `install.mjs fastsh ${FASTSH.ver}`, `offline: ${e.message}`); }
   console.log('\n# jev routing (live, spends credits)');
   const TIER = { 'claude-haiku-5-5': 'haiku', 'claude-sonnet-5-5': 'sonnet', 'claude-opus-5-5': 'opus', 'claude-fable-5-2': 'fable' };
   for (const [want, task] of CASES) {
