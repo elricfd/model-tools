@@ -80,6 +80,7 @@ const MUTANTS = [
   ['jev-routing/claude-max-relay.mjs', "(active < parallel ?", "(true ?", 'the relay runs any number of claude -p at once'],
   ['jev-routing/claude-max-relay.mjs', "const t = setTimeout(() => kill(`timed out after ${timeout / 1000} s`), timeout);", "const t = 0;", 'a hung claude -p is never stopped'],
   ['jev-routing/claude-max-relay.mjs', "for (const p of paths) rmSync(p, { force: true });", '', 'placed images pile up in Cherry\'s data dir'],
+  ['jev-routing/claude-max-relay.mjs', "else out.push(d); });", "else out.push(Buffer.from(d.toString())); });", 'a character split across two pipe reads comes out as U+FFFD'],
   [COUNCIL, "if (e.name === 'TimeoutError') break;", '', 'a timed-out model is called and billed twice'],
   [COUNCIL, "if (secret(p)) {", "if (false) {", 'a key-holding file is pasted into a prompt'],
   [COUNCIL, "join(homedir(), '.ssh'), ", '', '~/.ssh is attachable'],

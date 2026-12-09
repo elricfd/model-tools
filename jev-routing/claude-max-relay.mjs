@@ -86,18 +86,20 @@ const free = () => { const next = waiting.shift(); if (next) next(); else active
 // otherwise keep billing), or past 32 MB of output
 export function exec(argv, input, { signal, timeout = TIMEOUT } = {}) {
   return new Promise((done) => {
-    let out = '', err = '', size = 0, why = '', fin = false;
+    // Buffers, joined at the end: decoding each chunk alone breaks a multibyte character split across two
+    const out = [], err = [];
+    let size = 0, why = '', fin = false;
     const child = spawn(argv[0], argv.slice(1), { env: ENV, cwd: CWD, detached: true });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
     const kill = (w) => { if (why || fin) return; why = w; group('SIGTERM'); setTimeout(() => fin || group('SIGKILL'), 5000).unref?.(); };
     const t = setTimeout(() => kill(`timed out after ${timeout / 1000} s`), timeout);
     const onAbort = () => kill('stopped: the client went away');
-    const end = (status) => { if (fin) return; fin = true; clearTimeout(t); signal?.removeEventListener('abort', onAbort); done({ status, stdout: out, stderr: err, why }); };
+    const end = (status) => { if (fin) return; fin = true; clearTimeout(t); signal?.removeEventListener('abort', onAbort); done({ status, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), why }); };
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
-    child.stdout.on('data', (d) => { size += d.length; if (size > 32 << 20) kill('output over 32 MB'); else out += d; });
-    child.stderr.on('data', (d) => { err += d; });
-    child.on('error', (e) => { err += e.message; if (!child.pid) end(null); });
+    child.stdout.on('data', (d) => { size += d.length; if (size > 32 << 20) kill('output over 32 MB'); else out.push(d); });
+    child.stderr.on('data', (d) => { err.push(d); });
+    child.on('error', (e) => { err.push(Buffer.from(e.message)); if (!child.pid) end(null); });
     child.on('close', end);
     child.stdin.on('error', () => {}); // a child that exits before it read all of stdin
     child.stdin.end(input);
@@ -200,8 +202,11 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
   require('fs').writeFileSync(${JSON.stringify(fd)} + '/pid-' + process.pid, '');
   const img = /Image: (\\S+)/.exec(s)?.[1];
   const refuse = s.includes('REFUSE');
-  setTimeout(() => { process.stdout.write(JSON.stringify({ result: refuse ? 'notice' : 'img=' + (img ? require('fs').existsSync(img) : 'none'),
-    stop_reason: refuse ? 'refusal' : 'end_turn', usage: { input_tokens: 1, output_tokens: refuse ? 0 : 2 } })); process.exit(refuse ? 1 : 0); }, Number(/sleep:(\\d+)/.exec(s)?.[1] ?? 0));
+  // the answer goes out in two writes that split the em dash's three bytes, as a pipe may deliver it
+  const out = Buffer.from(JSON.stringify({ result: refuse ? 'notice' : 'img=' + (img ? require('fs').existsSync(img) : 'none') + ' \u2014',
+    stop_reason: refuse ? 'refusal' : 'end_turn', usage: { input_tokens: 1, output_tokens: refuse ? 0 : 2 } }));
+  const cut = out.indexOf(0xe2) + 1 || out.length;
+  setTimeout(() => { process.stdout.write(out.subarray(0, cut)); setTimeout(() => process.stdout.write(out.subarray(cut), () => process.exit(refuse ? 1 : 0)), 30); }, Number(/sleep:(\\d+)/.exec(s)?.[1] ?? 0));
 });
 `); // no extension and no package.json: CommonJS under node and bun, so require works
     chmodSync(fake, 0o755);
@@ -212,7 +217,7 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
     const timed = async (f) => { const t = Date.now(); await f(); return Date.now() - t; };
     // answers come back, and an image exists while the run reads it and is gone afterwards
     const a = await ask('hi', {}, [{ name: 'probe.png', b64: Buffer.from('x').toString('base64') }]);
-    assert.equal(a.choices[0].message.content, 'img=true');
+    assert.equal(a.choices[0].message.content, 'img=true \u2014', 'a character split across two reads survives');
     assert.ok(!readdirSync(IMG_DIR).some((f) => f.endsWith('probe.png')), 'placed images are removed after the run');
     // a refusal still reads as one: exit 1 with a valid payload is content_filter and empty content
     const r = await ask('REFUSE');
