@@ -567,6 +567,9 @@ async function selftest() {
   // falls back when the first choice has no usable key, or its provider is off
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }]), ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', on, { is_enabled: 0 }), ou], MODELS.ds41[1]).provider, 'OpenUncensored');
+  // with no OpenUncensored row to win first, a disabled provider or a disabled key leaves ds41 unroutable
+  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', on, { is_enabled: 0 })], MODELS.ds41[1]), undefined);
+  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }])], MODELS.ds41[1]), undefined);
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [])], MODELS.ds41[1]), undefined, 'no route and no OpenUncensored row leaves ds41 unroutable, not on a gateway');
   // built-in anthropic provider with no endpoint config still matches; no match at all -> undefined
   assert.equal(pick([crow, row('Anthropic', null, on, { preset_provider_id: 'anthropic' })], MODELS.fable[1]).model, 'claude-fable-5-2');

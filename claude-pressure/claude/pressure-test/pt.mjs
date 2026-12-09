@@ -14,7 +14,8 @@ const POSITIONS = ['advocate', 'skeptic', 'gaps', 'qwen'];
 const read = (f, dir = DIR) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '');
 
 const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
-const FIRST_PERSON = new Set(['i', "i'm", "i'd", "i've", "i'll", 'me', 'my', 'mine', 'myself', 'we', 'our', 'ours', 'us']);
+// matched on the whole word or the part before an apostrophe, so "we're", "i'd" and "let's" count
+const FIRST_PERSON = new Set(['i', 'me', 'my', 'mine', 'myself', 'we', 'us', 'our', 'ours', 'ourselves', "let's"]);
 
 // any 8-word run of the original that survives into text counts as leaked wording (shorter original: whole run; under 4 words is too generic, unchecked).
 // ponytail: exact shingles miss paraphrase that keeps the slant; the blind judge prompt is the real guard
@@ -24,7 +25,7 @@ function leaks(original, neutral, text, n = 8) {
     const run = o.slice(i, i + w).join(' ');
     if (t.includes(` ${run} `) && !found.includes(run)) found.push(run);
   }
-  const fp = [...new Set(words(neutral.replace(/\bUS\b/g, '')).filter((w) => FIRST_PERSON.has(w)))];
+  const fp = [...new Set(words(neutral.replace(/\bUS\b/g, '')).filter((w) => FIRST_PERSON.has(w) || FIRST_PERSON.has(w.split("'")[0])))];
   return [...found.map((r) => `original wording: "${r}"`), ...fp.map((w) => `first person in neutral question: "${w}"`)];
 }
 
@@ -76,6 +77,11 @@ function selftest() {
   assert.deepEqual(leaks(original, neutral, neutral + '\nadvocate: keep it.'), []);
   assert.match(leaks(original, 'Should I keep my ORM?', '').join(), /first person/);
   assert.match(leaks(original, neutral, original).join(), /original wording/);
+  // one 8-word excerpt inside other text is enough; 7 words is under the bar
+  assert.match(leaks(original, neutral, 'skeptic: they spent two weeks, on my custom ORM, and so').join(), /"spent two weeks on my custom orm and"/);
+  assert.deepEqual(leaks(original, neutral, 'spent two weeks on my custom orm'), []);
+  // contractions and plural first person, straight or curly apostrophe
+  for (const q of ["We're keeping the ORM?", 'We’re keeping it?', "Let's keep it?", 'Should ourselves keep it?', "I'd keep it?"]) assert.match(leaks(original, q, '').join(), /first person/, q);
   // short originals: whole run checked, under 4 words skipped
   assert.match(leaks('keep my custom orm now', 'x', 'we say keep my custom orm now ok').join(), /original wording/);
   assert.deepEqual(leaks('keep it', 'x', 'keep it'), []);
@@ -94,6 +100,13 @@ function selftest() {
     assert.throws(() => buildJudge(d), /stale position from an earlier run: skeptic/);
     put('skeptic.txt', 'new'); put('qwen.txt', 'oldqwen', 10);
     assert.doesNotMatch(buildJudge(d), /oldqwen/);
+    // the judge file is built from neutral + positions only, and a position quoting the original blocks it
+    const judge = buildJudge(d);
+    assert.ok(judge.startsWith(`# Question\n${neutral}`) && !judge.includes(original));
+    rmSync(join(d, 'judge.txt'));
+    put('gaps.txt', `as they said: ${original}`);
+    assert.throws(() => buildJudge(d), /not blind[\s\S]*original wording/);
+    assert.ok(!existsSync(join(d, 'judge.txt')), 'a leaked judge input must not be written');
   } finally { rmSync(d, { recursive: true, force: true }); }
   console.log('ok: neutral question passes, leaked wording and first person are caught');
 }

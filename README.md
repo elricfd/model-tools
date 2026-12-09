@@ -18,6 +18,7 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 | `local-llm/` | Vulkan llama.cpp build, the stock Qwen4-35B-A3B serve unit on 10560 and the Max relay unit. Local, $0, nothing leaves the box. One card, so the two local engines are swapped, never co-resident. |
 | `sci-hub-mcp-server/` | MCP server that looks up a paper by DOI, title or keyword and fetches the PDF. |
 | `cherry-studio/` | Provider and MCP setup for Cherry Studio. |
+| `check.mjs` | The one-command check: selftests, mutants, live-copy drift (see Checks). |
 | `update.mjs` | Six-hourly verified self-update: fetch, run the selftests in a temp worktree, fast-forward. |
 
 ## The finding the router is built around
@@ -59,11 +60,21 @@ ollama managed for the same weights on a card it could not fit).
 ## Checks
 
 ```
-bun jev-routing/council.mjs --selftest
-bun jev-routing/doctor.mjs --selftest
-bun jev-routing/jev.mjs --selftest
-node claude-pressure/claude/pressure-test/pt.mjs --selftest
+node check.mjs
 ```
 
-`update.mjs` runs all four against a candidate commit before it fast-forwards. A behaviour change ships
-with an assertion, or `update.mjs` will happily install the regression.
+Offline, no keys, about 5 s, exit 1 on any `FAIL`. It runs four sections:
+
+- **selftests**: every file in `update.mjs`'s `TESTS`, plus `update.mjs` itself and the sci-hub Python
+  test (skipped unless `scihub` and `requests` are installed).
+- **mutants**: each entry in `MUTANTS` breaks one line on a scratch copy of the repo (the blind check off,
+  the original handed to the judge, a guessed tier allowed to run, a failing commit fast-forwarded...) and
+  must make a selftest fail. `SURVIVED` means a selftest no longer guards that line. `stale mutant` means
+  the code moved: update the entry.
+- **live copies**: the repo against `~/.claude` and `~/.config/decider`. The repo is the source, so a
+  difference is a `warn`, not a failure.
+- **`--live`** (opt-in, spends Jev credits): nine fixed tasks through `jev --pick`, each with the tier the
+  CLAUDE.md rule gives it. A miss means the `TIERS` text or Jev drifted.
+
+`update.mjs` runs the selftests against a candidate commit before it fast-forwards. A behaviour change ships
+with an assertion and, if the line matters, a mutant. Otherwise `update.mjs` will install the regression.

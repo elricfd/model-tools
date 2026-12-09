@@ -126,6 +126,9 @@ function runSet(rows, rest, spawn = spawnSync, fresh = false) {
 function selftest() {
   const ok = (choice) => ({ status: 'ok', choice });
   const un = { status: 'unavailable', reason: 'test' };
+  // tier -> model and effort, as the CLAUDE.md routing rule states them
+  assert.deepEqual(Object.keys(MODELS).map(modelArgs).map((x) => `${x[1]} ${x[3]}`),
+    ['claude-haiku-5-5 low', 'claude-sonnet-5-5 medium', 'claude-opus-5-5 high', 'claude-fable-5-2 xhigh']);
   assert.deepEqual(route('t', () => ok('haiku')), { tier: 'haiku', via: 'jev' });
   assert.deepEqual(route('t', () => ({ status: 'unavailable', reason: 'test' })), { tier: 'sonnet', via: 'default' });
   assert.deepEqual(route('t', () => ok('gpt')), { tier: 'sonnet', via: 'default' });
