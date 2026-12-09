@@ -22,7 +22,7 @@ const TIERS = {
   haiku: 'mechanical or read-only: search, lookup, summarise, rename, format, boilerplate, simple question',
   sonnet: 'ordinary engineering: implement a clearly specified change, fix a localised bug, write tests, routine refactor; drops some plugin prompts',
   opus: 'hard or high-stakes: architecture and design, ambiguous or cross-cutting debugging, security review, long multi-step planning; best at protocol and binary reverse engineering; drops some plugin prompts outright',
-  // fable costs 2.5x opus, so the description is deliberately narrow
+  // fable costs 2x opus, so the description is deliberately narrow
   fable: 'extreme only: very large computational or long-horizon work that opus would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
 };
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
