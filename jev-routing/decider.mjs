@@ -79,7 +79,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (msg?.id === undefined) return; // notifications, null, id-less
   const { id, method, params } = msg;
   try {
-    if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'jev', version: '1.1.0' } } });
+    if (method === 'initialize') return send({ id, result: { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'jev', version: '1.1.0' } } });
     if (method === 'tools/list') return send({ id, result: { tools: [TOOL] } });
     if (method === 'tools/call') {
       const out = await jev(params.arguments);

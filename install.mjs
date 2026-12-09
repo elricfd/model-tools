@@ -124,7 +124,8 @@ export async function act(steps, io, { force = false } = {}) {
       else say('keep', `${st.link} points at ${cur ?? 'a file'}; --force points it at ${st.to}`);
     } else if (st.mcp) {
       const raw = io.read(st.mcp);
-      const cfg = raw ? JSON.parse(raw.replace(/^\uFEFF/, '')) : {};
+      let cfg;
+      try { cfg = raw ? JSON.parse(raw.replace(/^\uFEFF/, '')) : {}; } catch (err) { failed++; say('FAIL', `${st.mcp} is not valid JSON (${err.message}); left as is, fix it and rerun`); continue; }
       const servers = { ...cfg.mcpServers, ...st.servers };
       if (oldQwen(JSON.stringify(cfg))) delete servers.qwen;
       const next = JSON.stringify({ ...cfg, mcpServers: servers }, null, 2);
@@ -302,6 +303,10 @@ async function selftest() {
     if (process.platform !== 'win32') assert.equal(statSync(kp).mode & 0o777, 0o600);
     assert.equal(readFileSync(kp, 'utf8'), 'k2\n');
   } finally { rmSync(kd, { recursive: true, force: true }); if (envKey === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = envKey; }
+  // a broken config is reported and the rest still runs
+  files.set('bad', '{"mcpServers": {},}');
+  assert.equal(await act([{ mcp: 'bad', servers: {} }, { note: 'after' }], io), 1);
+  assert.equal(files.get('bad'), '{"mcpServers": {},}'); assert.equal(out.at(-1), 'note  after');
   // runs: an ignored failure is a skip, any other failure counts and the rest still run
   ran.length = 0;
   assert.equal(await act([{ run: ['bad'], ignore: true }, { run: ['bad'] }, { run: ['good'] }, { note: 'n' }], io), 1);

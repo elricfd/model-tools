@@ -68,6 +68,13 @@ const MUTANTS = [
   ['install.mjs', "if (!e.key) s.push({ key:", "if (true) s.push({ key:", 'the key prompt shows when a key is already there'],
   ['jev-routing/decider.mjs', "try { return readFileSync(join(homedir(), '.config/jev/typesafe.key')", "try { return undefined && readFileSync(join(homedir(), '.config/jev/typesafe.key')", 'the saved key file is ignored', JEV],
   ['install.mjs', 'if (st.sub) text =', 'if (false) text =', 'units keep the hard-coded checkout path'],
+  ['jev-routing/claude-max-relay.mjs', "if (!hostOk(req.headers.get('host')))", "if (false)", 'a DNS-rebound page can call the Max relay', 'jev-routing/claude-max-relay.mjs'],
+  ['jev-routing/claude-max-relay.mjs', "/^(127\\.0\\.0\\.1|localhost|\\[::1\\]):\\d+$/", "/(127\\.0\\.0\\.1|localhost|\\[::1\\])/", 'a Host that merely contains localhost passes'],
+  [COUNCIL, "if (e.name === 'TimeoutError') break;", '', 'a timed-out model is called and billed twice'],
+  [COUNCIL, 'if (await wait(base)) try {', 'await wait(base); try {', 'a swap to a dead engine is remembered and never retried'],
+  [COUNCIL, "if (secret(p)) {", "if (false) {", 'a key-holding file is pasted into a prompt'],
+  [COUNCIL, "join(homedir(), '.ssh'), ", '', '~/.ssh is attachable'],
+  ['install.mjs', "catch (err) { failed++; say('FAIL', `${st.mcp} is not valid JSON", "catch (err) { throw err; say('FAIL', `${st.mcp} is not valid JSON", 'a broken Claude Desktop config stops the whole install'],
   ['update.mjs', "if (res.code) {\n            writeFileSync(statePath", "if (false) {\n            writeFileSync(statePath", 'a commit that fails its selftests is fast-forwarded'],
 ];
 console.log('\n# mutants (each must be caught)');

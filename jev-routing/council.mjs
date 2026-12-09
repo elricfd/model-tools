@@ -94,7 +94,8 @@ export const swapArgv = (engine) => ({
   uncensored4: [['systemctl', ['--user', 'stop', 'qwen4']], ['ollama', ['stop', 'huihui_ai/qwen3-abliterated:14b']], ['systemctl', ['--user', 'restart', 'qwen4u']]],
   uncensored: [['systemctl', ['--user', 'stop', 'qwen4']], ['systemctl', ['--user', 'stop', 'qwen4u']]],
 }[engine]);
-const STATE = join(homedir(), '.cache', 'jev', 'local-engine');
+// overridable so the selftest never touches the live record
+const STATE = () => process.env.JEV_ENGINE_STATE ?? join(homedir(), '.cache', 'jev', 'local-engine');
 // a claim is best-effort: a stopped systemd or a missing ollama must cost nothing but the swap
 // a restart returns before the model has its layers, so a hop fired straight after it dials a closed port and
 // burns the retry. The swap is not done until the engine answers.
@@ -123,7 +124,7 @@ export async function claim(base, run = swapRun, wait = waitUp) {
   if (!engine) return null;
   // ollama keeps whatever model it was last asked for under its own name, so a stale state file would leave the
   // 14B unloading against a request for something else
-  const resident = (() => { try { return readFileSync(STATE, 'utf8').split('\n'); } catch { return []; } })();
+  const resident = (() => { try { return readFileSync(STATE(), 'utf8').split('\n'); } catch { return []; } })();
   const want = engine === 'uncensored' ? `${engine} huihui_ai/qwen3-abliterated:14b` : engine;
   if (resident.join(' ').trim() === want) return engine;
   const isStop = ([c, a]) => c === 'systemctl' && a[1] === 'stop';
@@ -133,8 +134,8 @@ export async function claim(base, run = swapRun, wait = waitUp) {
   await waitDown(engine, run);
   // the target loads only once the card is actually free
   for (const x of swapArgv(engine)) if (isRestart(x)) run(...x);
-  await wait(base);
-  try { mkdirSync(dirname(STATE), { recursive: true }); writeFileSync(STATE, want); } catch {}
+  // only an engine that answered is recorded; a record for a dead one would skip every later claim
+  if (await wait(base)) try { mkdirSync(dirname(STATE()), { recursive: true }); writeFileSync(STATE(), want); } catch {}
   return engine;
 }
 const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
@@ -254,7 +255,7 @@ function readAny(p) {
   const mime = mimeOf(buf);
   if (mime) return { mime };
   if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return { text: buf.toString('utf8') };
-  const r = spawnSync('pdftotext', ['-layout', p, '-'], { encoding: 'utf8', maxBuffer: FILE_BUDGET * 8 });
+  const r = spawnSync('pdftotext', ['-layout', p, '-'], { encoding: 'utf8', maxBuffer: FILE_BUDGET * 8, timeout: 30_000 });
   if (r.error?.code === 'ENOENT') return { text: `(pdf ${buf.length} bytes; text needs poppler: sudo dnf install -y poppler-utils)` };
   if (r.status !== 0) return { text: `(pdf ${buf.length} bytes; pdftotext failed: ${String(r.stderr || '').trim().slice(0, 200)})` };
   return { text: r.stdout };
@@ -268,6 +269,13 @@ const mimeOf = (b) => (b.subarray(1, 4).toString('latin1') === 'PNG' ? 'image/pn
   : b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp' : null);
 const IMG_MAX = 5 * 1024 * 1024, IMG_COUNT = 4;
 
+// files that hold keys or credentials never go into a prompt, whoever asked for them: the router model can be
+// talked into naming a path, and the prompt goes to a third-party provider
+const SECRET = () => [...(isAbsolute(DB) ? [dirname(DB)] : []), join(homedir(), '.ssh'), join(homedir(), '.config', 'jev'),
+  join(homedir(), '.config', 'antigravity-oauth-proxy'), join(homedir(), '.claude', '.credentials.json')];
+const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+export const secret = (p) => SECRET().some((s) => { const r = real(s), q = real(p); return q === r || q.startsWith(r + sep); });
+
 async function attach(files, prompt) {
   if (!files?.length) return { prompt, images: [] };
   const parts = [], images = []; let left = FILE_BUDGET;
@@ -276,6 +284,7 @@ async function attach(files, prompt) {
     const found = await resolveFile(f);
     if (found.candidates) { parts.push(`--- ${f} (ambiguous, say which: ${found.candidates.join(', ')}) ---`); continue; }
     const p = found.path;
+    if (secret(p)) { parts.push(`--- ${p} (refused: holds keys or credentials) ---`); continue; }
     try {
       if (!statSync(p).isFile()) { parts.push(`--- ${p} (not found in any workspace) ---`); continue; }
       const any = readAny(p);
@@ -336,6 +345,8 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       body = await res.text();
     } catch (e) {
       err = `${alias} (${p.model}): network: ${e.message}`;
+      // a timeout already spent the whole budget; a second try would bill it again before the fallback starts
+      if (e.name === 'TimeoutError') break;
       // a local server that refused the connection is not running; it will not be in 2 s, so fall through now
       if (p.provider === 'local') break;
       continue;
@@ -536,6 +547,7 @@ async function selftest() {
   // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
   // real table fills with 3-in / 2-out mock calls
   process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
+  process.env.JEV_ENGINE_STATE = join(tmpdir(), `council-engine-${process.pid}`);
   process.env.JEV_MEMO = join(tmpdir(), `council-memo-${process.pid}.json`);
   memoClear();
   const row = (name, url, keys, extra = {}) => ({ name, preset_provider_id: null, is_enabled: 1, endpoint_configs: url ? JSON.stringify({ 'openai-chat-completions': { baseUrl: url } }) : '{}', api_keys: JSON.stringify(keys), ...extra });
@@ -652,7 +664,7 @@ async function selftest() {
   const ran = [];
   // is-active is a query, not a step: it is answered without being counted
   const fake = (c, a) => (a[1] === 'is-active' ? { stdout: 'inactive' } : (ran.push([c, ...a].join(' ')), { stdout: '' }));
-  try { rmSync(STATE, { force: true }); } catch {}
+  try { rmSync(STATE(), { force: true }); } catch {}
   assert.deepEqual(swapArgv('fast').map(([c, a]) => [c, ...a].join(' ')),
     ['systemctl --user stop qwen4u', 'ollama stop huihui_ai/qwen3-abliterated:14b', 'systemctl --user restart qwen4']);
   assert.deepEqual(swapArgv('uncensored').map(([c, a]) => [c, ...a].join(' ')),
@@ -669,6 +681,26 @@ async function selftest() {
   assert.equal(await claim('https://crowllm.com/v1', fake, up), null, 'a cloud base is not swapped');
   assert.equal(engineOf('http://127.0.0.1:10560/v1'), 'fast', 'a picked base carries /v1 and still matches');
   assert.equal(ran.length, 5, 'a cloud hop runs nothing');
+  // an engine that never answered is not recorded, so the next claim tries again instead of skipping
+  const n0 = ran.length;
+  await claim('http://127.0.0.1:10560/v1', fake, async () => false);
+  await claim('http://127.0.0.1:10560/v1', fake, async () => false);
+  assert.equal(ran.length, n0 + 6, 'a failed swap is retried, not remembered');
+  assert.ok(!existsSync(STATE()) || readFileSync(STATE(), 'utf8') !== 'fast');
+  rmSync(STATE(), { force: true });
+  // a timeout is not retried: it already spent the whole budget
+  const tried = {};
+  await call('ask_model', { model: 'ds41', prompt: 'p', memo: false }, { rows: async () => [bw], post: async (u, o) => {
+    const m = JSON.parse(o.body).model; tried[m] = (tried[m] ?? 0) + 1;
+    throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }); } });
+  assert.ok(Object.keys(tried).length > 0 && Object.values(tried).every((n) => n === 1), JSON.stringify(tried));
+  // key-holding files are refused, other absolute paths are read
+  assert.ok(secret(join(homedir(), '.ssh', 'id_ed25519')) && secret(join(homedir(), '.config', 'jev', 'typesafe.key')) && secret(join(homedir(), '.claude', '.credentials.json')));
+  if (isAbsolute(DB)) assert.ok(secret(DB));
+  assert.ok(!secret(join(homedir(), '.sshx', 'notes.txt')) && !secret(import.meta.filename));
+  const att = await attach([join(homedir(), '.ssh', 'id_ed25519'), import.meta.filename], 'q');
+  assert.match(att.prompt, /id_ed25519 \(refused: holds keys or credentials\)/);
+  assert.match(att.prompt, /council\.mjs \((first \d+ of )?\d+ bytes\)/);
   const typo = await call('ask_model', { model: 'ds41', prompt: 'p', stance: 'reverse-eng' }, deps);
   assert.equal(typo.isError, true);
   assert.match(typo.text, /unknown stance reverse-eng; use legit-access, own-hardware, reverse-engineering, private-corpus, consumer-tactics, assistive-display/);
@@ -983,7 +1015,7 @@ if (import.meta.main && process.argv[2] === '--selftest') {
     if (msg?.id === undefined) return; // notifications
     const { id, method, params } = msg;
     try {
-      if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'council', version: '1.0.0' } } });
+      if (method === 'initialize') return send({ id, result: { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'council', version: '1.0.0' } } });
       if (method === 'tools/list') return send({ id, result: { tools: await tools() } });
       if (method === 'tools/call') {
         const r = await call(params.name, params.arguments || {});

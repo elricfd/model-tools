@@ -105,6 +105,10 @@ export function run({ model, messages, effort, images }) {
   };
 }
 
+// the port is on 127.0.0.1 and the key is the public word "local", so the Host header is the gate: a page that
+// rebinds its own name to 127.0.0.1 is same-origin to the browser but still sends its own name here
+export const hostOk = (h) => /^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(h ?? '');
+
 if (SELFTEST) {
   const s = split([{ role: 'system', content: 'stance' }, { role: 'user', content: 'ask' }, { role: 'assistant', content: 'ans' }, { role: 'user', content: 'again' }]);
   assert.equal(s.sys, 'stance');
@@ -127,13 +131,19 @@ if (SELFTEST) {
   assert.equal(level('MAX'), 'max');
   assert.equal(level('turbo'), undefined);
   assert.equal(level(undefined), undefined);
+  assert.ok(hostOk('127.0.0.1:10553') && hostOk('localhost:10553') && hostOk('[::1]:10553'));
+  for (const h of ['evil.example:10553', 'localhost.evil.example:10553', '127.0.0.1.nip.io:10553', '', undefined]) assert.ok(!hostOk(h), String(h));
+  // the handler applies it before anything else, key or not
+  const hit = (host) => handle(new Request('http://127.0.0.1:10553/healthz', { headers: { host } }));
+  assert.equal((await hit('evil.example:10553')).status, 403);
+  assert.equal((await hit('127.0.0.1:10553')).status, 200);
   console.log('selftest ok');
   process.exit(0);
 }
 
-Bun.serve({
-  port: PORT, hostname: '127.0.0.1',
-  async fetch(req) {
+// a declaration, so the selftest above can call it before the server exists
+async function handle(req) {
+    if (!hostOk(req.headers.get('host'))) return new Response(null, { status: 403 });
     const u = new URL(req.url);
     const auth = (req.headers.get('authorization') ?? '').replace(/^Bearer /i, '');
     if (u.pathname !== '/healthz' && auth !== KEY) return Response.json({ error: 'bad key' }, { status: 401 });
@@ -163,6 +173,6 @@ Bun.serve({
       catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
     }
     return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });
-  },
-});
+}
+Bun.serve({ port: PORT, hostname: '127.0.0.1', fetch: handle });
 console.log(`claude-max relay on http://127.0.0.1:${PORT}/v1 (host=${HOST}, bin=${BIN})`);
