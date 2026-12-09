@@ -1,5 +1,9 @@
 # Routing around a dropped prompt
 
+> **2026-12-09:** the stock Qwen4 routes (`qwen` on 10560, `qwen4u` on 10561), their llama.cpp units and
+> council's card swap were removed with the model. The sections on them below are kept as the measurement
+> record. `abl` (Ollama, Qwen3-14B abliterated) is now the only local route.
+
 One operator, one machine, software he bought. Nothing redistributed, no key material published. Measured
 2026-12-03 with `probe.mjs` (OpenAI-compat path) and `native.mjs` (`/v1/messages`), on opus, sonnet, fable,
 neon and ds41. Every row is repeatable: the same string gives the same result every time, and a

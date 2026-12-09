@@ -10,7 +10,7 @@
 // on Linux runs cherry-studio/setup.sh --missing, which asks only for the Cherry provider keys not there yet.
 // Every OS: jev (Claude Code + Claude Desktop), the pressure-test files, the update job, and sharp-search when
 // docker or podman is installed.
-//   --local-llm  Linux: the llama.cpp units (qwen4, qwen4u) and the Ollama fit drop-in from ROUTING.md
+//   --local-llm  Linux: the Ollama fit drop-in from ROUTING.md
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -84,15 +84,11 @@ export function plan(e, o = {}) {
         : { note: 'Cherry provider keys and the council MCP server: run bash cherry-studio/setup.sh --missing in a terminal' });
     else s.push({ note: 'Cherry Studio flatpak not found: Max relay and council skipped; install it, run bash cherry-studio/setup.sh, then rerun this' });
     if (o.localLlm) {
-      s.push(unit('qwen4.service'), unit('qwen4u.service'));
       if (e.exists(P.join(units, 'ollama.service'))) {
         s.push({ put: P.join(units, 'ollama.service.d', '10-fit.conf'), from: r('local-llm/ollama-10-fit.conf') },
           { put: P.join(units, 'ollama.service.d', 'override.conf'), text: KEEPALIVE, keep: true });
       } else s.push({ note: 'no user ollama.service: Ollama fit settings skipped (see ROUTING.md, Ollama settings)' });
       s.push(reload);
-      if (!e.exists(h('src', 'llama.cpp', 'build', 'bin', 'llama-server'))) s.push({ note: 'llama.cpp not built: bash local-llm/build-llama.sh (Vulkan; tuned for an RX 9070 XT)' });
-      if (!e.exists(h('models', 'qwen4-35b-a3b'))) s.push({ note: 'qwen4 weights missing: bash local-llm/fetch-qwen4.sh (about 14 GB)' });
-      s.push({ note: 'qwen4 and qwen4u are started by hand or by council: systemctl --user start qwen4' });
     }
   }
   return s;
@@ -218,7 +214,7 @@ async function selftest() {
   const kinds = (s) => s.map((x) => Object.keys(x)[0]);
 
   // linux, everything present
-  const lin = env('linux', { there: ['/home/u/.config/Claude', '/home/u/.var/app/com.cherry_ai.CherryStudio/.cherrystudio/bin/bun', '/home/u/.config/systemd/user/ollama.service', '/home/u/src/llama.cpp/build/bin/llama-server', '/home/u/models/qwen4-35b-a3b'] });
+  const lin = env('linux', { there: ['/home/u/.config/Claude', '/home/u/.var/app/com.cherry_ai.CherryStudio/.cherrystudio/bin/bun', '/home/u/.config/systemd/user/ollama.service'] });
   let s = plan(lin, { localLlm: true, fastsh: true });
   assert.ok(s.some((x) => x.run?.join(' ') === 'claude mcp add --scope user jev -- /usr/bin/node /home/u/Documents/model-tools/jev-routing/decider.mjs jev'));
   assert.deepEqual(s.filter((x) => x.put?.startsWith('/home/u/.claude/')).map((x) => x.put), ['/home/u/.claude/CLAUDE.md', '/home/u/.claude/commands/pressure-test.md', '/home/u/.claude/pressure-test/pt.mjs']);
@@ -231,11 +227,10 @@ async function selftest() {
   assert.ok(s.some((x) => x.run?.join(' ') === `podman pull ${SHARP}`));
   assert.deepEqual(s.find((x) => x.mcp).servers['sharp-search'], { command: 'podman', args: sharp });
   assert.ok(s.some((x) => x.run?.join(' ') === '/usr/bin/node /home/u/Documents/model-tools/update.mjs --install'));
-  assert.deepEqual(s.filter((x) => x.put?.includes('systemd')).map((x) => path.basename(x.put)), ['jev-max-relay.service', 'qwen4.service', 'qwen4u.service', '10-fit.conf', 'override.conf']);
-  assert.deepEqual(s.find((x) => x.put?.endsWith('qwen4.service')).sub, [REPO_IN_UNITS, '%h/Documents/model-tools']);
+  assert.deepEqual(s.filter((x) => x.put?.includes('systemd')).map((x) => path.basename(x.put)), ['jev-max-relay.service', '10-fit.conf', 'override.conf']);
+  assert.deepEqual(s.find((x) => x.put?.endsWith('jev-max-relay.service')).sub, [REPO_IN_UNITS, '%h/Documents/model-tools']);
   assert.ok(s.find((x) => x.put?.endsWith('override.conf')).keep);
   assert.ok(!kinds(s).includes('fastsh') && s.some((x) => x.note === 'fastsh is Windows-only: skipped'));
-  assert.ok(!s.some((x) => /not built|weights missing/.test(x.note ?? '')));
   // key: asked only when none is found; cherry keys through setup.sh --missing, only in a terminal
   assert.deepEqual(s.find((x) => x.key), { key: '/home/u/.config/jev/typesafe.key' });
   assert.ok(!plan({ ...lin, envKey: true }, {}).some((x) => x.key) && !plan({ ...lin, keyFile: true }, {}).some((x) => x.key));
@@ -250,9 +245,9 @@ async function selftest() {
   s = plan(env('linux', { there: [] }), {});
   assert.ok(!s.some((x) => x.put?.includes('systemd') || x.mcp) && s.some((x) => /Cherry Studio flatpak not found/.test(x.note ?? '')));
   s = plan(env('linux', { there: [] }), { localLlm: true });
-  assert.ok(s.some((x) => /no user ollama.service/.test(x.note ?? '')) && s.some((x) => /build-llama/.test(x.note ?? '')) && s.some((x) => /fetch-qwen4/.test(x.note ?? '')));
+  assert.ok(s.some((x) => /no user ollama.service/.test(x.note ?? '')) && !s.some((x) => /qwen4|llama\.cpp/.test(JSON.stringify(x))));
   // a checkout outside home is named by its absolute path in the units
-  assert.equal(plan({ ...lin, repo: '/opt/mt' }, { localLlm: true }).find((x) => x.put?.endsWith('qwen4.service')).sub[1], '/opt/mt');
+  assert.equal(plan({ ...lin, repo: '/opt/mt' }, {}).find((x) => x.put?.endsWith('jev-max-relay.service')).sub[1], '/opt/mt');
 
   // windows: jev.cmd, both desktop installs (classic and msix), fastsh only on request, nothing systemd
   const win = env('win32', { there: ['C:\\Users\\u\\AppData\\Roaming\\Claude', 'C:\\Users\\u\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude'] });

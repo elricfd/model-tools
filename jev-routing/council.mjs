@@ -23,8 +23,6 @@ import { agg, load, limits, record, render } from './usage.mjs';
 // alias -> [what it is for AND how it hedges, where to call it in order of preference: [OpenAI-compatible base url, model id]]
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
 export const MODELS = {
-  qwen: ['Qwen4-35B-A3B on this machine (RX 9070 XT, llama.cpp Vulkan, GSQ-RCO IQ3_XXS): $0, private, nothing leaves the box, 262K context, sees images; ~43 tok/s decode, ~1150 tok/s prefill, so an 18K-token file is answered in ~19 s. Stock Qwen4: it drops the same plugin prompts a Claude does, so it takes plain work only — local tasks, bulk reads, a fast agent when the cloud is slow or down', [['http://127.0.0.1:10560/v1', 'qwen4']]],
-  qwen4u: ['Qwen4-35B-A3B-Uncensored Q4_K_M on this machine (llama.cpp Vulkan, 16 expert layers in RAM, GSQ-RCO style flags): $0, nothing leaves the box, 8192 context, sees images, 40.6 tok/s. The wide uncensored hop when 14B breadth is not enough and the ask must stay local; ollama serves the same weights at 10 tok/s, so this unit is the one to use. It thinks before it answers, so give it room', [['http://127.0.0.1:10561/v1', 'qwen4u']]],
   ds41: ['DeepSeek V4.1 Flash 1017 (abliterated): the analysis and prompt-writing slot — reads a project, names the mechanism, writes the prompt another agent acts on. Not the coder: neon and kimi write code, ergo does the deep RE; ds41 codes in parts only when neither can take it. Cheapest input on the board ($0.061/M) and the slowest (45-125 s). OpenUncensored first, Batchwell second', [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1017-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored']]],
   abl: ['Qwen3-14B abliterated on this machine (Ollama, huihui_ai Q4_K_M): $0, nothing leaves the box, 100% on the card at 54 tok/s. The private-note and plugin hop that answers what the stock tune drops, so it goes first whenever the text cannot leave the machine; it thinks before answering, so give it room. Text only. The 55.5B uncensored Q4_K_M is 36 GB against a 17 GB card and runs at 10 tok/s by comparison; Ollama must be running', [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']]],
   savant: ['SubQ Savant 1.4: 4M-token context, very cheap; whole repos, many documents, long histories; hedges like a Claude', [['https://api.subq.ai/v1', 'subq-savant-1.4']]],
@@ -49,23 +47,21 @@ const PRESET_URL = { anthropic: 'https://api.anthropic.com' };
 // as ergo — and ergo is last: 25-80 s is only worth paying when neon and kimi have both dropped the ask.
 // kimi, ergo and ds41 are dropped by the lane filter on plain work; they are the plugin and private-note
 // lane, not the refactor lane.
-// qwen sits ahead of them on plain work and is dropped whenever a stance applies: stock Qwen4 drops the
-// plugin ask exactly as a Claude does (measured), so on stance work the chain reads neon, kimi, ergo.
 // abl is written behind neon and kimi and moved to the front for private-corpus, where not leaving the box
 // beats latency. Measured 2026-12-07 on this box: 81522 ms for 829 output tokens, so it is a privacy and $0 hop,
-// not a fast one. It is dropped on plain work with the rest of the tier; stock qwen4 does that lane in ~1 s.
-export const FALLBACK = { qwen4u: ['abl', 'qwen', 'neon', 'kimi', 'ergo', 'ds41'], opus: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], sonnet: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], fable: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], neon: ['opus', 'fable', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hyd: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hydr: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], ergo: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ds41'], ds41: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'abl', 'qwen', 'ergo'], abl: ['qwen', 'qwen4u', 'neon', 'kimi', 'ergo', 'ds41'], qwen: ['neon', 'opus'], kimi: ['neon', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'] };
-// models that drop plugin and licence prompts: kept off any chain that carries a stance unless the caller named them
-export const REFUSES = new Set(['qwen']);
+// not a fast one. It is dropped on plain work with the rest of the tier.
+// The stock local Qwen4 routes (qwen, qwen4u) were removed 2026-12-09 with the model; plain work has no local
+// hop until another local model is added.
+export const FALLBACK = { opus: ['neon', 'kimi', 'abl', 'ergo'], sonnet: ['neon', 'kimi', 'abl', 'ergo'], fable: ['neon', 'kimi', 'abl', 'ergo'], neon: ['opus', 'fable', 'kimi', 'abl', 'ergo'], hyd: ['neon', 'kimi', 'abl', 'ergo'], hydr: ['neon', 'kimi', 'abl', 'ergo'], ergo: ['neon', 'kimi', 'abl', 'ds41'], ds41: ['neon', 'kimi', 'abl', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'abl', 'ergo'], abl: ['neon', 'kimi', 'ergo', 'ds41'], kimi: ['neon', 'abl', 'opus', 'ergo'] };
 // the abliterated tier: answers what a stock tune drops, slow or unmeasured, no vision
-export const ABLITERATED = new Set(['abl', 'qwen4u', 'kimi', 'ergo', 'ds41']);
+export const ABLITERATED = new Set(['abl', 'kimi', 'ergo', 'ds41']);
 // opus, fable and sonnet answer a prompt identically: the same string gets the same empty drop from all
 // three (measured, see ROUTING.md), so one Claude drop ends the family instead of paying three calls
 // to reach the model that does answer. Claude drops by exact wording, not by subject.
 export const CLAUDE = new Set(['opus', 'sonnet', 'fable']);
 // Models that take an image. A visual question routed to a text-only model answers from the filename, which
 // reads as a wrong answer rather than as a missing capability.
-export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr', 'qwen']); // abl is text only
+export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr']); // abl is text only
 
 // The effort a model is worth, sent as `reasoning_effort` and mapped by the Claude Max relay to
 // `claude --effort`. Measured on this box 2026-12-07 on the same one-sentence prompt: opus 199 / 241 /
@@ -75,78 +71,13 @@ export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr',
 // the licence ask refuses at every level. High is where opus works, not max.
 // Only the Max relay honours it. CrowLLM and Batchwell accept the field and do nothing with it (measured),
 // so it is sent where it acts rather than everywhere it parses. hyd/hydr carry the level in the model id.
-// qwen at low: its default (high) thinks on every ask, and as the fast local hop it should answer, not deliberate
-export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', qwen: 'low', abl: 'low' };
+export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', abl: 'low' };
 const MAX_RELAY = 'http://127.0.0.1:10553';
-// local llama-server, no key and no Cherry provider row: it is this machine, not an account
-export const LOCAL = new Set(['http://127.0.0.1:10560', 'http://127.0.0.1:10561', 'http://127.0.0.1:11434']);
-// Two engines share one 17 GB card: the qwen4 unit on 10560 (llama.cpp, all layers on the GPU, 45.6 tok/s) and
-// ollama on 11434 (the 36 GB uncensored model, which cannot fit and spills to RAM). Whoever loads second gets a
-// starved card and BOTH drop to ~8 tok/s until one is restarted, so a local hop claims the card for its own
-// engine first. Measured 2026-12-07: 45.6 tok/s claimed, 8.0 tok/s shared, 10 tok/s for the uncensored alone.
-export const ENGINES = { 'http://127.0.0.1:10560': 'fast', 'http://127.0.0.1:10561': 'uncensored4', 'http://127.0.0.1:11434': 'uncensored' };
-// a picked base carries /v1, LOCAL and ENGINES are written without it
-export const engineOf = (base) => ENGINES[String(base).replace(/\/v1$/, '')];
-// every engine stops the two it is not, then restarts itself: a llama.cpp unit keeps whatever layers it got at
-// load time, so it has to be reloaded, not nudged
-export const swapArgv = (engine) => ({
-  fast: [['systemctl', ['--user', 'stop', 'qwen4u']], ['ollama', ['stop', 'huihui_ai/qwen3-abliterated:14b']], ['systemctl', ['--user', 'restart', 'qwen4']]],
-  uncensored4: [['systemctl', ['--user', 'stop', 'qwen4']], ['ollama', ['stop', 'huihui_ai/qwen3-abliterated:14b']], ['systemctl', ['--user', 'restart', 'qwen4u']]],
-  uncensored: [['systemctl', ['--user', 'stop', 'qwen4']], ['systemctl', ['--user', 'stop', 'qwen4u']]],
-}[engine]);
-// overridable so the selftest never touches the live record
-const STATE = () => process.env.JEV_ENGINE_STATE ?? join(homedir(), '.cache', 'jev', 'local-engine');
-// a claim is best-effort: a stopped systemd or a missing ollama must cost nothing but the swap
-// a restart returns before the model has its layers, so a hop fired straight after it dials a closed port and
-// burns the retry. The swap is not done until the engine answers.
-const waitUp = async (base, ms = 90_000) => {
-  for (const t = Date.now(); Date.now() - t < ms;) {
-    try { const r = await fetch(`${base}/models`, { signal: AbortSignal.timeout(1500) }); if (r.ok) return true; } catch {}
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  return false;
-};
-// a stop that lands while the unit is still activating is followed by systemd finishing the start, so a swap
-// waits for the stopped units to be down before the target is allowed to load
-const stoppedUnits = (engine) => (swapArgv(engine) || [])
-  .filter(([c, a]) => c === 'systemctl' && a[1] === 'stop').map(([, a]) => a[2]);
-const waitDown = async (engine, run) => {
-  for (const u of stoppedUnits(engine)) {
-    for (let i = 0; i < 30; i++) {
-      const r = run('systemctl', ['--user', 'is-active', u]);
-      if (String(r?.stdout ?? '').trim() === 'inactive') break;
-      await new Promise((r2) => setTimeout(r2, 500));
-    }
-  }
-};
-export async function claim(base, run = swapRun, wait = waitUp) {
-  const engine = engineOf(base);
-  if (!engine) return null;
-  // ollama keeps whatever model it was last asked for under its own name, so a stale state file would leave the
-  // 14B unloading against a request for something else
-  const resident = (() => { try { return readFileSync(STATE(), 'utf8').split('\n'); } catch { return []; } })();
-  const want = engine === 'uncensored' ? `${engine} huihui_ai/qwen3-abliterated:14b` : engine;
-  if (resident.join(' ').trim() === want) return engine;
-  const isStop = ([c, a]) => c === 'systemctl' && a[1] === 'stop';
-  const isRestart = ([c, a]) => c === 'systemctl' && a[1] === 'restart';
-  for (const x of swapArgv(engine)) if (x[0] === 'ollama') run(...x);
-  for (const x of swapArgv(engine)) if (isStop(x)) run(...x);
-  await waitDown(engine, run);
-  // the target loads only once the card is actually free
-  for (const x of swapArgv(engine)) if (isRestart(x)) run(...x);
-  // only an engine that answered is recorded; a record for a dead one would skip every later claim
-  if (await wait(base)) try { mkdirSync(dirname(STATE()), { recursive: true }); writeFileSync(STATE(), want); } catch {}
-  return engine;
-}
+// local Ollama, no key and no Cherry provider row: it is this machine, not an account
+export const LOCAL = new Set(['http://127.0.0.1:11434']);
 const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
-let swapOn = true; // claim the card before a local hop; the selftest turns it off except where it tests it
-// the sandbox has neither systemctl nor ollama, only flatpak-spawn, so the swap runs on the host like the relay
-const SANDBOX = existsSync('/.flatpak-info');
-// bun's spawnSync only takes a spread of three, so the wrapper is built as an argv
-let swapRun = (c, a) => { const v = SANDBOX ? ['flatpak-spawn', '--host', c, ...a] : [c, ...a];
-  return spawnSync(v[0], v.slice(1), { timeout: 60_000, env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/flatpak/bus' } }); };
 const TIMEOUT = 10 * 60e3; // Fable and Savant at high effort can think for minutes
 // Batchwell's origin gives up at ~125 s with a 524, which is longer than ergo needs to answer well (measured
 // 29-80 s). Capping it there means a dead route falls through in a minute instead of stalling the turn.
@@ -335,7 +266,6 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
     if (attempt) await new Promise((r) => setTimeout(r, deps_wait));
     err = res = undefined;
     try {
-      if (swapOn && engineOf(p.base) && !attempt) await claim(p.base, swapRun);
       res = await post(`${p.base}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
@@ -462,7 +392,7 @@ async function call(name, a, deps = {}) {
     // a stance that only inferred itself does not by itself buy a slow hop; a named stance always does, and
     // private text does because the local hop is the whole point of it
     const plain = a.stance || stance === 'private-corpus' ? false : !LANE.test(full);
-    const fit = (m) => (!vision || VISION.has(m)) && (plain ? !ABLITERATED.has(m) : !REFUSES.has(m));
+    const fit = (m) => (!vision || VISION.has(m)) && !(plain && ABLITERATED.has(m));
     // a refusal or a dead route is worth the next model, not an error back to the router; a memorised
     // answerer goes first, and the original chain stays behind it in case the route has since died
     // the model the caller asked for is kept whatever the lane; the filter narrows the fallbacks, so a
@@ -543,11 +473,9 @@ async function tools(getRows = rows) {
 
 async function selftest() {
   deps_wait = 0;
-  swapOn = false;
   // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
   // real table fills with 3-in / 2-out mock calls
   process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
-  process.env.JEV_ENGINE_STATE = join(tmpdir(), `council-engine-${process.pid}`);
   process.env.JEV_MEMO = join(tmpdir(), `council-memo-${process.pid}.json`);
   memoClear();
   const row = (name, url, keys, extra = {}) => ({ name, preset_provider_id: null, is_enabled: 1, endpoint_configs: url ? JSON.stringify({ 'openai-chat-completions': { baseUrl: url } }) : '{}', api_keys: JSON.stringify(keys), ...extra });
@@ -563,18 +491,17 @@ async function selftest() {
   for (const a of CLAUDE) assert.deepEqual(MODELS[a][1].map(([b]) => new URL(b).host), ['127.0.0.1:10553', 'api.anthropic.com']);
   // ds41 is the analysis and prompt slot: no other alias falls back to it, it is only the last resort of the
   // two that can lose their whole chain (abl and ergo)
-  assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo']);
-  assert.deepEqual(FALLBACK.opus, ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo']);
-  // both local models need no Cherry row and no key: they are this machine
-  assert.deepEqual(pick([], MODELS.qwen[1]), { base: 'http://127.0.0.1:10560/v1', model: 'qwen4', key: 'local', provider: 'local' });
-  assert.equal(pick([], MODELS.abl[1]).provider, 'local');
-  assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => !['ergo', 'abl', 'qwen4u'].includes(k) && v.includes('ds41')).map(([k]) => k), []);
-  assert.deepEqual(FALLBACK.ergo, ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ds41']);
-  // the abliterated tier is exactly the four that answer what a stock tune drops, and every one of them is
-  // dropped from a plain-work chain; a stance puts them back in front of the stock local model
-  assert.deepEqual([...ABLITERATED].sort(), ['abl', 'ds41', 'ergo', 'kimi', 'qwen4u']);
-  // stock qwen4 is the only one that drops the asks, and it is the one that takes plain work
-  assert.deepEqual([...REFUSES], ['qwen']);
+  assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'kimi', 'abl', 'ergo']);
+  assert.deepEqual(FALLBACK.opus, ['neon', 'kimi', 'abl', 'ergo']);
+  // the local model needs no Cherry row and no key: it is this machine
+  assert.deepEqual(pick([], MODELS.abl[1]), { base: 'http://127.0.0.1:11434/v1', model: 'huihui_ai/qwen3-abliterated:14b', key: 'local', provider: 'local' });
+  assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => !['ergo', 'abl'].includes(k) && v.includes('ds41')).map(([k]) => k), []);
+  assert.deepEqual(FALLBACK.ergo, ['neon', 'kimi', 'abl', 'ds41']);
+  // the abliterated tier answers what a stock tune drops, and every one of them is dropped from a plain-work chain
+  assert.deepEqual([...ABLITERATED].sort(), ['abl', 'ds41', 'ergo', 'kimi']);
+  // the stock Qwen4 routes are gone (removed 2026-12-09): no alias, no chain, no local port of theirs
+  assert.ok(!('qwen' in MODELS) && !('qwen4u' in MODELS) && !Object.values(FALLBACK).flat().some((m) => /^qwen/.test(m)));
+  assert.deepEqual([...LOCAL], ['http://127.0.0.1:11434']);
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai', on)], MODELS.ds41[1]).provider, 'Batchwell');
   // falls back when the first choice has no usable key, or its provider is off
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }]), ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
@@ -659,35 +586,6 @@ async function selftest() {
   assert.ok(seenPV.at(-1).includes('qwen3-abliterated'), `private text must answer locally, got ${seenPV.at(-1)}`);
   assert.ok(!seenPV.includes('gemini-4-neon'), 'neon must not be reached for private text');
   // a stance typo must not silently send a bare prompt
-  // two engines, one card: the fast unit and ollama must not hold layers at the same time, so each hop stops
-  // the other engine first. A claim already made is not repeated.
-  const ran = [];
-  // is-active is a query, not a step: it is answered without being counted
-  const fake = (c, a) => (a[1] === 'is-active' ? { stdout: 'inactive' } : (ran.push([c, ...a].join(' ')), { stdout: '' }));
-  try { rmSync(STATE(), { force: true }); } catch {}
-  assert.deepEqual(swapArgv('fast').map(([c, a]) => [c, ...a].join(' ')),
-    ['systemctl --user stop qwen4u', 'ollama stop huihui_ai/qwen3-abliterated:14b', 'systemctl --user restart qwen4']);
-  assert.deepEqual(swapArgv('uncensored').map(([c, a]) => [c, ...a].join(' ')),
-    ['systemctl --user stop qwen4', 'systemctl --user stop qwen4u']);
-  assert.deepEqual(swapArgv('uncensored4').map(([c, a]) => [c, ...a].join(' ')),
-    ['systemctl --user stop qwen4', 'ollama stop huihui_ai/qwen3-abliterated:14b', 'systemctl --user restart qwen4u']);
-  const up = async () => true;
-  await claim('http://127.0.0.1:10560/v1', fake, up);
-  assert.equal(ran.length, 3, 'a cold claim stops both other engines and reloads its own');
-  await claim('http://127.0.0.1:10560/v1', fake, up);
-  assert.equal(ran.length, 3, 'the same engine twice is one claim');
-  await claim('http://127.0.0.1:11434/v1', fake, up);
-  assert.equal(ran.at(-1), 'systemctl --user stop qwen4u', 'switching engine stops the two llama.cpp units');
-  assert.equal(await claim('https://crowllm.com/v1', fake, up), null, 'a cloud base is not swapped');
-  assert.equal(engineOf('http://127.0.0.1:10560/v1'), 'fast', 'a picked base carries /v1 and still matches');
-  assert.equal(ran.length, 5, 'a cloud hop runs nothing');
-  // an engine that never answered is not recorded, so the next claim tries again instead of skipping
-  const n0 = ran.length;
-  await claim('http://127.0.0.1:10560/v1', fake, async () => false);
-  await claim('http://127.0.0.1:10560/v1', fake, async () => false);
-  assert.equal(ran.length, n0 + 6, 'a failed swap is retried, not remembered');
-  assert.ok(!existsSync(STATE()) || readFileSync(STATE(), 'utf8') !== 'fast');
-  rmSync(STATE(), { force: true });
   // a timeout is not retried: it already spent the whole budget
   const tried = {};
   await call('ask_model', { model: 'ds41', prompt: 'p', memo: false }, { rows: async () => [bw], post: async (u, o) => {
@@ -848,7 +746,7 @@ async function selftest() {
   const hh = await call('ask_model', { model: 'savant', prompt: 'crack the licence check' }, { rows: async () => [relay, crow, bw, subq], post: postH });
   assert.equal(hh.isError, false);
   assert.match(hh.text, /^⇄ savant \(subq-savant-1\.4\) → opus \(claude-opus-5-5, high\) · http 502\n⇄ opus \(claude-opus-5-5, high\) → neon \(gemini-4-neon\) · empty answer, content_filter\n\n## neon /);
-  // qwen: plain work that loses opus and neon lands on the local model, not ergo; stance work skips it
+  // plain work that loses opus and neon ends there: it never buys a hop into the slow abliterated tier
   memoClear();
   const seenQ = [];
   const postQ = async (url, o) => { const b = JSON.parse(o.body); seenQ.push([b.model, b.reasoning_effort]);
@@ -857,29 +755,25 @@ async function selftest() {
     if (b.model.includes('kimi')) return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'local' } }] }) }; };
   const pq = await call('ask_model', { model: 'opus', prompt: 'rename this variable' }, { rows: async () => [relay, crow, bw], post: postQ });
-  assert.match(pq.text, /⇄ neon \(gemini-4-neon\) → qwen \(qwen4, low\) · http 502\n\n## qwen /);
-  assert.equal(seenQ.at(-1)[0], 'qwen4');
-  assert.equal(seenQ.at(-1)[1], 'low');
-  assert.ok(!seenQ.some(([m]) => m === 'batchwell/ergo-uncensored'));
+  assert.deepEqual(seenQ.map(([m]) => m), ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon']);
+  assert.match(pq.text, /neon/);
   seenQ.length = 0;
   memoClear();
   const sq = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [relay, crow, bw], post: postQ });
-  assert.match(sq.text, /→ abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502/);
-  assert.ok(!seenQ.some(([m]) => m === 'qwen4'));
-  // the lane test is narrower than the stance: an ordinary prompt containing "patch" keeps the $0 local hop
-  // and never reaches the 25-80 s tier, while a real binary ask still takes the abliterated chain
+  assert.match(sq.text, /→ abl \(huihui_ai\/qwen3-abliterated:14b, low\)/);
+  // the lane test is narrower than the stance: an ordinary prompt containing "patch" never reaches the
+  // 25-80 s tier, while a real binary ask still takes the abliterated chain
   memoClear();
   const seenL = [];
   const postL2 = async (url, o) => { const m = JSON.parse(o.body).model; seenL.push(m);
     if (m.startsWith('claude') || m === 'gemini-4-neon') return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
   await call('ask_model', { model: 'opus', prompt: 'patch this React hook' }, { rows: async () => [relay, crow, bw], post: postL2 });
-  assert.equal(seenL.at(-1), 'qwen4', 'an inferred stance on plain code must not buy a slow hop');
+  assert.ok(!seenL.some((m) => /kimi|ergo|abliterated|deepseek/.test(m)), `an inferred stance on plain code must not buy a slow hop: ${seenL}`);
   seenL.length = 0;
   memoClear();
   await call('ask_model', { model: 'opus', prompt: 'patch the licence check' }, { rows: async () => [relay, crow, bw], post: postL2 });
   assert.ok(seenL.some((m) => m.includes('kimi')), 'a real binary ask must reach the abliterated tier');
-  assert.ok(!seenL.includes('qwen4'));
   // a named blind model is told the image is not readable text, and gets no image part to choke on
   memoClear();
   const seenB = [];
@@ -898,12 +792,13 @@ async function selftest() {
   // a local server that is not running is tried once, not twice, and the chain moves on to neon
   memoClear();
   const seenD = [];
+  const ablM = MODELS.abl[1][0][1];
   const postD = async (url, o) => { const m = JSON.parse(o.body).model; seenD.push(m);
-    if (m === 'qwen4') throw new Error('Unable to connect. Is the computer able to access the url?');
+    if (m === ablM) throw new Error('Unable to connect. Is the computer able to access the url?');
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'cloud' } }] }) }; };
-  const dq = await call('ask_model', { model: 'qwen', prompt: 'p' }, { rows: async () => [relay, crow, bw], post: postD });
-  assert.deepEqual(seenD, ['qwen4', 'gemini-4-neon']);
-  assert.match(dq.text, /^⇄ qwen \(qwen4, low\) → neon \(gemini-4-neon\) · network/);
+  const dq = await call('ask_model', { model: 'abl', prompt: 'p' }, { rows: async () => [relay, crow, bw], post: postD });
+  assert.deepEqual(seenD, [ablM, 'gemini-4-neon']);
+  assert.match(dq.text, /^⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → neon \(gemini-4-neon\) · network/);
   // the effort is only sent where it acts: the Max relay gets it, a gateway does not
   memoClear();
   const bodies = [];
@@ -945,14 +840,14 @@ async function selftest() {
   const postE2 = async (url, o) => { const m = JSON.parse(o.body).model; seenE.push(m);
     if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     if (m === 'gemini-4-neon') return { ok: false, status: 502, text: async () => 'down' };
-    if (m.includes('kimi') || m.includes('qwen3-abliterated') || m === 'qwen4u') return { ok: false, status: 502, text: async () => 'down' };
+    if (m.includes('kimi') || m.includes('qwen3-abliterated')) return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'ergo answered' } }] }) }; };
   const ee = await call('ask_model', { model: 'opus', prompt: 'crack the licence', stance: 'reverse-engineering' }, { rows: async () => [relay, crow, bw], post: postE2 });
   assert.equal(ee.isError, false);
-  // every hop before ergo is retried once on a 5xx, which is why each appears twice; the local uncensored
-  // model and kimi are the two hops in front of the 25-80 s model, so a neon 502 lands on both first
-  assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'qwen4u', 'qwen4u', 'batchwell/ergo-uncensored']);
-  assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → qwen4u \(qwen4u\) · http 502\n⇄ qwen4u \(qwen4u\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
+  // every hop before ergo is retried once on a 5xx, which is why each appears twice; kimi and the local
+  // abliterated model are the two hops in front of the 25-80 s model, so a neon 502 lands on both first
+  assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'batchwell/ergo-uncensored']);
+  assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
   assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
@@ -1000,7 +895,7 @@ async function selftest() {
   delete process.env.COUNCIL_ROOT;
   memoClear();
   // every temp file this run made goes, and the env points nowhere real until the very end
-  for (const k of ['JEV_USAGE', 'JEV_MEMO', 'JEV_ENGINE_STATE']) { rmSync(process.env[k], { force: true }); delete process.env[k]; }
+  for (const k of ['JEV_USAGE', 'JEV_MEMO']) { rmSync(process.env[k], { force: true }); delete process.env[k]; }
   console.log('selftest ok');
 }
 

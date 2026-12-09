@@ -15,7 +15,7 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 |---|---|
 | `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs` (shared framing), `decider.mjs` (`jev_decide`), relays, probes. Read `ROUTING.md` first — it is the measurement log and it constrains the code. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralise a decision, three independent agents plus a local skeptic, blind judge. |
-| `local-llm/` | Vulkan llama.cpp build, the stock Qwen4-35B-A3B serve unit on 10560 and the Max relay unit. Local, $0, nothing leaves the box. One card, so the two local engines are swapped, never co-resident. |
+| `local-llm/` | The Max relay unit, the Ollama fit drop-in for `abl`, and a Vulkan llama.cpp build script (nothing uses it since the Qwen4 routes were removed 2026-12-09). |
 | `sci-hub-mcp-server/` | MCP server that looks up a paper by DOI, title or keyword and fetches the PDF. |
 | `cherry-studio/` | Provider and MCP setup for Cherry Studio. |
 | `install.mjs`, `setup.ps1` | Set up this checkout on a PC (see Install). `setup.ps1` is the Windows front door. |
@@ -42,7 +42,7 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 -Fastsh
 | pressure-test | `CLAUDE.md`, `/pressure-test` and `pt.mjs` into `~/.claude` | | | |
 | web | sharp-search MCP (pinned image, read-only, no capabilities, 512 MB) when podman or docker is there | | | |
 | updates | `update.mjs --install` | Task Scheduler | launchd | systemd user timer |
-| OS-specific | | `--fastsh`: fastsh MCP shell, pinned release checked by sha256, rules without hooks | none yet | Max relay unit when Cherry Studio is installed; `--local-llm`: qwen4/qwen4u units and the Ollama fit drop-in (RX 9070 XT tuning) |
+| OS-specific | | `--fastsh`: fastsh MCP shell, pinned release checked by sha256, rules without hooks | none yet | Max relay unit when Cherry Studio is installed; `--local-llm`: the Ollama fit drop-in (RX 9070 XT tuning) |
 
 On a first run it asks for what it cannot find, with the input hidden: the TypeSafe key for jev (saved to
 `~/.config/jev/typesafe.key`, readable only by you; an existing `TYPESAFE_API_KEY` is used instead, and on macOS
@@ -77,16 +77,14 @@ Three lanes, chosen by how a model fails rather than by price.
 
 | lane | models | why |
 |---|---|---|
-| plain work | `qwen` (local, $0, 0.5-1.1 s) | refactor, rename, a screenshot; nothing to settle |
+| plain work | the Claude tier, then `neon` (no local hop since 2026-12-09) | refactor, rename, a screenshot; nothing to settle |
 | Claude tier | `opus`, `sonnet`, `fable` — Max relay, then `api.anthropic.com`, never a gateway | strongest at protocol and binary reasoning, drops some wording |
-| abliterated tier | `abl` (local, primary), `qwen4u` (local), `neon`, `kimi`, `ergo`, `ds41` | answers what the Claude tier and the stock local model drop |
+| abliterated tier | `abl` (local, primary), `neon`, `kimi`, `ergo`, `ds41` | answers what the Claude tier drops |
 
 Claude answers come from the Max relay and the Anthropic API only. CrowLLM is not in a Claude chain.
 
 `abl` (Qwen3-14B abliterated, Ollama on this box, 9 GB, 54 tok/s) is the primary private hop: $0, nothing
-leaves the machine, and it is first in the chain for `private-corpus` regardless of latency. `qwen4u` keeps
-the uncensored Qwen4 35B for breadth on the same llama.cpp engine as `qwen` (40.6 tok/s, versus the 10 tok/s
-ollama managed for the same weights on a card it could not fit).
+leaves the machine, and it is first in the chain for `private-corpus` regardless of latency.
 `neon` is the first hop after a Claude drop at ~4 s, `kimi` the strong open-weight route behind it, and
 `ergo`/`ds41` the 45-125 s end. A reader that wants the mechanism, not the routing: `stances.mjs`,
 `council.mjs`'s `FALLBACK`, and the selftests.
