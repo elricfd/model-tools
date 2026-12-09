@@ -1,14 +1,16 @@
 #!/usr/bin/env bun
-// bun claude-max-relay.mjs [--port 10553] [--key local] [--selftest]
+// bun claude-max-relay.mjs [--port 10553] [--key local] [--parallel 3] [--timeout 590] [--selftest]
 // OpenAI-shaped /v1/chat/completions backed by the Claude Code CLI, so the Claude aliases bill to the
-// Max subscription instead of an Anthropic API key. One request = one `claude -p` run, which is the
+// Max subscription instead of an Anthropic API key. One request = one `claude -p` run (up to --parallel at
+// once, the rest wait in order), which is the
 // transport Anthropic supports for Max; the OAuth token in ~/.claude is not accepted by api.anthropic.com
 // (429 rate_limit_error on every model, no ratelimit headers, while the CLI answers in 1.1 s).
 // Inside Cherry's sandbox the binary lives on the host, hence flatpak-spawn --host; set CLAUDE_BIN to override.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
 import assert from 'node:assert';
 
 const args = process.argv.slice(2);
@@ -16,7 +18,11 @@ const arg = (n, d) => { const i = args.indexOf(`--${n}`); return i < 0 ? d : arg
 const PORT = Number(arg('port', 10553));
 const KEY = arg('key', 'local');
 const SELFTEST = args.includes('--selftest');
-const TIMEOUT = Number(arg('timeout', 600)) * 1000;
+// just under council's 10-minute abort, so the relay answers with its own error instead of being cut off
+const TIMEOUT = Number(arg('timeout', 590)) * 1000;
+// opus, sonnet and fable from one `deliberate` run together; each claude -p is a whole Node process and draws
+// on the same Max windows as interactive Claude Code, so more than that waits its turn
+let parallel = Number(arg('parallel', 3));
 // the sandbox has no ~/.local/bin, so reach the host binary; outside it, plain `claude` is fine.
 // Both halves are checked: flatpak-spawn is a sandbox-side helper and is NOT on the host PATH, so a relay
 // running on the host under systemd would otherwise spawn it, get ENOENT and report `claude exited undefined`
@@ -59,7 +65,8 @@ export function placeImages(images = []) {
     const b64 = String(im?.b64 ?? '');
     if (!b64) continue;
     const name = String(im?.name ?? 'image').replace(/[^\w.-]/g, '_').slice(0, 40);
-    const p = join(IMG_DIR, `${Date.now()}-${i}-${name}`);
+    // a uuid, not a timestamp: two requests in the same millisecond with the same name would share a file
+    const p = join(IMG_DIR, `${randomUUID()}-${i}-${name}`);
     mkdirSync(IMG_DIR, { recursive: true });
     writeFileSync(p, Buffer.from(b64, 'base64'));
     paths.push(p);
@@ -67,17 +74,60 @@ export function placeImages(images = []) {
   return paths;
 }
 
-export function run({ model, messages, effort, images }) {
+// ponytail: in-process FIFO counter; per-model limits if the Max windows start refusing parallel runs
+let active = 0;
+const waiting = [];
+const slot = () => (active < parallel ? (active++, Promise.resolve()) : new Promise((r) => waiting.push(r)));
+const free = () => { const next = waiting.shift(); if (next) next(); else active--; };
+
+// async, so /healthz and the other runs go on meanwhile. The child gets its own process group, so whatever
+// claude started dies with it, on the timeout, when the client hangs up (council gave up: the run would
+// otherwise keep billing), or past 32 MB of output
+export function exec(argv, input, { signal, timeout = TIMEOUT } = {}) {
+  return new Promise((done) => {
+    let out = '', err = '', size = 0, why = '', fin = false;
+    const child = spawn(argv[0], argv.slice(1), { env: ENV, cwd: CWD, detached: true });
+    const group = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
+    const kill = (w) => { if (why || fin) return; why = w; group('SIGTERM'); setTimeout(() => fin || group('SIGKILL'), 5000).unref?.(); };
+    const t = setTimeout(() => kill(`timed out after ${timeout / 1000} s`), timeout);
+    const onAbort = () => kill('stopped: the client went away');
+    const end = (status) => { if (fin) return; fin = true; clearTimeout(t); signal?.removeEventListener('abort', onAbort); done({ status, stdout: out, stderr: err, why }); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    child.stdout.on('data', (d) => { size += d.length; if (size > 32 << 20) kill('output over 32 MB'); else out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { err += e.message; if (!child.pid) end(null); });
+    child.on('close', end);
+    child.stdin.on('error', () => {}); // a child that exits before it read all of stdin
+    child.stdin.end(input);
+  });
+}
+
+// o: {signal, timeout, bin}; bin is the selftest's fake claude, run without the sandbox wrapper
+export async function run({ model, messages, effort, images }, o = {}) {
   const { sys, prompt: asked } = split(messages);
-  const paths = placeImages(images);
-  const prompt = paths.length ? `${paths.map((p) => `Image: ${p}`).join('\n')}\n\n${asked}` : asked;
-  const argv = [...wrap, BIN, '-p', '--model', model, '--output-format', 'json'];
+  await slot();
+  let paths = [];
+  try {
+    if (o.signal?.aborted) throw Object.assign(new Error('stopped: the client went away while queued'), { status: 499 });
+    paths = placeImages(images);
+    return await claude(model, sys, paths.length ? `${paths.map((p) => `Image: ${p}`).join('\n')}\n\n${asked}` : asked, effort, o);
+  } finally {
+    free();
+    // the files were only for this run
+    for (const p of paths) rmSync(p, { force: true });
+  }
+}
+
+async function claude(model, sys, prompt, effort, o) {
+  const argv = [...(o.bin ? [] : wrap), o.bin ?? BIN, '-p', '--model', model, '--output-format', 'json'];
   // council sends the level it is willing to pay for; the CLI rejects an unknown one outright, and an
   // unset effort silently runs at the CLI default (measured: 199-211 output tokens on a one-sentence ask,
   // against 340 at xhigh and 9450 at max), so clamp rather than pass through
   if (effort) argv.push('--effort', effort);
   if (sys) argv.push('--append-system-prompt', sys);
-  const r = spawnSync(argv[0], argv.slice(1), { input: prompt, timeout: TIMEOUT, env: ENV, cwd: CWD, maxBuffer: 32 << 20, encoding: 'utf8' });
+  const r = await exec(argv, prompt, o);
+  if (r.why) throw Object.assign(new Error(`claude ${r.why}`), { status: r.why.startsWith('timed out') ? 504 : 502 });
   // a model-level refusal exits 1 with a valid payload, stop_reason "refusal" and 0 output tokens, which is
   // the empty answer ROUTING.md measures; only a run with no parseable json is a transport failure
   let d;
@@ -138,6 +188,54 @@ if (SELFTEST) {
   const hit = (host) => handle(new Request('http://127.0.0.1:10553/healthz', { headers: { host } }));
   assert.equal((await hit('evil.example:10553')).status, 403);
   assert.equal((await hit('127.0.0.1:10553')).status, 200);
+  // a fake claude: sleeps for the ms the prompt names, records its pid, reports whether the image it was given
+  // exists, and refuses when told to. Offline, and fast enough to run on every check
+  const fd = mkdtempSync(join(tmpdir(), 'relay-test-'));
+  try {
+    const fake = join(fd, 'claude');
+    writeFileSync(fake, `#!${process.execPath}
+let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
+  require('fs').writeFileSync(${JSON.stringify(fd)} + '/pid-' + process.pid, '');
+  const img = /Image: (\\S+)/.exec(s)?.[1];
+  const refuse = s.includes('REFUSE');
+  setTimeout(() => { process.stdout.write(JSON.stringify({ result: refuse ? 'notice' : 'img=' + (img ? require('fs').existsSync(img) : 'none'),
+    stop_reason: refuse ? 'refusal' : 'end_turn', usage: { input_tokens: 1, output_tokens: refuse ? 0 : 2 } })); process.exit(refuse ? 1 : 0); }, Number(/sleep:(\\d+)/.exec(s)?.[1] ?? 0));
+});
+`); // no extension and no package.json: CommonJS under node and bun, so require works
+    chmodSync(fake, 0o755);
+    const ask = (text, o = {}, images) => run({ model: 'm', messages: [{ role: 'user', content: text }], images }, { bin: fake, ...o });
+    const pids = () => readdirSync(fd).filter((f) => f.startsWith('pid-')).map((f) => Number(f.slice(4)));
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const gone = async (pid) => { for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50)); return !alive(pid); };
+    const timed = async (f) => { const t = Date.now(); await f(); return Date.now() - t; };
+    // answers come back, and an image exists while the run reads it and is gone afterwards
+    const a = await ask('hi', {}, [{ name: 'probe.png', b64: Buffer.from('x').toString('base64') }]);
+    assert.equal(a.choices[0].message.content, 'img=true');
+    assert.ok(!readdirSync(IMG_DIR).some((f) => f.endsWith('probe.png')), 'placed images are removed after the run');
+    // a refusal still reads as one: exit 1 with a valid payload is content_filter and empty content
+    const r = await ask('REFUSE');
+    assert.deepEqual([r.choices[0].finish_reason, r.choices[0].message.content, r.refusal], ['content_filter', '', 'notice']);
+    // runs overlap up to the cap, and wait their turn past it
+    assert.ok(await timed(() => Promise.all([ask('sleep:700'), ask('sleep:700')])) < 1200, 'two runs went one after the other');
+    parallel = 1;
+    assert.ok(await timed(() => Promise.all([ask('sleep:400'), ask('sleep:400')])) >= 750, 'the cap of 1 let two run at once');
+    parallel = 3;
+    // a client that hangs up stops the run, and the child is gone
+    for (const f of readdirSync(fd)) if (f.startsWith('pid-')) rmSync(join(fd, f));
+    const ac = new AbortController();
+    const stopped = ask('sleep:5000', { signal: ac.signal }).then(() => 'answered', (e) => e.message);
+    for (let i = 0; i < 40 && !pids().length; i++) await new Promise((r) => setTimeout(r, 50));
+    ac.abort();
+    assert.match(await stopped, /client went away/);
+    assert.ok(await gone(pids()[0]), 'the aborted run is still running');
+    // the timeout stops a run the same way, and reports 504
+    for (const f of readdirSync(fd)) if (f.startsWith('pid-')) rmSync(join(fd, f));
+    const late = await ask('sleep:5000', { timeout: 300 }).then(() => null, (e) => e);
+    assert.match(late.message, /timed out after 0.3 s/); assert.equal(late.status, 504);
+    assert.ok(await gone(pids()[0]), 'the timed-out run is still running');
+    // a missing binary is a transport error, not a hang
+    await assert.rejects(run({ model: 'm', messages: [{ role: 'user', content: 'x' }] }, { bin: join(fd, 'nope') }), /claude exited null/);
+  } finally { rmSync(fd, { recursive: true, force: true }); }
   console.log('selftest ok');
   process.exit(0);
 }
@@ -158,7 +256,7 @@ async function handle(req) {
       const b = await req.json();
       const msgs = [...(b.system ? [{ role: 'system', content: b.system }] : []), ...(b.messages ?? [])];
       try {
-        const r = run({ model: b.model, messages: msgs, effort: level(b.reasoning_effort ?? b.effort), images: b.images });
+        const r = await run({ model: b.model, messages: msgs, effort: level(b.reasoning_effort ?? b.effort), images: b.images }, { signal: req.signal });
         return Response.json({
           id: 'msg_' + Math.random().toString(36).slice(2), type: 'message', role: 'assistant', model: r.model,
           content: r.choices[0].finish_reason === 'content_filter' ? [] : [{ type: 'text', text: r.choices[0].message.content }],
@@ -170,10 +268,12 @@ async function handle(req) {
     }
     if (u.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const b = await req.json();
-      try { return Response.json(run({ model: b.model, messages: b.messages ?? [], effort: level(b.reasoning_effort), images: b.images })); }
+      try { return Response.json(await run({ model: b.model, messages: b.messages ?? [], effort: level(b.reasoning_effort), images: b.images }, { signal: req.signal })); }
       catch (e) { console.error(new Date().toISOString(), u.pathname, e.message.slice(0, 200)); return Response.json({ error: e.message }, { status: e.status ?? 502 }); }
     }
     return Response.json({ error: `no route ${u.pathname}` }, { status: 404 });
 }
-Bun.serve({ port: PORT, hostname: '127.0.0.1', fetch: handle });
+// idleTimeout 0: Bun's default cuts an async handler at 10 s (its largest other value is 255 s, under one fable
+// run); exec's own timer is what bounds a request
+Bun.serve({ port: PORT, hostname: '127.0.0.1', idleTimeout: 0, fetch: handle });
 console.log(`claude-max relay on http://127.0.0.1:${PORT}/v1 (host=${HOST}, bin=${BIN})`);

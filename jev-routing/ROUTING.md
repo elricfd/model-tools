@@ -512,6 +512,22 @@ return `400 does not support this model`. The CLI itself answers in 1.1 s, so th
 Inside Cherry's sandbox the binary is on the host (`flatpak-spawn --host`), and the address Cherry exports
 carries literal single quotes that GLib rejects, so the relay strips them.
 
+**Parallel runs (2026-12-09).** The relay used to run `claude -p` with `spawnSync`, so it served one request
+at a time: a `deliberate` over opus, sonnet and fable ran them in series, `/healthz` waited behind a long run,
+and a run council had already abandoned at its 10-minute limit kept going and kept billing. It now spawns
+asynchronously, up to `--parallel 3` at once (the rest wait in order), kills the run's process group when the
+client hangs up or after `--timeout 590` s (under council's 600 s, so the relay's own error arrives first), and
+serves with Bun's `idleTimeout: 0`, since the default 10 s cuts an async handler. Measured on this box, three
+one-word asks at `reasoning_effort` low fired together:
+
+| | opus | fable | sonnet | wall |
+|---|---|---|---|---|
+| serial relay | 3.6 s | 6.8 s | 11.2 s | 11.2 s |
+| parallel relay | 3.4 s | 3.7 s | 4.2 s | 4.2 s |
+
+`/healthz` answered in 0.3 ms during a run, and a client that hung up after 2 s left no `claude` process
+0.7 s later (the relay logs `claude stopped: the client went away`).
+
 | alias | model | latency | mutation ask |
 |---|---|---|---|
 | opus | claude-opus-5-5 | 4.3–4.6 s | `content_filter`, 0 chars, 2/2 |

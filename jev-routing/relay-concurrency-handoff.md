@@ -1,6 +1,8 @@
 # Handoff: let the Max relay run more than one `claude -p` at a time
 
-Status: proposed, not started. Written 2026-12-09 from the MCP audit on branch `harness`.
+Status: done 2026-12-09 on branch `harness`; measurements in ROUTING.md (Claude through Max, Parallel runs).
+Written 2026-12-09 from the MCP audit. Not done from this list: the `idleTimeout` mutant (Bun.serve is not in the
+selftest; checked live instead).
 File: `jev-routing/claude-max-relay.mjs` (179 lines). Unit: `local-llm/jev-max-relay.service` (runs under Cherry's bun).
 
 ## The problem
