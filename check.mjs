@@ -65,6 +65,8 @@ const MUTANTS = [
   ['install.mjs', '.some((a) => /decider\\.mjs$/.test(a))', '.some(() => true)', 'someone else\'s qwen MCP server is removed'],
   ['install.mjs', '{ ...cfg.mcpServers, ...st.servers }', '{ ...st.servers }', 'other Claude Desktop MCP servers are dropped'],
   ['install.mjs', "(engine) => [engine, 'run', '-i', '--rm',", "(engine) => [engine, 'run', '-i', '--rm', '--pull=always',", 'sharp-search pulls a new image on every start'],
+  ['install.mjs', "if (!e.key) s.push({ key:", "if (true) s.push({ key:", 'the key prompt shows when a key is already there'],
+  ['jev-routing/decider.mjs', "try { return readFileSync(join(homedir(), '.config/jev/typesafe.key')", "try { return undefined && readFileSync(join(homedir(), '.config/jev/typesafe.key')", 'the saved key file is ignored', JEV],
   ['install.mjs', 'if (st.sub) text =', 'if (false) text =', 'units keep the hard-coded checkout path'],
   ['update.mjs', "if (res.code) {\n            writeFileSync(statePath", "if (false) {\n            writeFileSync(statePath", 'a commit that fails its selftests is fast-forwarded'],
 ];

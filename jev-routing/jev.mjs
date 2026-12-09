@@ -10,8 +10,8 @@
 // instead: it falls through to the open-weight tier (neon, kimi, ergo), which answers that class.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
@@ -205,6 +205,16 @@ function selftest() {
     assert.ok(!r.isError, mock);
   }
   assert.deepEqual(res('return new Response(\'{"answers":{"d":{"choice":"opus"}}}\')'), { isError: undefined, status: 'ok', source: 'jev', choice: 'opus' });
+  // no key in env: the file install.mjs writes is used; no file either: unavailable before any request
+  const kh = mkdtempSync(join(tmpdir(), 'jev-key-'));
+  try {
+    const fromFile = () => JSON.parse(JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'], { input: call, encoding: 'utf8',
+      env: { ...process.env, TYPESAFE_API_KEY: '', HOME: kh, USERPROFILE: kh, JEV_FETCH_STUB: 'return new Response(\'{"answers":{"d":{"choice":"haiku"}}}\')' } }).split('\n')[0]).result.content[0].text);
+    assert.match(fromFile().reason, /not set/);
+    mkdirSync(join(kh, '.config/jev'), { recursive: true });
+    writeFileSync(join(kh, '.config/jev/typesafe.key'), 'k\n');
+    assert.equal(fromFile().choice, 'haiku');
+  } finally { rmSync(kh, { recursive: true, force: true }); }
   console.log('ok');
 }
 

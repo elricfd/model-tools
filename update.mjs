@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { delimiter, dirname, join, posix, resolve } from 'node:path';
 import assert from 'node:assert';
 
 const NAME = 'model-tools-update';
@@ -181,7 +181,9 @@ const cronQ = (s) => `"${s.replace(/[\\"$`]/g, '\\$&')}"`.replace(/%/g, '\\%');
 // what a person would type: the value schtasks sees once the OS quotes the argv element
 const display = (argv) => argv.map((a) => (a === '' || /[\s"&%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
 
-// ponytail: node's execPath is version-specific under nvm/fnm, so rerun --install after upgrading Node
+// node as the shell finds it (a symlink such as ~/.local/bin/node or /opt/homebrew/bin/node survives upgrades);
+// execPath is the resolved, version-specific binary, so it is only the fallback
+export const nodeBin = () => (process.env.PATH ?? '').split(delimiter).filter(Boolean).map((d) => join(d, process.platform === 'win32' ? 'node.exe' : 'node')).find(existsSync) ?? process.execPath;
 const schtasksArgs = (node, script) => ['/Create', '/TN', NAME, '/SC', 'HOURLY', '/MO', '6', '/TR', `"${node}" "${script}"`, '/F'];
 
 // launchd starts with a bare PATH, so give it the usual git locations
@@ -297,7 +299,7 @@ function manage(action, dry) {
     }
   }
   const os = process.platform;
-  const env = { node: process.execPath, script: import.meta.filename, home: homedir(), uid: process.getuid?.() };
+  const env = { node: nodeBin(), script: import.meta.filename, home: homedir(), uid: process.getuid?.() };
   let cron = false;
   if (os === 'linux') {
     if (dry) console.log(`[dry-run] if "systemctl --user show-environment" fails (WSL, containers) the crontab fallback is used instead:\n[dry-run]   ${cronLine(env.node, env.script)}`);

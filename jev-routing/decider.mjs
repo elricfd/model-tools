@@ -2,6 +2,9 @@
 // node decider.mjs jev -> jev_decide (typesafe jev, returns unavailable when jev can't answer; claude then decides itself)
 import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 const schema = {
   type: 'object',
@@ -22,13 +25,17 @@ if (process.env.JEV_FETCH_STUB) {
 
 const TOOL = { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev. Returns {status:"ok", choice, probabilities, confidence} or {status:"unavailable", reason} when Jev cannot answer (credits, key, network); then decide yourself.', inputSchema: schema };
 
-// key from env, else user env in registry (covers apps started before key was set)
+// key from env, else user env in registry (covers apps started before key was set), else the file install.mjs
+// writes, which is the only place a GUI app on macOS can see it
 function apiKey() {
   if (process.env.TYPESAFE_API_KEY) return process.env.TYPESAFE_API_KEY;
-  if (process.platform !== 'win32') return;
-  try {
-    return execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { encoding: 'utf8' }).match(/REG_\w+\s+(\S+)/)?.[1];
-  } catch {}
+  if (process.platform === 'win32') {
+    try {
+      const k = execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { encoding: 'utf8' }).match(/REG_\w+\s+(\S+)/)?.[1];
+      if (k) return k;
+    } catch {}
+  }
+  try { return readFileSync(join(homedir(), '.config/jev/typesafe.key'), 'utf8').trim() || undefined; } catch {}
 }
 
 async function jev({ question, options, context }) {

@@ -2,6 +2,7 @@
 # Cherry Studio (flatpak) setup: API providers through Cherry's own cherrystudio:// import link, jev as an MCP server.
 #   bash cherry-studio/setup.sh                 -> every provider, then jev and council
 #   bash cherry-studio/setup.sh openuncensored jev -> only the ones named (openuncensored crowllm batchwell gemini anthropic subq jev council)
+#   bash cherry-studio/setup.sh --missing [names] -> keep everything Cherry already has without asking; only prompt for the rest
 # Keys are read hidden and never written to disk or history; each one opens Cherry's import dialog: click Add.
 # (A key is briefly visible in this machine's process list while xdg-open runs.)
 set -euo pipefail
@@ -54,6 +55,7 @@ keep() {
   HAVE_ID=
   have=$(installed "$@") || return 1
   HAVE_ID=${have%%$'\t'*}
+  [[ $MISSING ]] && { echo "  kept ${have#*$'\t'}"; return 0; }
   read -rp "  Cherry Studio already has ${have#*$'\t'}. Replace? [y/N] " ans
   [[ $ans == [yY]* ]] && return 1
   echo "  kept ${have#*$'\t'}"
@@ -124,6 +126,8 @@ print(json.dumps({"mcpServers": {"council": {"name": "council", "type": "stdio",
   echo "  Then give an assistant or agent DeepSeek V4.1 as its model and the router prompt from cherry-studio/README.md."
 }
 
+MISSING=
+[[ ${1:-} == --missing ]] && { MISSING=1; shift; }
 [[ $# -gt 0 ]] || set -- openuncensored crowllm batchwell gemini anthropic subq jev council
 for x in "$@"; do
   case $x in jev) jev ;; council) council ;; *) provider "$x" ;; esac

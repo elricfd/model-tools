@@ -4,17 +4,20 @@
 // On Windows run setup.ps1 instead: it installs git, node and Claude Code first, then runs this with the same switches.
 // Routing runs from this checkout, which update.mjs keeps current. Files Claude Code reads from ~/.claude, the jev
 // command and systemd units are written when missing, left alone when identical, and reported when they differ:
-// --force replaces those, keeping the old one as <file>.bak.
+// --force replaces those, keeping the old one as <file>.bak (then .bak.1, .bak.2: none is overwritten).
 //   --fastsh     Windows: the fastsh MCP shell (pinned release, sha256 checked), rules on, no PreToolUse hooks
+// First run: asks (hidden input) for the TypeSafe key when neither TYPESAFE_API_KEY nor the key file has one, and
+// on Linux runs cherry-studio/setup.sh --missing, which asks only for the Cherry provider keys not there yet.
 // Every OS: jev (Claude Code + Claude Desktop), the pressure-test files, the update job, and sharp-search when
 // docker or podman is installed.
 //   --local-llm  Linux: the llama.cpp units (qwen4, qwen4u) and the Ollama fit drop-in from ROUTING.md
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert';
+import { nodeBin } from './update.mjs';
 
 // bump both together; `node check.mjs --live` compares sha with the release's SHA256SUMS.txt
 export const FASTSH = { ver: 'v1.4.0', sha: 'fa9edce7f6946e05301cb5daba04a4f16d31af7731a56f40cb0cf60e3a2b52ac', exe: 'fastsh-windows-x86_64.exe' };
@@ -34,8 +37,8 @@ const USAGE = 'usage: node install.mjs [--dry-run] [--force] [--fastsh] [--local
 // the jev MCP entry the old Windows setup added under the name qwen; any other server called qwen is someone else's
 const oldQwen = (raw) => { try { return (JSON.parse(raw.replace(/^\uFEFF/, '')).mcpServers?.qwen?.args ?? []).some((a) => /decider\.mjs$/.test(a)); } catch { return false; } };
 
-// e: {os, home, repo, node, appdata, localappdata, exists(p), read(p) -> text|undefined, list(dir) -> names, has(cmd)}
-// steps: {note} | {run, ignore} | {put, from|text, sub, keep} | {link, to} | {mcp, servers} | {fastsh}
+// e: {os, home, repo, node, appdata, localappdata, exists(p), read(p) -> text|undefined, list(dir) -> names, has(cmd), key, tty}
+// steps: {note} | {run, ignore, interactive} | {key} | {put, from|text, sub, keep} | {link, to} | {mcp, servers} | {fastsh}
 export function plan(e, o = {}) {
   const P = e.os === 'win32' ? path.win32 : path.posix;
   const r = (f) => P.join(e.repo, ...f.split('/'));
@@ -46,6 +49,7 @@ export function plan(e, o = {}) {
   const servers = { jev: { command: e.node, args: [decider, 'jev'] } };
   if (engine) { const [command, ...args] = sharpRun(engine); servers['sharp-search'] = { command, args }; }
 
+  if (!e.key) s.push({ key: h('.config', 'jev', 'typesafe.key') });
   if (!e.has('claude')) s.push({ note: 'claude not found: install Claude Code (https://claude.ai/install), then rerun; plugins and the jev MCP server skipped' });
   else {
     for (const [m, p] of PLUGINS) s.push({ run: ['claude', 'plugin', 'marketplace', 'add', m], ignore: true }, { run: ['claude', 'plugin', 'install', p], ignore: true });
@@ -71,7 +75,8 @@ export function plan(e, o = {}) {
     const reload = { run: ['systemctl', '--user', 'daemon-reload'] };
     const cherry = e.exists(h(...CHERRY_BUN.split('/')));
     if (cherry) s.push(unit('jev-max-relay.service'), reload, { run: ['systemctl', '--user', 'enable', '--now', 'jev-max-relay.service'] },
-      { note: 'Cherry providers and the council MCP server: bash cherry-studio/setup.sh (asks for each key)' });
+      e.tty ? { run: ['bash', r('cherry-studio/setup.sh'), '--missing'], interactive: true }
+        : { note: 'Cherry provider keys and the council MCP server: run bash cherry-studio/setup.sh --missing in a terminal' });
     else s.push({ note: 'Cherry Studio flatpak not found: Max relay and council skipped; install it, run bash cherry-studio/setup.sh, then rerun this' });
     if (o.localLlm) {
       s.push(unit('qwen4.service'), unit('qwen4u.service'));
@@ -98,7 +103,7 @@ export async function act(steps, io, { force = false } = {}) {
   for (const st of steps) {
     if (st.note) say('note', st.note);
     else if (st.run) {
-      const res = io.run(st.run);
+      const res = io.run(st.run, st);
       if (res.dry) say('would', show(st.run));
       else if (!res.code) say('ok', show(st.run));
       else if (st.ignore) say('skip', `${show(st.run)} (exit ${res.code}, usually already done)`);
@@ -109,13 +114,13 @@ export async function act(steps, io, { force = false } = {}) {
       const cur = io.read(st.put);
       if (cur === undefined) { io.write(st.put, text); say('new', st.put); }
       else if (crless(cur) === crless(text)) say('same', st.put);
-      else if (force && !st.keep) { io.backup(st.put); io.write(st.put, text); say('force', `${st.put} replaced, old one in .bak`); }
+      else if (force && !st.keep) { const b = io.backup(st.put); io.write(st.put, text); say('force', `${st.put} replaced, old one in ${b}`); }
       else say('keep', `${st.put} differs from ${st.from ?? 'the default'}; ${st.keep ? 'yours is kept' : '--force replaces it'}`);
     } else if (st.link) {
       const cur = io.readlink(st.link);
       if (cur === st.to) say('same', `${st.link} -> ${st.to}`);
       else if (cur === undefined && !io.exists(st.link)) { io.symlink(st.to, st.link); say('new', `${st.link} -> ${st.to}`); }
-      else if (force) { io.backup(st.link, true); io.symlink(st.to, st.link); say('force', `${st.link} -> ${st.to}, old one in .bak`); }
+      else if (force) { const b = io.backup(st.link, true); io.symlink(st.to, st.link); say('force', `${st.link} -> ${st.to}, old one in ${b}`); }
       else say('keep', `${st.link} points at ${cur ?? 'a file'}; --force points it at ${st.to}`);
     } else if (st.mcp) {
       const raw = io.read(st.mcp);
@@ -124,7 +129,12 @@ export async function act(steps, io, { force = false } = {}) {
       if (oldQwen(JSON.stringify(cfg))) delete servers.qwen;
       const next = JSON.stringify({ ...cfg, mcpServers: servers }, null, 2);
       if (raw && JSON.stringify(JSON.parse(next)) === JSON.stringify(cfg)) say('same', `${st.mcp} (${Object.keys(st.servers).join(', ')})`);
-      else { if (raw) io.backup(st.mcp); io.write(st.mcp, next + '\n'); say('mcp', `${st.mcp}: ${Object.keys(st.servers).join(', ')}${raw ? ', old one in .bak' : ''}`); }
+      else { const b = raw && io.backup(st.mcp); io.write(st.mcp, next + '\n'); say('mcp', `${st.mcp}: ${Object.keys(st.servers).join(', ')}${b ? `, old one in ${b}` : ''}`); }
+    } else if (st.key && io.dry) say('would', `ask for the TypeSafe key (hidden) and save it to ${st.key}`);
+    else if (st.key) {
+      const k = io.tty ? await io.ask('TypeSafe API key for jev (input hidden, Enter skips): ') : '';
+      if (k) { io.saveKey(st.key, k); say('key', `saved to ${st.key} (readable only by you)`); }
+      else say('note', `no TypeSafe key: jev answers "unavailable" until one is in TYPESAFE_API_KEY or ${st.key}${io.tty ? '' : '; rerun in a terminal to be asked'}`);
     } else if (st.fastsh) { if (!(await io.fastsh())) failed++; }
   }
   return failed;
@@ -140,16 +150,37 @@ export async function installFastsh(download, run, print) {
   return !code;
 }
 
+// a backup never overwrites an older one, so the file from before the first run survives any number of reruns
+export const freeBak = (p, exists) => { let b = `${p}.bak`; for (let i = 1; exists(b); i++) b = `${p}.bak.${i}`; return b; };
+// hidden prompt: raw mode, nothing echoed; Ctrl-C aborts the install
+export const askHidden = (q) => new Promise((done) => {
+  const { stdin, stdout } = process;
+  stdout.write(q); stdin.setRawMode(true); stdin.setEncoding('utf8'); stdin.resume();
+  let s = '';
+  const on = (chunk) => {
+    for (const c of chunk) {
+      if (c === '\u0003') { stdin.setRawMode(false); stdout.write('\n'); process.exit(130); }
+      if (c === '\r' || c === '\n' || c === '\u0004') { stdin.off('data', on); stdin.setRawMode(false); stdin.pause(); stdout.write('\n'); return done(s.trim()); }
+      s = c === '\u007f' || c === '\b' ? s.slice(0, -1) : s + c;
+    }
+  };
+  stdin.on('data', on);
+});
+// mode is set again after writing: an existing file keeps its old mode through writeFileSync
+export const saveKey = (p, k) => { mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 }); writeFileSync(p, `${k}\n`, { mode: 0o600 }); chmodSync(p, 0o600); process.env.TYPESAFE_API_KEY = k; };
 const readOr = (p) => { try { return readFileSync(p, 'utf8'); } catch { return undefined; } };
 const realIo = {
   print: (t) => console.log(t),
   read: readOr,
   write: (p, t) => { mkdirSync(path.dirname(p), { recursive: true }); writeFileSync(p, t); },
-  backup: (p, move) => (move ? renameSync(p, `${p}.bak`) : copyFileSync(p, `${p}.bak`)),
+  backup: (p, move) => { const b = freeBak(p, existsSync); if (move) renameSync(p, b); else copyFileSync(p, b); return b; },
   readlink: (p) => { try { return readlinkSync(p); } catch { return undefined; } },
   exists: existsSync,
   symlink: (to, at) => { mkdirSync(path.dirname(at), { recursive: true }); symlinkSync(to, at); },
-  run: (argv) => { const x = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { code: x.status ?? -1, err: x.stderr || x.error?.message || '' }; },
+  run: (argv, o = {}) => { const x = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', stdio: o.interactive ? 'inherit' : 'pipe' }); return { code: x.status ?? -1, err: x.stderr || x.error?.message || '' }; },
+  tty: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  ask: askHidden,
+  saveKey,
   fastsh: () => installFastsh(async (u) => { const res = await fetch(u); if (!res.ok) throw new Error(`http ${res.status} for ${u}`); return Buffer.from(await res.arrayBuffer()); },
     (buf, argv) => {
       const dir = mkdtempSync(path.join(tmpdir(), 'fastsh-'));
@@ -158,8 +189,9 @@ const realIo = {
 };
 const dryIo = {
   ...realIo,
-  write: () => {}, backup: () => {}, symlink: () => {},
+  write: () => {}, backup: (p) => freeBak(p, existsSync), symlink: () => {},
   run: () => ({ code: 0, dry: true }),
+  dry: true,
   fastsh: async () => { console.log(`would  download ${fastshUrl(FASTSH.exe)}, check sha256 ${FASTSH.sha}, run install --with-rules --no-hooks`); return true; },
 };
 
@@ -194,6 +226,11 @@ async function selftest() {
   assert.ok(s.find((x) => x.put?.endsWith('override.conf')).keep);
   assert.ok(!kinds(s).includes('fastsh') && s.some((x) => x.note === 'fastsh is Windows-only: skipped'));
   assert.ok(!s.some((x) => /not built|weights missing/.test(x.note ?? '')));
+  // key: asked only when none is found; cherry keys through setup.sh --missing, only in a terminal
+  assert.deepEqual(s.find((x) => x.key), { key: '/home/u/.config/jev/typesafe.key' });
+  assert.ok(!plan({ ...lin, key: true }, {}).some((x) => x.key));
+  assert.ok(s.some((x) => /setup.sh --missing in a terminal/.test(x.note ?? '')));
+  assert.deepEqual(plan({ ...lin, tty: true }, {}).find((x) => x.interactive)?.run, ['bash', '/home/u/Documents/model-tools/cherry-studio/setup.sh', '--missing']);
   // linux without cherry, ollama unit or extras: no relay, no drop-ins, and no local llm at all without the flag
   s = plan(env('linux', { there: [] }), {});
   assert.ok(!s.some((x) => x.put?.includes('systemd') || x.mcp) && s.some((x) => /Cherry Studio flatpak not found/.test(x.note ?? '')));
@@ -225,7 +262,7 @@ async function selftest() {
 
   // act against a fake filesystem
   const out = [];
-  const io = { print: (t) => out.push(t), read: (p) => files.get(p), write: (p, t) => files.set(p, t), backup: (p, move) => { if (move) { links.set(`${p}.bak`, links.get(p)); links.delete(p); } else files.set(`${p}.bak`, files.get(p)); },
+  const io = { print: (t) => out.push(t), read: (p) => files.get(p), write: (p, t) => files.set(p, t), backup: (p, move) => { if (move) { links.set(`${p}.bak`, links.get(p)); links.delete(p); } else files.set(`${p}.bak`, files.get(p)); return `${p}.bak`; },
     readlink: (p) => links.get(p), exists: (p) => files.has(p) || links.has(p), symlink: (to, at) => links.set(at, to), run: (argv) => { ran.push(argv.join(' ')); return { code: argv[0] === 'bad' ? 3 : 0, err: 'boom' }; }, fastsh: async () => true };
   files.set('src', 'A %h/Documents/model-tools B\n');
   const put = { put: 'dst', from: 'src', sub: [REPO_IN_UNITS, '/opt/mt'] };
@@ -250,6 +287,21 @@ async function selftest() {
   assert.deepEqual(JSON.parse(files.get('cfg')), { theme: 'dark', mcpServers: { other: { command: 'x' }, ...mcp.servers } });
   assert.ok(files.get('cfg.bak').includes('qwen'));
   files.delete('cfg.bak'); await act([mcp], io); assert.ok(!files.has('cfg.bak')); assert.match(out.at(-1), /^same/);
+  // key step: no terminal never prompts or writes; an answer is saved; Enter skips
+  const saved = [];
+  const kio = (tty, answer) => ({ ...io, tty, ask: async () => answer, saveKey: (p, k) => saved.push([p, k]) });
+  await act([{ key: 'kf' }], kio(false, 'nope')); assert.deepEqual(saved, []); assert.match(out.at(-1), /rerun in a terminal/);
+  await act([{ key: 'kf' }], kio(true, '')); assert.deepEqual(saved, []);
+  await act([{ key: 'kf' }], kio(true, 'sk-1')); assert.deepEqual(saved, [['kf', 'sk-1']]);
+  // the saved file is readable only by its owner, even when it existed before with wider rights
+  const kd = mkdtempSync(path.join(tmpdir(), 'install-key-')), envKey = process.env.TYPESAFE_API_KEY;
+  try {
+    const kp = path.join(kd, 'jev', 'typesafe.key');
+    mkdirSync(path.dirname(kp)); writeFileSync(kp, 'old', { mode: 0o644 });
+    saveKey(kp, 'k2');
+    if (process.platform !== 'win32') assert.equal(statSync(kp).mode & 0o777, 0o600);
+    assert.equal(readFileSync(kp, 'utf8'), 'k2\n');
+  } finally { rmSync(kd, { recursive: true, force: true }); if (envKey === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = envKey; }
   // runs: an ignored failure is a skip, any other failure counts and the rest still run
   ran.length = 0;
   assert.equal(await act([{ run: ['bad'], ignore: true }, { run: ['bad'] }, { run: ['good'] }, { note: 'n' }], io), 1);
@@ -261,6 +313,9 @@ async function selftest() {
   const pinned = { ...FASTSH }; FASTSH.sha = createHash('sha256').update('good').digest('hex');
   try { assert.equal(await installFastsh(async (u) => { assert.equal(u, fastshUrl(FASTSH.exe)); return Buffer.from('good'); }, (b, a) => { runArgs = a; return 0; }, () => {}), true); } finally { Object.assign(FASTSH, pinned); }
   assert.deepEqual(runArgs, [FASTSH.exe, 'install', '--with-rules', '--no-hooks']);
+  const taken = new Set(['f.bak', 'f.bak.1']);
+  assert.equal(freeBak('g', (b) => taken.has(b)), 'g.bak');
+  assert.equal(freeBak('f', (b) => taken.has(b)), 'f.bak.2');
   assert.equal(spawnSync(process.execPath, [import.meta.filename, '--bogus'], { encoding: 'utf8' }).status, 2);
   console.log('ok');
 }
@@ -271,8 +326,9 @@ if (path.resolve(process.argv[1] || '') === import.meta.filename) {
   if (argv.includes('--selftest')) await selftest();
   else {
     const dry = argv.includes('--dry-run');
-    const e = { os: process.platform, home: homedir(), repo: import.meta.dirname, node: process.execPath, appdata: process.env.APPDATA, localappdata: process.env.LOCALAPPDATA,
-      exists: existsSync, read: readOr, list: (d) => { try { return readdirSync(d); } catch { return []; } }, has: (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0 };
+    const e = { os: process.platform, home: homedir(), repo: import.meta.dirname, node: nodeBin(), appdata: process.env.APPDATA, localappdata: process.env.LOCALAPPDATA,
+      exists: existsSync, read: readOr, list: (d) => { try { return readdirSync(d); } catch { return []; } }, has: (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0,
+      key: Boolean(process.env.TYPESAFE_API_KEY || readOr(path.join(homedir(), '.config', 'jev', 'typesafe.key'))?.trim()), tty: realIo.tty };
     const failed = await act(plan(e, { fastsh: argv.includes('--fastsh'), localLlm: argv.includes('--local-llm') }), dry ? dryIo : realIo, { force: argv.includes('--force') });
     console.log(failed ? `\n${failed} step(s) failed` : dry ? '\ndry run: nothing changed (new, mcp and force lines are what a real run would write)' : '\ndone: restart Claude Code and Claude Desktop so they load jev from this checkout');
     process.exitCode = failed ? 1 : 0;

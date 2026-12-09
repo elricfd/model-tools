@@ -44,8 +44,13 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 -Fastsh
 | updates | `update.mjs --install` | Task Scheduler | launchd | systemd user timer |
 | OS-specific | | `--fastsh`: fastsh MCP shell, pinned release checked by sha256, rules without hooks | none yet | Max relay unit when Cherry Studio is installed; `--local-llm`: qwen4/qwen4u units and the Ollama fit drop-in (RX 9070 XT tuning) |
 
+On a first run it asks for what it cannot find, with the input hidden: the TypeSafe key for jev (saved to
+`~/.config/jev/typesafe.key`, readable only by you; an existing `TYPESAFE_API_KEY` is used instead), and on Linux
+the Cherry provider keys that Cherry does not have yet (`cherry-studio/setup.sh --missing`). Enter skips any of
+them. Without a terminal it asks nothing and says what is missing.
+
 Files that already exist and differ from the repo are reported and left alone; `--force` replaces them and
-keeps the old one as `<file>.bak`. A user `override.conf` for Ollama is never replaced. Cherry Studio keys
+keeps the old one as `<file>.bak` (`.bak.1`, `.bak.2` on later runs, never overwritten). A user `override.conf` for Ollama is never replaced. Cherry Studio keys
 stay with `bash cherry-studio/setup.sh`, which asks for each one. Restart Claude Code and Claude Desktop
 afterwards.
 
