@@ -45,7 +45,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 -Fastsh
 | OS-specific | | `--fastsh`: fastsh MCP shell, pinned release checked by sha256, rules without hooks | none yet | Max relay unit when Cherry Studio is installed; `--local-llm`: qwen4/qwen4u units and the Ollama fit drop-in (RX 9070 XT tuning) |
 
 On a first run it asks for what it cannot find, with the input hidden: the TypeSafe key for jev (saved to
-`~/.config/jev/typesafe.key`, readable only by you; an existing `TYPESAFE_API_KEY` is used instead), and on Linux
+`~/.config/jev/typesafe.key`, readable only by you; an existing `TYPESAFE_API_KEY` is used instead, and on macOS
+copied to that file, because Claude Desktop started from the Dock cannot see shell variables), and on Linux
 the Cherry provider keys that Cherry does not have yet (`cherry-studio/setup.sh --missing`). Enter skips any of
 them. Without a terminal it asks nothing and says what is missing.
 
@@ -98,8 +99,9 @@ node check.mjs
 
 Offline, no keys, about 5 s, exit 1 on any `FAIL`. It runs four sections:
 
-- **selftests**: every file in `update.mjs`'s `TESTS`, plus `update.mjs` itself and the sci-hub Python
-  test (skipped unless `scihub` and `requests` are installed).
+- **selftests**: every file in `update.mjs`'s `TESTS` (the same list the six-hourly update runs, `update.mjs`
+  included) and the sci-hub Python test (skipped unless `scihub` and `requests` are installed). A pass is exit 0
+  and an `ok` line, so a selftest that silently did not run is a failure.
 - **mutants**: each entry in `MUTANTS` breaks one line on a scratch copy of the repo (the blind check off,
   the original handed to the judge, a guessed tier allowed to run, a failing commit fast-forwarded...) and
   must make a selftest fail. `SURVIVED` means a selftest no longer guards that line. `stale mutant` means

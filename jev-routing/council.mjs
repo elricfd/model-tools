@@ -512,7 +512,7 @@ async function call(name, a, deps = {}) {
     // days=0 means all time, which is what "what have I spent" means unless the caller narrows it
     const since = a.days ? Date.now() - a.days * 86400e3 : 0;
     const rows = agg(load().filter((r) => (r.t ?? 0) >= since));
-    return { text: render(rows, await limits()), isError: false };
+    return { text: render(rows, await limits(deps.fetch)), isError: false };
   }
   return { text: `unknown tool ${name}`, isError: true };
 }
@@ -969,10 +969,10 @@ async function selftest() {
   assert.equal(failed.isError, false);
   const bad = load().filter((r) => r.alias === 'savant').at(-1);
   assert.deepEqual([bad.err, bad.in], [1, undefined]);
-  const u = await call('usage', { days: 1 }, deps);
+  // limits() would read the real Claude OAuth token and call Anthropic and the Antigravity relay: stub it offline
+  const u = await call('usage', { days: 1 }, { ...deps, fetch: async () => { throw new Error('offline in selftest'); } });
   assert.match(u.text, new RegExp(`tokens per model — ${load().length} calls`));
   assert.match(u.text, /savant/);
-  delete process.env.JEV_USAGE;
   // a wording that a Claude refused and neon answered is remembered: the second ask skips the refusal
   memoClear();
   const mem = [];
@@ -999,7 +999,8 @@ async function selftest() {
   assert.equal(mem.at(-2), 'claude-opus-5-5', 'a file changes the prompt, so the memo must miss');
   delete process.env.COUNCIL_ROOT;
   memoClear();
-  delete process.env.JEV_MEMO;
+  // every temp file this run made goes, and the env points nowhere real until the very end
+  for (const k of ['JEV_USAGE', 'JEV_MEMO', 'JEV_ENGINE_STATE']) { rmSync(process.env[k], { force: true }); delete process.env[k]; }
   console.log('selftest ok');
 }
 

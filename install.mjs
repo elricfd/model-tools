@@ -37,7 +37,7 @@ const USAGE = 'usage: node install.mjs [--dry-run] [--force] [--fastsh] [--local
 // the jev MCP entry the old Windows setup added under the name qwen; any other server called qwen is someone else's
 const oldQwen = (raw) => { try { return (JSON.parse(raw.replace(/^\uFEFF/, '')).mcpServers?.qwen?.args ?? []).some((a) => /decider\.mjs$/.test(a)); } catch { return false; } };
 
-// e: {os, home, repo, node, appdata, localappdata, exists(p), read(p) -> text|undefined, list(dir) -> names, has(cmd), key, tty}
+// e: {os, home, repo, node, appdata, localappdata, exists(p), read(p) -> text|undefined, list(dir) -> names, has(cmd), envKey, keyFile, tty}
 // steps: {note} | {run, ignore, interactive} | {key} | {put, from|text, sub, keep} | {link, to} | {mcp, servers} | {fastsh}
 export function plan(e, o = {}) {
   const P = e.os === 'win32' ? path.win32 : path.posix;
@@ -49,8 +49,13 @@ export function plan(e, o = {}) {
   const servers = { jev: { command: e.node, args: [decider, 'jev'] } };
   if (engine) { const [command, ...args] = sharpRun(engine); servers['sharp-search'] = { command, args }; }
 
-  if (!e.key) s.push({ key: h('.config', 'jev', 'typesafe.key') });
-  if (!e.has('claude')) s.push({ note: 'claude not found: install Claude Code (https://claude.ai/install), then rerun; plugins and the jev MCP server skipped' });
+  const keyPath = h('.config', 'jev', 'typesafe.key');
+  if (!e.envKey && !e.keyFile) s.push({ key: keyPath });
+  // apps started from the Dock never see shell variables, so on macOS the key also has to be in the file
+  else if (e.os === 'darwin' && e.envKey && !e.keyFile) s.push({ key: keyPath, fromEnv: true });
+  if (!e.has('claude')) s.push({ note: e.os === 'win32'
+    ? 'claude.exe not found (an npm install is claude.cmd, which this cannot run without a shell): install the native one with setup.ps1, then rerun; plugins and the jev MCP server skipped'
+    : 'claude not found: install Claude Code (https://claude.ai/install), then rerun; plugins and the jev MCP server skipped' });
   else {
     for (const [m, p] of PLUGINS) s.push({ run: ['claude', 'plugin', 'marketplace', 'add', m], ignore: true }, { run: ['claude', 'plugin', 'install', p], ignore: true });
     s.push({ run: ['claude', 'mcp', 'remove', '--scope', 'user', 'jev'], ignore: true }, { run: ['claude', 'mcp', 'add', '--scope', 'user', 'jev', '--', e.node, decider, 'jev'] });
@@ -131,6 +136,9 @@ export async function act(steps, io, { force = false } = {}) {
       const next = JSON.stringify({ ...cfg, mcpServers: servers }, null, 2);
       if (raw && JSON.stringify(JSON.parse(next)) === JSON.stringify(cfg)) say('same', `${st.mcp} (${Object.keys(st.servers).join(', ')})`);
       else { const b = raw && io.backup(st.mcp); io.write(st.mcp, next + '\n'); say('mcp', `${st.mcp}: ${Object.keys(st.servers).join(', ')}${b ? `, old one in ${b}` : ''}`); }
+    } else if (st.key && st.fromEnv) {
+      if (io.dry) say('would', `copy TYPESAFE_API_KEY to ${st.key} for Claude Desktop`);
+      else { io.saveKey(st.key, io.envKey()); say('key', `TYPESAFE_API_KEY copied to ${st.key} (readable only by you): Claude Desktop cannot see shell variables`); }
     } else if (st.key && io.dry) say('would', `ask for the TypeSafe key (hidden) and save it to ${st.key}`);
     else if (st.key) {
       const k = io.tty ? await io.ask('TypeSafe API key for jev (input hidden, Enter skips): ') : '';
@@ -180,6 +188,7 @@ const realIo = {
   symlink: (to, at) => { mkdirSync(path.dirname(at), { recursive: true }); symlinkSync(to, at); },
   run: (argv, o = {}) => { const x = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', stdio: o.interactive ? 'inherit' : 'pipe' }); return { code: x.status ?? -1, err: x.stderr || x.error?.message || '' }; },
   tty: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  envKey: () => process.env.TYPESAFE_API_KEY,
   ask: askHidden,
   saveKey,
   fastsh: () => installFastsh(async (u) => { const res = await fetch(u); if (!res.ok) throw new Error(`http ${res.status} for ${u}`); return Buffer.from(await res.arrayBuffer()); },
@@ -229,7 +238,12 @@ async function selftest() {
   assert.ok(!s.some((x) => /not built|weights missing/.test(x.note ?? '')));
   // key: asked only when none is found; cherry keys through setup.sh --missing, only in a terminal
   assert.deepEqual(s.find((x) => x.key), { key: '/home/u/.config/jev/typesafe.key' });
-  assert.ok(!plan({ ...lin, key: true }, {}).some((x) => x.key));
+  assert.ok(!plan({ ...lin, envKey: true }, {}).some((x) => x.key) && !plan({ ...lin, keyFile: true }, {}).some((x) => x.key));
+  // macOS: a key only in the shell is copied to the file for Claude Desktop; one already in the file is left
+  const mac = env('darwin');
+  assert.deepEqual(plan({ ...mac, envKey: true }, {}).find((x) => x.key), { key: '/Users/u/.config/jev/typesafe.key', fromEnv: true });
+  assert.ok(!plan({ ...mac, envKey: true, keyFile: true }, {}).some((x) => x.key));
+  assert.ok(/npm install is claude.cmd/.test(plan(env('win32', { tools: [] }), {})[1].note));
   assert.ok(s.some((x) => /setup.sh --missing in a terminal/.test(x.note ?? '')));
   assert.deepEqual(plan({ ...lin, tty: true }, {}).find((x) => x.interactive)?.run, ['bash', '/home/u/Documents/model-tools/cherry-studio/setup.sh', '--missing']);
   // linux without cherry, ollama unit or extras: no relay, no drop-ins, and no local llm at all without the flag
@@ -294,6 +308,22 @@ async function selftest() {
   await act([{ key: 'kf' }], kio(false, 'nope')); assert.deepEqual(saved, []); assert.match(out.at(-1), /rerun in a terminal/);
   await act([{ key: 'kf' }], kio(true, '')); assert.deepEqual(saved, []);
   await act([{ key: 'kf' }], kio(true, 'sk-1')); assert.deepEqual(saved, [['kf', 'sk-1']]);
+  await act([{ key: 'kf', fromEnv: true }], { ...kio(false, ''), envKey: () => 'from-env' }); assert.deepEqual(saved.at(-1), ['kf', 'from-env']);
+  // the real io: a dry run writes nothing anywhere, and backups never overwrite each other
+  const dd = mkdtempSync(path.join(tmpdir(), 'install-dry-'));
+  try {
+    const snap = () => readdirSync(dd, { recursive: true }).sort().map((f) => { try { return `${f}=${readFileSync(path.join(dd, f), 'utf8')}`; } catch { return f; } }).join('|');
+    writeFileSync(path.join(dd, 'cfg.json'), '{"x":1}'); writeFileSync(path.join(dd, 'f'), 'old');
+    const before = snap();
+    await act([{ put: path.join(dd, 'new'), text: 'x' }, { put: path.join(dd, 'f'), text: 'new' }, { link: path.join(dd, 'l'), to: '/x' },
+      { mcp: path.join(dd, 'cfg.json'), servers: { a: {} } }, { key: path.join(dd, 'k') }, { key: path.join(dd, 'k2'), fromEnv: true }, { run: ['false'] }],
+      { ...dryIo, print() {} }, { force: true });
+    assert.equal(snap(), before);
+    const f = path.join(dd, 'f');
+    assert.equal(realIo.backup(f), `${f}.bak`); writeFileSync(f, 'newer');
+    assert.equal(realIo.backup(f), `${f}.bak.1`);
+    assert.deepEqual([readFileSync(`${f}.bak`, 'utf8'), readFileSync(`${f}.bak.1`, 'utf8')], ['old', 'newer']);
+  } finally { rmSync(dd, { recursive: true, force: true }); }
   // the saved file is readable only by its owner, even when it existed before with wider rights
   const kd = mkdtempSync(path.join(tmpdir(), 'install-key-')), envKey = process.env.TYPESAFE_API_KEY;
   try {
@@ -333,7 +363,7 @@ if (path.resolve(process.argv[1] || '') === import.meta.filename) {
     const dry = argv.includes('--dry-run');
     const e = { os: process.platform, home: homedir(), repo: import.meta.dirname, node: nodeBin(), appdata: process.env.APPDATA, localappdata: process.env.LOCALAPPDATA,
       exists: existsSync, read: readOr, list: (d) => { try { return readdirSync(d); } catch { return []; } }, has: (c) => spawnSync(c, ['--version'], { stdio: 'ignore' }).status === 0,
-      key: Boolean(process.env.TYPESAFE_API_KEY || readOr(path.join(homedir(), '.config', 'jev', 'typesafe.key'))?.trim()), tty: realIo.tty };
+      envKey: Boolean(process.env.TYPESAFE_API_KEY), keyFile: Boolean(readOr(path.join(homedir(), '.config', 'jev', 'typesafe.key'))?.trim()), tty: realIo.tty };
     const failed = await act(plan(e, { fastsh: argv.includes('--fastsh'), localLlm: argv.includes('--local-llm') }), dry ? dryIo : realIo, { force: argv.includes('--force') });
     console.log(failed ? `\n${failed} step(s) failed` : dry ? '\ndry run: nothing changed (new, mcp and force lines are what a real run would write)' : '\ndone: restart Claude Code and Claude Desktop so they load jev from this checkout');
     process.exitCode = failed ? 1 : 0;

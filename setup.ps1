@@ -45,8 +45,10 @@ $flags = @()
 if ($Fastsh) { $flags += '--fastsh' }
 if ($DryRun) { $flags += '--dry-run' }
 if ($Force) { $flags += '--force' }
+if (-not (Have 'node')) { "node not found: install Node.js LTS (winget install -e --id OpenJS.NodeJS.LTS), then rerun"; Stop-Transcript | Out-Null; exit 1 }
 & node "$dir\install.mjs" @flags 2>&1 | ForEach-Object { "$_" }
 $code = $LASTEXITCODE
+if ($null -eq $code) { $code = 1 }
 
 "== done (install.mjs exit $code)"
 Stop-Transcript | Out-Null

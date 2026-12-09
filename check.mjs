@@ -16,24 +16,29 @@ const line = (tag, name, detail = '') => {
   if (tag === 'FAIL') failed++;
   console.log(`${tag.padEnd(4)}  ${name}${detail ? `  ${detail}` : ''}`);
 };
+// a pass is exit 0 AND an "ok" line: a selftest that never ran (an old Node without import.meta.main) also exits 0
 const selftest = (file, cwd) => {
-  const t = Date.now();
-  const r = spawnSync(process.execPath, [file, '--selftest'], { cwd, encoding: 'utf8', timeout: 120000, env: { ...process.env, PT_DIR: mkdtempSync(join(tmpdir(), 'check-pt-')) } });
-  return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}${r.error?.message ?? ''}`, s: ((Date.now() - t) / 1000).toFixed(1) };
+  const t = Date.now(), pt = mkdtempSync(join(tmpdir(), 'check-pt-'));
+  try {
+    const r = spawnSync(process.execPath, [file, '--selftest'], { cwd, encoding: 'utf8', timeout: 120000, env: { ...process.env, PT_DIR: pt } });
+    const out = `${r.stdout}${r.stderr}${r.error?.message ?? ''}`;
+    return { pass: r.status === 0 && /\bok\b/.test(r.stdout), out: r.status === 0 ? `${out}\nexited 0 without printing ok: the selftest did not run` : out, s: ((Date.now() - t) / 1000).toFixed(1) };
+  } finally { rmSync(pt, { recursive: true, force: true }); }
 };
 const errLine = (out) => out.split('\n').find((l) => /Error/.test(l))?.trim() ?? out.trim().split('\n').at(-1);
 
-// ---------- 1. selftests: the update gate's list plus update.mjs itself ----------
+// ---------- 1. selftests: exactly the update gate's list ----------
 console.log('# selftests');
-for (const f of [...TESTS, 'update.mjs']) {
+for (const f of TESTS) {
   const r = selftest(f, ROOT);
-  r.code ? line('FAIL', f, errLine(r.out)) : line('ok', f, `${r.s}s`);
+  r.pass ? line('ok', f, `${r.s}s`) : line('FAIL', f, errLine(r.out));
 }
+// a missing python3 or a timeout has status null, which is not a pass
 const py = spawnSync('python3', ['-c', 'import scihub, requests'], { encoding: 'utf8' });
-if (py.status) line('skip', 'sci-hub-mcp-server/test_sci_hub.py', 'needs python3 with: pip install -r sci-hub-mcp-server/requirements.txt');
+if (py.status !== 0) line('skip', 'sci-hub-mcp-server/test_sci_hub.py', 'needs python3 with: pip install -r sci-hub-mcp-server/requirements.txt');
 else {
   const r = spawnSync('python3', ['-B', 'sci-hub-mcp-server/test_sci_hub.py'], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
-  r.status ? line('FAIL', 'sci-hub-mcp-server/test_sci_hub.py', errLine(`${r.stdout}${r.stderr}`)) : line('ok', 'sci-hub-mcp-server/test_sci_hub.py');
+  r.status !== 0 ? line('FAIL', 'sci-hub-mcp-server/test_sci_hub.py', errLine(`${r.stdout}${r.stderr}`)) : line('ok', 'sci-hub-mcp-server/test_sci_hub.py');
 }
 
 // ---------- 2. mutants: a regression each selftest must catch ----------
@@ -65,7 +70,7 @@ const MUTANTS = [
   ['install.mjs', '.some((a) => /decider\\.mjs$/.test(a))', '.some(() => true)', 'someone else\'s qwen MCP server is removed'],
   ['install.mjs', '{ ...cfg.mcpServers, ...st.servers }', '{ ...st.servers }', 'other Claude Desktop MCP servers are dropped'],
   ['install.mjs', "(engine) => [engine, 'run', '-i', '--rm',", "(engine) => [engine, 'run', '-i', '--rm', '--pull=always',", 'sharp-search pulls a new image on every start'],
-  ['install.mjs', "if (!e.key) s.push({ key:", "if (true) s.push({ key:", 'the key prompt shows when a key is already there'],
+  ['install.mjs', "if (!e.envKey && !e.keyFile) s.push({ key: keyPath });", "if (true) s.push({ key: keyPath });", 'the key prompt shows when a key is already there'],
   ['jev-routing/decider.mjs', "try { return readFileSync(join(homedir(), '.config/jev/typesafe.key')", "try { return undefined && readFileSync(join(homedir(), '.config/jev/typesafe.key')", 'the saved key file is ignored', JEV],
   ['install.mjs', 'if (st.sub) text =', 'if (false) text =', 'units keep the hard-coded checkout path'],
   ['jev-routing/claude-max-relay.mjs', "if (!hostOk(req.headers.get('host')))", "if (false)", 'a DNS-rebound page can call the Max relay', 'jev-routing/claude-max-relay.mjs'],
@@ -75,6 +80,9 @@ const MUTANTS = [
   [COUNCIL, "if (secret(p)) {", "if (false) {", 'a key-holding file is pasted into a prompt'],
   [COUNCIL, "join(homedir(), '.ssh'), ", '', '~/.ssh is attachable'],
   ['install.mjs', "catch (err) { failed++; say('FAIL', `${st.mcp} is not valid JSON", "catch (err) { throw err; say('FAIL', `${st.mcp} is not valid JSON", 'a broken Claude Desktop config stops the whole install'],
+  ['install.mjs', "else if (e.os === 'darwin' && e.envKey && !e.keyFile)", "else if (false)", 'Claude Desktop on macOS never gets the key'],
+  ['install.mjs', "  write: () => {}, backup: (p) => freeBak(p, existsSync), symlink: () => {},", "  backup: (p) => freeBak(p, existsSync), symlink: () => {},", '--dry-run writes files'],
+  ['install.mjs', "const b = freeBak(p, existsSync); if (move)", "const b = `${p}.bak`; if (move)", 'a rerun overwrites the oldest backup'],
   ['update.mjs', "if (res.code) {\n            writeFileSync(statePath", "if (false) {\n            writeFileSync(statePath", 'a commit that fails its selftests is fast-forwarded'],
 ];
 console.log('\n# mutants (each must be caught)');
@@ -89,7 +97,7 @@ try {
     writeFileSync(path, src.replace(from, () => to));
     try {
       const r = selftest(test, tmp);
-      r.code ? line('ok', `${file}: ${why}`, `caught by ${test}`) : line('FAIL', `${file}: ${why}`, `SURVIVED, ${test} --selftest still passes`);
+      r.pass ? line('FAIL', `${file}: ${why}`, `SURVIVED, ${test} --selftest still passes`) : line('ok', `${file}: ${why}`, `caught by ${test}`);
     } finally { writeFileSync(path, src); }
   }
 } finally { rmSync(tmp, { recursive: true, force: true }); }

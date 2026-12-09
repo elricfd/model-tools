@@ -5,7 +5,7 @@
 // transport Anthropic supports for Max; the OAuth token in ~/.claude is not accepted by api.anthropic.com
 // (429 rate_limit_error on every model, no ratelimit headers, while the CLI answers in 1.1 s).
 // Inside Cherry's sandbox the binary lives on the host, hence flatpak-spawn --host; set CLAUDE_BIN to override.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -120,6 +120,7 @@ if (SELFTEST) {
   assert.equal(ps.length, 1);
   assert.ok(ps[0].startsWith(tmp) && ps[0].endsWith('a_b_c.png'));
   assert.equal(readFileSync(ps[0]).length, 2);
+  rmSync(ps[0]); // IMG_DIR is the real one Cherry's claude reads, so the test image does not stay
   assert.deepEqual(placeImages([{ b64: '' }]), []);
   // on the host claude resolves and flatpak-spawn does not: no wrapper. In the sandbox it is the reverse.
   assert.equal(viaHost(true, false), false, 'host: claude on PATH, no launcher -> call claude directly');
