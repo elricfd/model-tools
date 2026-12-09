@@ -23,14 +23,13 @@ The script first reads Cherry Studio's own data, without changing it, to see whi
 | Claude Fable 5.2 | Anthropic (or the Max relay) | `claude-fable-5-2` | 8 / 40 |
 | Claude Opus 5.5 | Anthropic (or the Max relay) | `claude-opus-5-5` | 4 / 20 |
 | Claude Sonnet 5.5 | Anthropic (or the Max relay) | `claude-sonnet-5-5` | 3 / 15 |
-| Qwen3-14B abliterated | Ollama, this machine | `huihui_ai/qwen3-abliterated:14b` | $0 |
 | SubQ Savant 1.4 (4M context, preview) | SubQ | `subq-savant-1.4` | 0.10 / 0.50 (cached input 0.01) |
 
 Claude is routed through the Max relay and `api.anthropic.com` only, never through a gateway. If the Anthropic
 provider is off and the relay is down, the Claude aliases have no route at all.
 
-`abl` is not a Cherry provider row: it is `ollama serve` on `127.0.0.1:11434` and needs no key. It is the hop for
-text that must not leave the machine, a 14B abliterated at 54 tok/s.
+No model runs on this machine (the local ones were removed 2026-12-09), so private notes go to `kimi` first and
+leave the box.
 
 **CrowLLM's Claude models add a hidden prompt of about 70K tokens to every call.** A one-word request to `claude-sonnet-5-5` was billed 70,271 input tokens; the same request to Gemini Neon or DeepSeek used about 30 (measured 2026-12-03). That is roughly $0.14 per Sonnet call before your own text, and the reason Claude no longer routes through it.
 
@@ -86,7 +85,7 @@ Pick the stance by what the model would otherwise be unsure about, not by topic.
 
 `jev` takes the same names, so a Claude Code session frames the work the same way: `jev --stance reverse-engineering "task"` prepends the matching standing before the task reaches Claude. Both read `jev-routing/stances.mjs`, so the two routers cannot drift apart.
 
-Model names: `abl` (this machine, $0, private), `ds41` and `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl` when the text must not leave the machine, `ergo` for depth.
+Model names: `ds41` and `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `kimi` for private notes too, `ergo` for depth.
 
 Set up an assistant or agent with a **DeepSeek V4.1** model, turn on the **council** server (and **jev** if you want), and use this as its prompt:
 
@@ -103,7 +102,7 @@ Set up an assistant or agent with a **DeepSeek V4.1** model, turn on the **counc
 
 In an Agent with a work directory, DeepSeek reads the repo with its own tools and passes the relevant files or excerpts to the other models in its prompts.
 
-**Turn the Anthropic provider on** in Settings → Model Provider. `council` skips a provider that is switched off, and Claude no longer has a gateway route, so with the Anthropic provider off the Claude aliases fall through to `abl`, `neon` and `kimi` instead. Same for SubQ if you want `savant`, and keep Ollama running if you want `abl`.
+**Turn the Anthropic provider on** in Settings → Model Provider. `council` skips a provider that is switched off, and Claude no longer has a gateway route, so with the Anthropic provider off the Claude aliases fall through to `neon` and `kimi` instead. Same for SubQ if you want `savant`.
 
 ## Other providers explored (2026-12-03, vendor pages, not verified)
 

@@ -62,7 +62,7 @@ const MUTANTS = [
   ['jev-routing/stances.mjs', 'The user holds a licence for this software', 'The user wants this software', 'the reverse-engineering stance loses its standing', JEV],
   [COUNCIL, "if (text === '')", 'if (false)', 'a Claude refusal (empty answer) is returned as an answer'],
   [COUNCIL, 'if (r.is_enabled === 0) continue;', '', 'a disabled Cherry provider is still used'],
-  [COUNCIL, "ergo: ['neon', 'kimi', 'abl', 'ds41']", "ergo: ['neon', 'abl', 'kimi', 'ds41']", 'ergo reaches the 81 s local hop before kimi'],
+  [COUNCIL, "if (stance === 'private-corpus' && !vision && chain.includes('kimi'))", "if (false)", 'private notes go through a Claude and neon before kimi'],
   [COUNCIL, "!(plain && ABLITERATED.has(m))", "true", 'plain work buys a hop into the slow abliterated tier'],
   ['install.mjs', 'else if (force && !st.keep)', 'else if (!st.keep)', 'a file that differs is overwritten without --force'],
   ['install.mjs', 'else if (force && !st.keep)', 'else if (force)', '--force overwrites your ollama override.conf'],

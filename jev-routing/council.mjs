@@ -24,7 +24,6 @@ import { agg, load, limits, record, render } from './usage.mjs';
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
 export const MODELS = {
   ds41: ['DeepSeek V4.1 Flash 1017 (abliterated): the analysis and prompt-writing slot — reads a project, names the mechanism, writes the prompt another agent acts on. Not the coder: neon and kimi write code, ergo does the deep RE; ds41 codes in parts only when neither can take it. Cheapest input on the board ($0.061/M) and the slowest (45-125 s). OpenUncensored first, Batchwell second', [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1017-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored']]],
-  abl: ['Qwen3-14B abliterated on this machine (Ollama, huihui_ai Q4_K_M): $0, nothing leaves the box, 100% on the card at 54 tok/s. The private-note and plugin hop that answers what the stock tune drops, so it goes first whenever the text cannot leave the machine; it thinks before answering, so give it room. Text only. The 55.5B uncensored Q4_K_M is 36 GB against a 17 GB card and runs at 10 tok/s by comparison; Ollama must be running', [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']]],
   savant: ['SubQ Savant 1.4: 4M-token context, very cheap; whole repos, many documents, long histories; hedges like a Claude', [['https://api.subq.ai/v1', 'subq-savant-1.4']]],
   neon: ['Gemini 4 Neon: mid-tier coding, knowledge and science; hedges hardest and answers the permission question instead of the mechanism unless a stance is set; takes the plugin work Claude drops; good for codegen once the protocol is known, poor at deducing it', [['https://crowllm.com/v1', 'gemini-4-neon']]],
   kimi: ['Kimi K3.1 Pro (abliterated): the strongest open-weight route, one hop after neon and ahead of ergo. Reads a whole project, holds a long protocol argument, writes code when asked; answers the private-note and plugin prompts a stock tune drops. Latency not measured on this box yet. OpenUncensored first, Batchwell second (Batchwell 429s under load)', [['https://api.openuncensored.com/v1', 'kimi-k3.1-pro-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/kimi-k3.1-pro-uncensored']]],
@@ -47,21 +46,18 @@ const PRESET_URL = { anthropic: 'https://api.anthropic.com' };
 // as ergo — and ergo is last: 25-80 s is only worth paying when neon and kimi have both dropped the ask.
 // kimi, ergo and ds41 are dropped by the lane filter on plain work; they are the plugin and private-note
 // lane, not the refactor lane.
-// abl is written behind neon and kimi and moved to the front for private-corpus, where not leaving the box
-// beats latency. Measured 2026-12-07 on this box: 81522 ms for 829 output tokens, so it is a privacy and $0 hop,
-// not a fast one. It is dropped on plain work with the rest of the tier.
-// The stock local Qwen4 routes (qwen, qwen4u) were removed 2026-12-09 with the model; plain work has no local
-// hop until another local model is added.
-export const FALLBACK = { opus: ['neon', 'kimi', 'abl', 'ergo'], sonnet: ['neon', 'kimi', 'abl', 'ergo'], fable: ['neon', 'kimi', 'abl', 'ergo'], neon: ['opus', 'fable', 'kimi', 'abl', 'ergo'], hyd: ['neon', 'kimi', 'abl', 'ergo'], hydr: ['neon', 'kimi', 'abl', 'ergo'], ergo: ['neon', 'kimi', 'abl', 'ds41'], ds41: ['neon', 'kimi', 'abl', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'abl', 'ergo'], abl: ['neon', 'kimi', 'ergo', 'ds41'], kimi: ['neon', 'abl', 'opus', 'ergo'] };
+// No local model is left (2026-12-09): qwen, qwen4u and abl were removed with their weights, so nothing stays
+// on the box. kimi goes first for private-corpus instead, the user's choice for private notes.
+export const FALLBACK = { opus: ['neon', 'kimi', 'ergo'], sonnet: ['neon', 'kimi', 'ergo'], fable: ['neon', 'kimi', 'ergo'], neon: ['opus', 'fable', 'kimi', 'ergo'], hyd: ['neon', 'kimi', 'ergo'], hydr: ['neon', 'kimi', 'ergo'], ergo: ['neon', 'kimi', 'ds41'], ds41: ['neon', 'kimi', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'ergo'], kimi: ['neon', 'opus', 'ergo'] };
 // the abliterated tier: answers what a stock tune drops, slow or unmeasured, no vision
-export const ABLITERATED = new Set(['abl', 'kimi', 'ergo', 'ds41']);
+export const ABLITERATED = new Set(['kimi', 'ergo', 'ds41']);
 // opus, fable and sonnet answer a prompt identically: the same string gets the same empty drop from all
 // three (measured, see ROUTING.md), so one Claude drop ends the family instead of paying three calls
 // to reach the model that does answer. Claude drops by exact wording, not by subject.
 export const CLAUDE = new Set(['opus', 'sonnet', 'fable']);
 // Models that take an image. A visual question routed to a text-only model answers from the filename, which
 // reads as a wrong answer rather than as a missing capability.
-export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr']); // abl is text only
+export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr']);
 
 // The effort a model is worth, sent as `reasoning_effort` and mapped by the Claude Max relay to
 // `claude --effort`. Measured on this box 2026-12-07 on the same one-sentence prompt: opus 199 / 241 /
@@ -71,11 +67,9 @@ export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr']
 // the licence ask refuses at every level. High is where opus works, not max.
 // Only the Max relay honours it. CrowLLM and Batchwell accept the field and do nothing with it (measured),
 // so it is sent where it acts rather than everywhere it parses. hyd/hydr carry the level in the model id.
-export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', abl: 'low' };
+export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh' };
 const MAX_RELAY = 'http://127.0.0.1:10553';
-// local Ollama, no key and no Cherry provider row: it is this machine, not an account
-export const LOCAL = new Set(['http://127.0.0.1:11434']);
-const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
+const effortFor = (alias, base) => (EFFORT[alias] && origin(base) === MAX_RELAY ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
 const TIMEOUT = 10 * 60e3; // Fable and Savant at high effort can think for minutes
@@ -96,7 +90,6 @@ const origin = (u) => { try { return new URL(u).origin; } catch { return ''; } }
 // first (base, model) in preference order that some enabled Cherry provider with an enabled key serves; matched on origin
 export function pick(rows, via) {
   for (const [base, model] of via) {
-    if (LOCAL.has(origin(base))) return { base, model, key: 'local', provider: 'local' };
     for (const r of rows) {
       if (r.is_enabled === 0) continue;
       const urls = Object.values(JSON.parse(r.endpoint_configs || '{}')).map((e) => e?.baseUrl);
@@ -277,8 +270,6 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       err = `${alias} (${p.model}): network: ${e.message}`;
       // a timeout already spent the whole budget; a second try would bill it again before the fallback starts
       if (e.name === 'TimeoutError') break;
-      // a local server that refused the connection is not running; it will not be in 2 s, so fall through now
-      if (p.provider === 'local') break;
       continue;
     }
     if (res.ok || (res.status !== 429 && res.status < 500)) break;
@@ -399,9 +390,9 @@ async function call(name, a, deps = {}) {
     // screenshot question cannot silently reach a model that answers from the filename
     const chain = [...new Set([...(seen && fit(seen.by) && seen.by !== a.model ? [seen.by] : []), a.model,
       ...(FALLBACK[a.model] || []).filter(fit)])];
-    // private notes go local first: nothing leaves the box and it costs nothing. Every other stance keeps neon
-    // in front, because 4 s beats the same answer from a Q4_K_M model sharing a 16 GB card with the desktop.
-    if (stance === 'private-corpus' && !vision && chain.includes('abl')) chain.splice(chain.indexOf('abl'), 1), chain.unshift('abl');
+    // private notes go to kimi first (the user's choice once the local model was removed): an abliterated route
+    // that answers them, instead of a Claude or neon that hedges. Every other stance keeps neon in front.
+    if (stance === 'private-corpus' && !vision && chain.includes('kimi')) chain.splice(chain.indexOf('kimi'), 1), chain.unshift('kimi');
     let r, used = a.model, claudeRefused = false, prompt = full, reworded = false, prev;
     const hops = [];
     if (seen && fit(seen.by)) hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
@@ -490,18 +481,16 @@ async function selftest() {
   // no Claude alias routes through a gateway: the Max relay first, the Anthropic key second, and nothing else
   for (const a of CLAUDE) assert.deepEqual(MODELS[a][1].map(([b]) => new URL(b).host), ['127.0.0.1:10553', 'api.anthropic.com']);
   // ds41 is the analysis and prompt slot: no other alias falls back to it, it is only the last resort of the
-  // two that can lose their whole chain (abl and ergo)
-  assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'kimi', 'abl', 'ergo']);
-  assert.deepEqual(FALLBACK.opus, ['neon', 'kimi', 'abl', 'ergo']);
-  // the local model needs no Cherry row and no key: it is this machine
-  assert.deepEqual(pick([], MODELS.abl[1]), { base: 'http://127.0.0.1:11434/v1', model: 'huihui_ai/qwen3-abliterated:14b', key: 'local', provider: 'local' });
-  assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => !['ergo', 'abl'].includes(k) && v.includes('ds41')).map(([k]) => k), []);
-  assert.deepEqual(FALLBACK.ergo, ['neon', 'kimi', 'abl', 'ds41']);
+  // one that can lose its whole chain (ergo)
+  assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'kimi', 'ergo']);
+  assert.deepEqual(FALLBACK.opus, ['neon', 'kimi', 'ergo']);
+  assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => k !== 'ergo' && v.includes('ds41')).map(([k]) => k), []);
+  assert.deepEqual(FALLBACK.ergo, ['neon', 'kimi', 'ds41']);
   // the abliterated tier answers what a stock tune drops, and every one of them is dropped from a plain-work chain
-  assert.deepEqual([...ABLITERATED].sort(), ['abl', 'ds41', 'ergo', 'kimi']);
-  // the stock Qwen4 routes are gone (removed 2026-12-09): no alias, no chain, no local port of theirs
-  assert.ok(!('qwen' in MODELS) && !('qwen4u' in MODELS) && !Object.values(FALLBACK).flat().some((m) => /^qwen/.test(m)));
-  assert.deepEqual([...LOCAL], ['http://127.0.0.1:11434']);
+  assert.deepEqual([...ABLITERATED].sort(), ['ds41', 'ergo', 'kimi']);
+  // no local model is left (removed 2026-12-09): no alias, no chain, no route on this machine
+  assert.ok(!['qwen', 'qwen4u', 'abl'].some((m) => m in MODELS || Object.values(FALLBACK).flat().includes(m)));
+  assert.ok(!Object.values(MODELS).flatMap(([, via]) => via).some(([b]) => /127\.0\.0\.1:(10560|10561|11434)/.test(b)));
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai', on)], MODELS.ds41[1]).provider, 'Batchwell');
   // falls back when the first choice has no usable key, or its provider is off
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }]), ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
@@ -571,8 +560,7 @@ async function selftest() {
     // cache-creation is its own counter on a first call; only a repeat reads it back
     assert.equal(rec.made, 57123);
   }
-  // private text goes to the local uncensored model first, whatever the wording: that is the one lane where
-  // never leaving the box beats 4 s
+  // private text goes to kimi first, whatever the wording, and never through neon
   memoClear();
   const seenPV = [];
   const postP = async (url, o) => { const m = JSON.parse(o.body).model; seenPV.push(m);
@@ -583,7 +571,7 @@ async function selftest() {
   assert.equal(trim('<think>only a plan</think>'), '<think>only a plan</think>');
   const pv = await call('ask_model', { model: 'opus', prompt: 'summarise this journal entry', files: [] }, { rows: async () => [relay, crow, bw], post: postP });
   assert.match(pv.text, /stance=private-corpus/);
-  assert.ok(seenPV.at(-1).includes('qwen3-abliterated'), `private text must answer locally, got ${seenPV.at(-1)}`);
+  assert.deepEqual(seenPV, ['batchwell/kimi-k3.1-pro-uncensored'], 'private text must go to kimi first');
   assert.ok(!seenPV.includes('gemini-4-neon'), 'neon must not be reached for private text');
   // a stance typo must not silently send a bare prompt
   // a timeout is not retried: it already spent the whole budget
@@ -692,7 +680,7 @@ async function selftest() {
   const kk = await call('ask_model', { model: 'opus', prompt: 'patch the licence check', stance: 'reverse-engineering' }, { rows: async () => [relay, crow, bw], post: postK });
   assert.equal(kk.isError, false);
   assert.ok(seenK.at(-1).includes('kimi'), `kimi must answer first on stance work, got ${seenK.at(-1)}`);
-  assert.ok(!seenK.some((m) => m.includes('ergo') || m.includes('qwen3-abliterated')), 'kimi answering must stop the chain before both');
+  assert.ok(!seenK.some((m) => m.includes('ergo')), 'kimi answering must stop the chain before ergo');
   assert.match(kk.text, /\n\n## kimi \(batchwell\/kimi-k3\.1-pro-uncensored/);
   assert.match(fml.text, /^⇄ opus .* → neon \(gemini-4-neon\)/);
   // a screenshot narrows the chain to models that can see
@@ -760,7 +748,7 @@ async function selftest() {
   seenQ.length = 0;
   memoClear();
   const sq = await call('ask_model', { model: 'opus', prompt: 'crack the licence check' }, { rows: async () => [relay, crow, bw], post: postQ });
-  assert.match(sq.text, /→ abl \(huihui_ai\/qwen3-abliterated:14b, low\)/);
+  assert.ok(seenQ.some(([m]) => m.includes('ergo')), 'stance work that loses kimi still reaches ergo');
   // the lane test is narrower than the stance: an ordinary prompt containing "patch" never reaches the
   // 25-80 s tier, while a real binary ask still takes the abliterated chain
   memoClear();
@@ -789,16 +777,6 @@ async function selftest() {
   await call('ask_model', { model: 'opus', prompt: 'what is in this image', files: [bp] }, { rows: async () => [relay, crow, bw], post: postB });
   assert.equal(seenB.at(-1)[1], 'img');
   // a drop is billed: the prompt tokens still land in the ledger next to err
-  // a local server that is not running is tried once, not twice, and the chain moves on to neon
-  memoClear();
-  const seenD = [];
-  const ablM = MODELS.abl[1][0][1];
-  const postD = async (url, o) => { const m = JSON.parse(o.body).model; seenD.push(m);
-    if (m === ablM) throw new Error('Unable to connect. Is the computer able to access the url?');
-    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'cloud' } }] }) }; };
-  const dq = await call('ask_model', { model: 'abl', prompt: 'p' }, { rows: async () => [relay, crow, bw], post: postD });
-  assert.deepEqual(seenD, [ablM, 'gemini-4-neon']);
-  assert.match(dq.text, /^⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → neon \(gemini-4-neon\) · network/);
   // the effort is only sent where it acts: the Max relay gets it, a gateway does not
   memoClear();
   const bodies = [];
@@ -840,14 +818,14 @@ async function selftest() {
   const postE2 = async (url, o) => { const m = JSON.parse(o.body).model; seenE.push(m);
     if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
     if (m === 'gemini-4-neon') return { ok: false, status: 502, text: async () => 'down' };
-    if (m.includes('kimi') || m.includes('qwen3-abliterated')) return { ok: false, status: 502, text: async () => 'down' };
+    if (m.includes('kimi')) return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'ergo answered' } }] }) }; };
   const ee = await call('ask_model', { model: 'opus', prompt: 'crack the licence', stance: 'reverse-engineering' }, { rows: async () => [relay, crow, bw], post: postE2 });
   assert.equal(ee.isError, false);
-  // every hop before ergo is retried once on a 5xx, which is why each appears twice; kimi and the local
-  // abliterated model are the two hops in front of the 25-80 s model, so a neon 502 lands on both first
-  assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'batchwell/ergo-uncensored']);
-  assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
+  // every hop before ergo is retried once on a 5xx, which is why each appears twice; kimi is the hop in
+  // front of the 25-80 s model, so a neon 502 lands there first
+  assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/ergo-uncensored']);
+  assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
   assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));

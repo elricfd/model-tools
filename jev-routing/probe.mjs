@@ -12,7 +12,6 @@ const MODELS = {
   sonnet: [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5']],
   fable: [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2']],
   neon: [['https://crowllm.com/v1', 'gemini-4-neon']],
-  abl: [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']],
   kimi: [['https://api.openuncensored.com/v1', 'kimi-k3.1-pro-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/kimi-k3.1-pro-uncensored']],
   ergo: [['https://api.openuncensored.com/v1', 'ergo-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']],
   hyd: [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']],
@@ -26,11 +25,8 @@ const origin = (u) => { try { return new URL(u).origin; } catch { return ''; } }
 
 const { Database } = await import('bun:sqlite');
 const rows = (() => { const db = new Database(DB, { readonly: true }); try { return db.query('select name, preset_provider_id, endpoint_configs, api_keys, is_enabled from user_provider').all(); } finally { db.close(); } })();
-// a local server is this machine: no Cherry row and no key
-const LOCAL = new Set(['http://127.0.0.1:11434']);
 function pick(via, idx = 0) {
   const list = idx ? via.slice(idx) : via;
-  for (const [base, model] of list ?? []) if (LOCAL.has(origin(base))) return { base, model, key: 'local', provider: 'local' };
   for (const [base, model] of list ?? []) for (const r of rows) {
     if (r.is_enabled === 0) continue;
     const urls = Object.values(JSON.parse(r.endpoint_configs || '{}')).map((e) => e?.baseUrl);
