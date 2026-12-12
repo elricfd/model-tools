@@ -2,19 +2,20 @@
 // node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update]   |   node setup.mjs --selftest
 // Idempotent setup for Windows, macOS and Linux. No dependencies. Never logs in, never asks for or prints a key,
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir, platform as osPlatform, arch as osArch } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import assert from 'node:assert';
+import { VOICE } from './jev-routing/stances.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'screenlive', 'claude-files', 'update'];
+const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -23,7 +24,20 @@ const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/re
   'codeg_0.54.0_aarch64.dmg': 'd56b26eb58df5e9d26c9118bf2c12ba3ee4460dcf25dacd66a8e2dd029b12316',
   'codeg_0.54.0_x64.dmg': '946b1cb1738422643f940e4bf6fc26d94fe1ad5eed26b561166a64907cdff20a',
   'codeg_0.54.0_amd64.AppImage': '87d434ac01888c9c555a80c33b7cdc962c4e1a4a6167ecaaff6b25e0369f1b59',
+  'codeg-server-darwin-arm64.tar.gz': '5d536b9a21b946652a806faa1ab42023a1a92a64dff1ee66cb66017e98f0b4de',
+  'codeg-server-darwin-x64.tar.gz': 'a6929f2ea83cbc6489e14fb91b62382a4f93ebb6ceb7521f01cb38ebcaf88a8c',
+  'codeg-server-linux-arm64.tar.gz': 'bb46a688b9d728420827706c0fc47a967550d298f62cfe8b23571490c714ef07',
+  'codeg-server-linux-x64.tar.gz': '1e62757e233a7e3fc3e0bc8e52e5f3359b00cbbb121aaf7cf7322df7aa0e3cd9',
+  'codeg-server-windows-x64.zip': '5ec59bbacb8fec70a0e9cbf52cc5d1403a9ff1df33e2448369c504e092a32186',
 } };
+const SERVER = { 'win32-x64': 'windows-x64.zip', 'darwin-arm64': 'darwin-arm64.tar.gz', 'darwin-x64': 'darwin-x64.tar.gz', 'linux-x64': 'linux-x64.tar.gz', 'linux-arm64': 'linux-arm64.tar.gz' };
+const AGENTS = ['claude_code', 'gemini', 'antigravity', 'open_code'];
+const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
+const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Gemini CLI, Google Antigravity and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
+const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
+const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
+const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1' }, models: {
+  'deepseek-v4.1-flash-1017-uncensored': { name: 'DeepSeek V4.1 Flash 1017 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
 const ASSET = { 'win32-x64': 'codeg_0.54.0_x64-setup.exe', 'win32-arm64': 'codeg_0.54.0_arm64-setup.exe', 'darwin-arm64': 'codeg_0.54.0_aarch64.dmg', 'darwin-x64': 'codeg_0.54.0_x64.dmg', 'linux-x64': 'codeg_0.54.0_amd64.AppImage' };
 
 // ---------- pure helpers (selftested) ----------
@@ -72,6 +86,65 @@ export const newer = (a, b) => { // is version a newer than b
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
   return false;
 };
+// the server of the same release; null = none for this platform
+export const codegServerAsset = (plat, arch) => {
+  const s = SERVER[`${plat}-${arch}`], name = s && `codeg-server-${s}`;
+  return s ? { name, url: CODEG.base + name, sha256: CODEG.files[name] } : null;
+};
+// where the desktop app keeps its data (CODEG_DATA_DIR moves it for app and server alike)
+export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(env.CODEG_DATA_DIR)
+  : plat === 'win32' ? join(env.APPDATA || join(home, 'AppData/Roaming'), 'app.codeg')
+  : plat === 'darwin' ? join(home, 'Library/Application Support/app.codeg')
+  : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
+// snap: null (no database) or { version, agents: { slug: { on, ver } }, ct: [stored computer_tools.* names] }.
+// fresh = nothing stored and no agent switched off: only then are the other agents switched off. Nothing is ever switched off on a used one.
+// sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
+export function codegPlan(snap, sys = {}) {
+  const s = snap ?? { agents: {}, ct: [] };
+  const fresh = !s.ct.length && !Object.values(s.agents).some((a) => !a.on);
+  const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)) };
+  return { ...p, work: fresh || !!(p.install.length || p.enable.length || p.ct.length) };
+}
+const what = (p) => [p.install.length && `install ${p.install.join(', ')}`, p.enable.length && `enable ${p.enable.join(', ')}`, p.fresh && 'switch the other agents off', p.ct.length && `computer use: ${p.ct.join(', ')}`].filter(Boolean).join('; ');
+// our block in an agent rules file; text outside it is never touched. null = start marker without end.
+export function putBlock(text, body) {
+  const blk = `${BLOCK[0]}\n${body.trim()}\n${BLOCK[1]}`, a = text.indexOf(BLOCK[0]), b = text.indexOf(BLOCK[1], a);
+  if (a >= 0) return b < 0 ? null : text.slice(0, a) + blk + text.slice(b + BLOCK[1].length);
+  return text.trim() ? `${text.replace(/\s*$/, '')}\n\n${blk}\n` : `${blk}\n`;
+}
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+// add what is missing, never overwrite what is there
+export function fill(to, from) {
+  for (const [k, v] of Object.entries(from)) {
+    if (!(k in to)) to[k] = structuredClone(v);
+    else if (isObj(to[k]) && isObj(v)) fill(to[k], v);
+  }
+  return to;
+}
+// put wants into doc at path; shape 'gemini', 'antigravity' or 'opencode' (a want with a url is a remote server); 'opencode' is {type:'local', command:[node, ...args]}, else {command, args}. Returns notes for entries left alone.
+export function mergeServers(doc, path, wants, node, shape) {
+  let at = doc;
+  for (const k of path) { if (at[k] === undefined) at[k] = {}; if (!isObj(at[k])) throw new Error(`${path.join('.')} is not an object`); at = at[k]; }
+  const notes = [];
+  for (const w of wants) {
+    if (w.url) { if (at[w.name] === undefined) at[w.name] = { gemini: { httpUrl: w.url }, antigravity: { serverUrl: w.url }, opencode: { type: 'remote', url: w.url } }[shape]; continue; } // remote: any existing entry stays
+    const e = at[w.name], c = e?.command;
+    const d = mcpDecision(shape === 'opencode' && e ? { type: e.type === 'local' ? 'stdio' : e.type, command: c?.[0], args: c?.slice(1), env: e.environment } : e, w);
+    if (d.act === 'hands-off') notes.push(`${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone`);
+    else if (d.act !== 'ok') at[w.name] = shape === 'opencode' ? { type: 'local', command: [node, ...w.args] } : { command: node, args: w.args };
+  }
+  return notes;
+}
+export const opencodeDir = (env, home) => env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
+// one text for Gemini, Antigravity and OpenCode, from the Claude rules, voice and ponytail; no slash commands
+export function buildRules(claudeMd, ponytail, voice) {
+  [claudeMd, ponytail] = [claudeMd, ponytail].map((t) => t.replace(/\r\n/g, '\n'));
+  const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
+    .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t)).join(' ')).filter(Boolean).join('\n');
+  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it; call it before a choice that is not obvious.\nask_model and deliberate (MCP server council) put a self-contained question to another model; it sees only the prompt, so inline what it needs, and check its answer before acting on it.';
+  return [sec('Jev'), routing, sec('Agreement bias'), `## Voice\n${voice}`,
+    ponytail && `${ponytail.replace(/\n\(Yes, this file[^\n]*\s*$/, '').trim()}\n\nPonytail rules from DietrichGebert/ponytail (MIT).`].filter(Boolean).join('\n\n');
+}
 const RANK = { failed: 0, needs: 1, done: 2, would: 2, skipped: 3, ok: 4 };
 const worst = (rs) => rs.reduce((a, r) => (RANK[r[0]] < RANK[a[0]] ? r : a));
 const merge = (rs) => [worst(rs)[0], rs.map((r) => r[1]).filter(Boolean).join('\n')];
@@ -102,6 +175,26 @@ const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { ti
 const findClaude = () => process.env.CLAUDE_BIN || which('claude', [...(WIN && npmRoot() ? [join(npmRoot(), '@anthropic-ai/claude-code/bin')] : []), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 const claudeJson = () => { try { return JSON.parse(readFileSync(join(HOME, '.claude.json'), 'utf8').replace(/^\uFEFF/, '')).mcpServers ?? {}; } catch { return {}; } };
 const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
+const keySet = (n) => !!(process.env[n] || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// edit a JSON file in place: fn(doc) changes it and returns notes for what it left alone. not plain JSON = needs, untouched
+function editJson(file, hint, fn) {
+  let doc = {};
+  try {
+    const t = existsSync(file) ? readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
+    if (t.trim()) doc = JSON.parse(t);
+    if (!isObj(doc)) throw new Error('not an object');
+  } catch { return ['needs', `${file} is not plain JSON (comments?); left alone, add by hand: ${hint}`]; }
+  const before = JSON.stringify(doc);
+  let notes;
+  try { notes = fn(doc); } catch (e) { return ['needs', `${file}: ${e.message}; left alone, add by hand: ${hint}`]; }
+  let r = ['ok', ''];
+  if (JSON.stringify(doc) !== before) {
+    if (!DRY) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`); }
+    r = [DRY ? 'would' : 'done', `write ${file}`];
+  }
+  return notes.length ? merge([r, ['needs', notes.join('; ')]]) : r;
+}
 const npmVer = (pkg) => { try { return JSON.parse(readFileSync(join(npmRoot(), pkg, 'package.json'), 'utf8')).version; } catch {} };
 
 // ---------- steps: each returns [status, message] ----------
@@ -132,7 +225,7 @@ async function jev() {
   if (WIN) { const root = npmRoot(); if (!root) return ['failed', 'npm root -g failed']; dir = dirname(root); file = join(dir, 'jev.cmd'); }
   else { dir = join(HOME, '.local/bin'); file = join(dir, 'jev'); }
   const have = existsSync(file) ? readFileSync(file, 'utf8') : null;
-  const keyIn = process.env.TYPESAFE_API_KEY || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { timeout: 15000 }).ok);
+  const keyIn = keySet('TYPESAFE_API_KEY');
   const key = keyIn ? 'TYPESAFE_API_KEY is set' : `TYPESAFE_API_KEY not set: ${WIN ? 'setx TYPESAFE_API_KEY <key>' : 'add export TYPESAFE_API_KEY=<key> to your shell profile'}`;
   let st = 'ok', msg = `${file} ok`;
   const eq = have !== null && have.replace(/\r/g, '').trim() === want.replace(/\r/g, '').trim();
@@ -188,16 +281,21 @@ async function scihub() {
   return r.ok ? ['done', 'created sci-hub-mcp-server/.venv and installed requirements'] : ['failed', `venv/pip: ${r.err}`];
 }
 
+const ocFile = () => { const d = opencodeDir(process.env, HOME), j = join(d, 'opencode.jsonc'); return existsSync(j) ? j : join(d, 'opencode.json'); };
+const routeWants = () => {
+  const J = (f) => join(REPO, 'jev-routing', f);
+  return [{ name: 'jev', kind: 'node', args: [J('decider.mjs'), 'jev'], env: {} }, { name: 'council', kind: 'node', args: [J('council.mjs')], env: {} }];
+};
+
 async function mcp() {
   const bin = findClaude();
   if (!bin) return ['skipped', 'claude is not installed'];
-  const J = (f) => join(REPO, 'jev-routing', f), have = claudeJson(), node = process.execPath;
+  const have = claudeJson(), node = process.execPath;
   const script = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
   const sp = npmRoot() && join(npmRoot(), 'screenpipe-mcp/dist/cli.js');
   const spEnv = { SCREENPIPE_DISABLE_TELEMETRY: '1', SCREENPIPE_MCP_SENTRY_DISABLED: '1' };
   const list = [
-    { name: 'jev', kind: 'node', args: [J('decider.mjs'), 'jev'], env: {} },
-    { name: 'council', kind: 'node', args: [J('council.mjs')], env: {} },
+    ...routeWants(),
     { name: 'scihub', kind: 'any', args: [script], env: {}, cmd: venvPy(), ready: existsSync(venvPy()) },
     { name: 'screenpipe', kind: 'node', args: [sp], env: spEnv, ready: !!sp && existsSync(sp) },
   ];
@@ -215,6 +313,16 @@ async function mcp() {
   }));
 }
 
+// download a.url to file and check its sha256; '' when good, else why not
+async function fetchChecked(a, file) {
+  const res = await fetch(a.url, { signal: AbortSignal.timeout(20 * 60000) });
+  if (!res.ok) return `download ${a.name}: HTTP ${res.status}`;
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(file));
+  const h = createHash('sha256');
+  for await (const c of createReadStream(file)) h.update(c);
+  return h.digest('hex') === a.sha256 ? '' : `${a.name}: sha256 mismatch, deleted`;
+}
+
 const codegInstalled = () => {
   if (WIN) return existsSync(join(process.env.LOCALAPPDATA ?? '', 'codeg/codeg.exe'));
   if (process.platform === 'darwin') return ['/Applications', join(HOME, 'Applications')].some((d) => existsSync(d) && readdirSync(d).some((n) => /^codeg\.app$/i.test(n)));
@@ -230,12 +338,8 @@ async function codeg() {
   const tmp = mkdtempSync(join(tmpdir(), 'codeg-'));
   const file = join(tmp, a.name);
   try {
-    const res = await fetch(a.url, { signal: AbortSignal.timeout(20 * 60000) });
-    if (!res.ok) return ['failed', `download ${a.name}: HTTP ${res.status}`];
-    await pipeline(Readable.fromWeb(res.body), createWriteStream(file));
-    const h = createHash('sha256');
-    for await (const c of createReadStream(file)) h.update(c);
-    if (h.digest('hex') !== a.sha256) return ['failed', `${a.name}: sha256 mismatch, deleted`];
+    const bad = await fetchChecked(a, file);
+    if (bad) return ['failed', bad];
     if (WIN) {
       const r = run([file, '/S'], { timeout: 300000 });
       return r.ok && codegInstalled() ? ['done', 'installed codeg'] : ['failed', `installer: ${r.err || 'codeg.exe not found afterwards'}`];
@@ -250,6 +354,100 @@ async function codeg() {
     return ['done', `installed ${dest} and a .desktop entry (needs FUSE to run the AppImage)`];
   } catch (e) { return ['failed', `codeg: ${e.message}`]; }
   finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// what Codeg's database says (read only, one file): agents on/installed, stored computer-use keys, the version that last opened it
+async function codegSnap(dir) {
+  const file = join(dir, 'codeg.db');
+  if (!existsSync(file)) return null;
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const snap = { version: null, agents: {}, ct: [] };
+    for (const r of db.prepare('select agent_type t, enabled e, installed_version v from agent_setting').all()) snap.agents[JSON.parse(r.t)] = { on: !!r.e, ver: r.v };
+    for (const r of db.prepare("select key k, value v from app_metadata where deleted_at is null and (key = 'app_version' or key like 'computer\\_tools.%' escape '\\')").all()) {
+      if (r.k === 'app_version') snap.version = r.v; else snap.ct.push(r.k.slice('computer_tools.'.length));
+    }
+    return snap;
+  } finally { db.close(); }
+}
+
+// run fn(api) against a private codeg-server on dir, the way codeg-cli --standalone starts one; stopped by closing its stdin
+async function withServer(bin, dir, fn) {
+  const token = randomBytes(32).toString('hex');
+  const child = spawn(bin, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'], env: { ...process.env, CODEG_DATA_DIR: dir, CODEG_HOST: '127.0.0.1', CODEG_PORT: '0', CODEG_TOKEN: token, CODEG_BRIDGE_PORTS: 'off', CODEG_REQUIRE_EXCLUSIVE_DATA_DIR: '1', CODEG_EXIT_ON_STDIN_EOF: '1' } });
+  let log = '', spawnErr;
+  child.stderr.on('data', (d) => { log = (log + d).slice(-100000); });
+  child.on('error', (e) => { spawnErr = e; });
+  child.stdin.on('error', () => {});
+  const gone = new Promise((r) => child.once('close', r));
+  try {
+    let port;
+    for (const t0 = Date.now(); !port; await sleep(200)) {
+      if (spawnErr) throw new Error(`cannot start ${bin}: ${spawnErr.message}`);
+      if (child.exitCode !== null) throw Object.assign(new Error(`codeg-server ended at startup (exit ${child.exitCode}): ${tail(log.replace(/\x1b\[[0-9;]*m/g, ''))}`), { busy: child.exitCode === 75 });
+      if (Date.now() - t0 > 90000) throw new Error('codeg-server did not come up within 90 s');
+      port = log.replace(/\x1b\[[0-9;]*m/g, '').match(/http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
+    }
+    return await fn(async (route, body = {}) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${route}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120000) });
+      const t = await r.text();
+      if (!r.ok) throw new Error(`${route}: HTTP ${r.status} ${tail(t)}`);
+      return t ? JSON.parse(t) : null;
+    });
+  } finally {
+    child.stdin.end();
+    if (await Promise.race([gone.then(() => 0), sleep(30000).then(() => 1)])) { child.kill(); await gone; }
+  }
+}
+
+// put the four agents and the computer-use switches on this PC's Codeg, through a codeg-server of the same release
+async function codegConfig() {
+  const dir = codegDataDir(process.platform, process.env, HOME);
+  let snap;
+  try { snap = await codegSnap(dir); } catch (e) { return ['skipped', `cannot read ${dir}/codeg.db: ${e.message} (reading it needs Node 22.5+)`]; }
+  const sys = { claude_code: npmVer('@agentclientprotocol/claude-agent-acp'), gemini: npmVer('@google/gemini-cli'), antigravity: which('agy'), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
+  const plan = codegPlan(snap, sys);
+  const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
+  if (!plan.work) return ['ok', `agents and computer use already set${mac}`];
+  const a = codegServerAsset(process.platform, process.arch);
+  if (!a) return ['needs', `no codeg-server for ${process.platform}-${process.arch}; by hand: ${CLICKS}${mac}`];
+  if (snap && snap.version !== CODEG.tag.slice(1)) return ['needs', `${dir} was last opened by Codeg ${snap.version ?? '(unknown)'}, this setup's server is ${CODEG.tag.slice(1)}, and a server of another version must not open it; by hand: ${CLICKS}${mac}`];
+  const todo = what(plan);
+  if (DRY) return ['would', `download ${a.name}, verify sha256, run it on ${dir}: ${todo}${mac}`];
+  const tmp = mkdtempSync(join(tmpdir(), 'codeg-server-'));
+  try {
+    const file = join(tmp, a.name), out = join(tmp, 'x');
+    const bad = await fetchChecked(a, file);
+    if (bad) return ['failed', bad];
+    mkdirSync(out);
+    const x = run([WIN ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar', '-xf', file, '-C', out], { timeout: 300000 });
+    if (!x.ok) return ['failed', `unpack ${a.name}: ${x.err}`];
+    const exe = [out, ...readdirSync(out).map((n) => join(out, n))].map((d) => join(d, exeName('codeg-server'))).find(existsSync);
+    if (!exe) return ['failed', `no codeg-server in ${a.name}`];
+    if (!WIN) chmodSync(exe, 0o755);
+    const bits = [];
+    await withServer(exe, dir, async (api) => {
+      for (const agent of plan.install) {
+        let st = await api('cli_agent_install', { agent });
+        for (const t0 = Date.now(); st.state === 'running' && Date.now() - t0 < 20 * 60000;) st = await api('cli_agent_install_get', { installId: st.install_id, waitMs: 20000 });
+        if (st.state !== 'installed') bits.push(`${agent}: ${st.error?.message ?? st.error?.code ?? 'install did not finish'}`);
+      }
+      // the whole env goes back with the flag, so nothing the person stored is lost
+      for (const g of await api('acp_list_agents')) {
+        const on = AGENTS.includes(g.agent_type) || (plan.fresh ? false : g.enabled);
+        if (g.enabled !== on) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env: g.env ?? {}, configJson: g.config_json ?? null });
+      }
+      if (plan.ct.includes('enabled')) await api('set_computer_tools_enabled', { enabled: true });
+      const prefs = Object.fromEntries(plan.ct.filter((k) => k !== 'enabled').map((k) => [k.replace(/_(\w)/g, (_, c) => c.toUpperCase()), true]));
+      if (Object.keys(prefs).length) await api('set_computer_tools_preferences', prefs);
+    });
+    const left = codegPlan(await codegSnap(dir), sys);
+    const rest = left.install.length || left.enable.length || left.ct.length ? `still missing: ${what({ ...left, fresh: false })}` : '';
+    return bits.length || rest ? ['failed', [...bits, rest].filter(Boolean).join('; ')] : ['done', `${todo}; sign in to each agent inside Codeg yourself${mac}`];
+  } catch (e) {
+    return e.busy ? ['needs', `close Codeg and rerun: node setup.mjs --only codeg-config (${todo})`] : ['failed', `codeg-config: ${e.message}`];
+  } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
 }
 
 function macInstall(dmg, tmp) {
@@ -299,6 +497,52 @@ async function claudeFiles() {
   }));
 }
 
+// ponytail for Claude, voice for Claude, and one rules text (Jev, agreement bias, routing, voice, ponytail) for Gemini, Antigravity and OpenCode
+async function rules() {
+  const rs = [], cdir = join(HOME, '.claude'), read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
+  const json = (f) => { try { return JSON.parse(read(join(cdir, 'plugins', f))); } catch { return {}; } };
+  const bin = findClaude();
+  if (json('installed_plugins.json').plugins?.['ponytail@ponytail']) rs.push(['ok', '']);
+  else if (!bin) rs.push(['skipped', 'ponytail plugin: claude is not installed']);
+  else if (DRY) rs.push(['would', 'claude plugin install ponytail@ponytail']);
+  else {
+    const add = json('known_marketplaces.json').ponytail ? { ok: true } : run([bin, 'plugin', 'marketplace', 'add', 'DietrichGebert/ponytail'], { timeout: 180000 });
+    const r = add.ok ? run([bin, 'plugin', 'install', 'ponytail@ponytail', '--scope', 'user'], { timeout: 180000 }) : add;
+    rs.push(r.ok ? ['done', 'installed the ponytail plugin for Claude'] : ['failed', `ponytail plugin: ${r.err}`]);
+  }
+  const put = (f, text, label) => {
+    const have = read(f);
+    if (have === text) return ['ok', ''];
+    if (!DRY) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+    return [DRY ? 'would' : 'done', `write ${label}`];
+  };
+  const vf = join(cdir, 'rules/voice.md'), mark = '<!-- model-tools: generated from jev-routing/stances.mjs by setup.mjs, edits are overwritten -->';
+  rs.push(read(vf) && !read(vf).startsWith(mark) ? ['skipped', '~/.claude/rules/voice.md is not ours; left alone'] : put(vf, `${mark}\n${VOICE}\n`, '~/.claude/rules/voice.md'));
+  const pony = read(join(cdir, 'plugins/marketplaces/ponytail/AGENTS.md'));
+  const body = buildRules(read(join(REPO, 'claude-pressure/claude/CLAUDE.md')), pony, VOICE);
+  if (!pony) rs.push(['skipped', 'ponytail AGENTS.md not found (install the plugin first); left out of the shared rules']);
+  for (const f of [join(HOME, '.gemini/GEMINI.md'), join(opencodeDir(process.env, HOME), 'AGENTS.md')]) {
+    const next = putBlock(read(f), body);
+    rs.push(next === null ? ['needs', `${f} has ${BLOCK[0]} without ${BLOCK[1]}; fix it by hand`] : put(f, next, f));
+  }
+  return merge(rs);
+}
+
+// jev and council for Gemini CLI, Antigravity and OpenCode, in their own config files
+async function agentMcp() {
+  const g = join(HOME, '.gemini'), wants = [...routeWants(), { name: 'pubmed', url: PUBMED }], hint = 'the jev and council servers (node, then the script paths from setup.mjs) and pubmed (' + PUBMED + ') under';
+  return merge([[join(g, 'settings.json'), ['mcpServers'], 'gemini'], [join(g, 'config/mcp_config.json'), ['mcpServers'], 'antigravity'], [ocFile(), ['mcp', 'servers'], 'opencode']]
+    .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
+}
+
+// the OpenUncensored models as an OpenCode provider; the key stays in the environment, never in the file
+async function opencode() {
+  const k = 'OPENUNCENSORED_API_KEY', f = ocFile();
+  const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => (fill(d, OU), []));
+  const where = WIN ? `setx ${k} <key>, then restart Codeg; or Codeg > Settings > Agents > OpenCode > Environment Variables` : `Codeg > Settings > Agents > OpenCode > Environment Variables (Codeg started from the Dock or menu does not read your shell profile); for a terminal add export ${k}=<key> to it`;
+  return merge([r, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: ${where}`]]);
+}
+
 async function update() {
   if (!o.auto) return ['skipped', 'optional: node setup.mjs --auto-update runs node update.mjs --install (six-hourly verified update)'];
   if (DRY) return ['would', 'node update.mjs --install'];
@@ -341,13 +585,87 @@ function selftest() {
   assert.equal(mcpDecision({ command: 'py', args: ['/x.py'] }, { kind: 'any', args: ['/x.py'], env: {} }).act, 'ok');
   assert.ok(newer('2.1.300', '2.1.296') && !newer('2.1.296', '2.1.296') && newer('3.0.0', '2.9.9') && !newer('1.0.0', '1.0.1'));
   assert.deepEqual(merge([['ok', ''], ['needs', 'x'], ['done', 'y']]), ['needs', 'x\ny']);
+  for (const [p, ar, name] of [['win32', 'x64', 'windows-x64.zip'], ['darwin', 'arm64', 'darwin-arm64.tar.gz'], ['darwin', 'x64', 'darwin-x64.tar.gz'], ['linux', 'x64', 'linux-x64.tar.gz'], ['linux', 'arm64', 'linux-arm64.tar.gz']]) {
+    const c = codegServerAsset(p, ar);
+    assert.ok(c.name === `codeg-server-${name}` && c.url === CODEG.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `server ${p}-${ar}`);
+  }
+  assert.ok(codegServerAsset('win32', 'arm64') === null && codegServerAsset('freebsd', 'x64') === null);
+  assert.equal(codegDataDir('win32', { APPDATA: 'C:\\A' }, 'C:\\H'), join('C:\\A', 'app.codeg'));
+  assert.equal(codegDataDir('darwin', {}, '/h'), join('/h', 'Library/Application Support/app.codeg'));
+  assert.equal(codegDataDir('linux', { XDG_DATA_HOME: '/x' }, '/h'), join('/x', 'app.codeg'));
+  assert.equal(codegDataDir('linux', {}, '/h'), join('/h', '.local/share/app.codeg'));
+  assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
+  // fresh or used: nothing stored and nothing off = fresh; anything stored or off = used, so nothing is switched off
+  const set = (on, ver) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver }]));
+  let p = codegPlan(null);
+  assert.ok(p.fresh && p.work && p.install.length === 4 && p.ct.length === 4 && !p.enable.length);
+  assert.deepEqual(codegPlan(null, { gemini: '0.73.0', open_code: '/bin/opencode' }).install, ['claude_code', 'antigravity']);
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: true, ver: null } }, ct: [] });
+  assert.ok(p.fresh && p.work && !p.install.length, 'defaults only: the other agents still need switching off');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
+  assert.ok(!p.fresh && !p.work, 'all in place');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), gemini: { on: false, ver: null }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
+  assert.deepEqual([p.fresh, p.install, p.enable, p.ct], [false, ['gemini', 'open_code'], ['gemini'], ['launch_enabled', 'clipboard_enabled']]);
+  assert.ok(!codegPlan({ agents: { codex: { on: false } }, ct: ['launch_enabled'] }).fresh);
+  // rules block
+  assert.equal(putBlock('', 'a'), `${BLOCK[0]}\na\n${BLOCK[1]}\n`);
+  const t1 = putBlock('mine\n', 'a');
+  assert.equal(t1, `mine\n\n${BLOCK[0]}\na\n${BLOCK[1]}\n`);
+  assert.equal(putBlock(t1, 'a'), t1);
+  assert.equal(putBlock(`top\n${BLOCK[0]}\nold\n${BLOCK[1]}\nbottom\n`, 'new'), `top\n${BLOCK[0]}\nnew\n${BLOCK[1]}\nbottom\n`);
+  assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
+  // rules text from the sources
+  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  const rt = buildRules(md, '# Ponytail\nbody\n\n(Yes, this file applies to ponytail itself.)\n', 'VOICE TEXT');
+  assert.ok(rt.includes('body\n\nPonytail rules'));
+  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('# Ponytail') && rt.includes('(MIT)'));
+  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('Yes, this file') && rt.includes('ask_model'));
+  assert.ok(buildRules(md.replace(/\n/g, '\r\n'), '# P\r\nx\r\n', 'V').includes('Call jev_decide first.'));
+  assert.ok(!buildRules(md, '', 'V').includes('MIT') && VOICE.startsWith('Voice rules'));
+  // json merge
+  const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }];
+  let d = { keep: 1, mcpServers: { other: { command: 'x' } } };
+  assert.deepEqual(mergeServers(d, ['mcpServers'], wants, '/n/node', 'gemini'), []);
+  assert.deepEqual(d, { keep: 1, mcpServers: { other: { command: 'x' }, jev: { command: '/n/node', args: ['/r/d.mjs', 'jev'] } } });
+  const before = JSON.stringify(d);
+  mergeServers(d, ['mcpServers'], wants, '/n/node', 'gemini');
+  assert.equal(JSON.stringify(d), before, 'second merge changes nothing');
+  d = { mcp: { servers: { jev: { type: 'local', command: ['/old/node', '/old.mjs'] } } } };
+  mergeServers(d, ['mcp', 'servers'], wants, '/n/node', 'opencode');
+  assert.deepEqual(d.mcp.servers.jev, { type: 'local', command: ['/n/node', '/r/d.mjs', 'jev'] });
+  const before2 = JSON.stringify(d);
+  mergeServers(d, ['mcp', 'servers'], wants, 'node', 'opencode');
+  assert.equal(JSON.stringify(d), before2, 'opencode entry that is right stays');
+  d = { mcpServers: { jev: { command: 'node', args: ['/old'], env: { SECRET: 'x' } } } };
+  assert.equal(mergeServers(d, ['mcpServers'], wants, 'node', 'gemini').length, 1);
+  assert.deepEqual(d.mcpServers.jev.env, { SECRET: 'x' });
+  const pm = [{ name: 'pubmed', url: PUBMED }];
+  for (const [shape, path, want] of [['gemini', ['mcpServers'], { httpUrl: PUBMED }], ['antigravity', ['mcpServers'], { serverUrl: PUBMED }], ['opencode', ['mcp', 'servers'], { type: 'remote', url: PUBMED }]]) {
+    d = {};
+    mergeServers(d, path, pm, 'node', shape);
+    assert.deepEqual(path.reduce((o, k) => o[k], d).pubmed, want);
+    const b4 = JSON.stringify(d);
+    mergeServers(d, path, pm, 'node', shape);
+    assert.equal(JSON.stringify(d), b4);
+    path.reduce((o, k) => o[k], d).pubmed = { url: 'https://mine.example/mcp' };
+    assert.deepEqual(mergeServers(d, path, pm, 'node', shape), []);
+    assert.equal(path.reduce((o, k) => o[k], d).pubmed.url, 'https://mine.example/mcp');
+  }
+  assert.throws(() => mergeServers({ mcpServers: [] }, ['mcpServers'], wants, 'node', 'gemini'));
+  // provider fill keeps the person's values
+  d = { providers: { openuncensored: { name: 'Mine', models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
+  fill(d, OU);
+  assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && Object.keys(d.providers.openuncensored.models).length === 3 && d.providers.other && d.model === 'a/b' && d.$schema);
+  assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
+  assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
+  assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
   console.log('setup selftest ok');
 }
 
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, screenlive, 'claude-files': claudeFiles, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {

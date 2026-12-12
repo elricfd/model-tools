@@ -23,7 +23,7 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 
 ## Setup
 
-Needs git and Node 20.11 or newer. Rust (rustup.rs) and Python 3 are optional: without them the ScreenLive and sci-hub steps say so and skip.
+Needs git and Node 20.11 or newer (22.5 or newer for the `codeg-config` step, which reads Codeg's database with `node:sqlite`). Rust (rustup.rs) and Python 3 are optional: without them the ScreenLive and sci-hub steps say so and skip.
 
 ```
 git clone <this repo> && cd model-tools
@@ -32,6 +32,19 @@ node setup.mjs
 ```
 
 It is safe to rerun. It installs Claude Code (npm), a `jev` launcher, `.env` files from the examples (only if absent), screenpipe 0.4.60 with its MCP server (telemetry off, install script skipped), a sci-hub virtualenv, Codeg 0.54.0 (checksum-verified, per user, no sudo), the ScreenLive binary (cargo) and the `/pressure-test` files in `~/.claude` (only where missing). It registers the `jev`, `council`, `scihub` and `screenpipe` MCP servers with Claude Code at user scope and leaves any that are already right. `--only a,b` and `--skip a,b` pick steps; `--auto-update` also installs the six-hourly `update.mjs` check; `--only desktop` adds jev and council to Claude Desktop.
+
+Agent steps:
+
+- `codeg-config` sets up Codeg itself: Claude Code, Gemini CLI, Antigravity and OpenCode installed and enabled, and the computer-use switches (enable, launch, clipboard, entire screen) on. It downloads the checksum-verified `codeg-server` of the same release, runs it briefly on Codeg's data directory, then stops it. On a fresh data directory it also switches the other agents off. On one you already use it only installs and enables the four and sets computer-use switches you never stored; it never switches an agent off. Close Codeg first (rerun with `--only codeg-config`), and it refuses a data directory last opened by another Codeg version. Sharing a window stays your choice. On macOS, allow Accessibility and Screen Recording for `codeg-computer-helper`.
+- `rules` installs the ponytail plugin for Claude, writes the voice rules to `~/.claude/rules/voice.md`, and puts one shared text (Jev, agreement bias, routing, voice, ponytail) between `<!-- model-tools:start -->` and `<!-- model-tools:end -->` in `~/.gemini/GEMINI.md` (Gemini CLI and Antigravity) and OpenCode's `AGENTS.md`. Text outside the block is never touched.
+- `agent-mcp` registers `jev`, `council` and the PubMed server in `~/.gemini/settings.json`, `~/.gemini/config/mcp_config.json` (Antigravity) and OpenCode's config. A file with comments is left alone and the step says what to add. Gmail and Google Calendar need their own Google sign-in in these agents and are not scripted.
+- `opencode` adds the OpenUncensored provider to OpenCode's config (below).
+
+### OpenUncensored models in Codeg
+
+1. Set `OPENUNCENSORED_API_KEY`. On Windows, `setx OPENUNCENSORED_API_KEY <key>` and restart Codeg. On macOS and Linux a Codeg started from the Dock or menu only imports PATH from your shell, so enter it in Codeg under Settings > Agents > OpenCode > Environment Variables (a terminal `opencode` reads your shell profile).
+2. Run `node setup.mjs --only opencode` once (it never writes the key to the file).
+3. Open Codeg, start a new chat, pick OpenCode, then pick DeepSeek V4.1 Flash 1017 Uncensored, Kimi K3.1 Pro Uncensored or Ergo Uncensored.
 
 What stays manual, and what the script prints when it sees it: your API keys (`TYPESAFE_API_KEY`, and the provider keys in `jev-routing/.env` and `screenlive/.env`), `claude auth login`, starting a screenpipe recording, and on macOS the screen recording, microphone and accessibility permissions.
 
