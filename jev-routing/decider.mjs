@@ -2,6 +2,8 @@
 // node decider.mjs jev -> jev_decide (typesafe jev, returns unavailable when jev can't answer; claude then decides itself)
 import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const schema = {
   type: 'object',
@@ -22,9 +24,13 @@ if (process.env.JEV_FETCH_STUB) {
 
 const TOOL = { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev. Returns {status:"ok", choice, probabilities, confidence} or {status:"unavailable", reason} when Jev cannot answer (credits, key, network); then decide yourself.', inputSchema: schema };
 
-// key from env, else user env in registry (covers apps started before key was set)
+// key from env, else .env beside this file (apps started from Dock or menu have no shell env), else user env in registry
 function apiKey() {
   if (process.env.TYPESAFE_API_KEY) return process.env.TYPESAFE_API_KEY;
+  try {
+    const k = readFileSync(join(import.meta.dirname, '.env'), 'utf8').match(/^TYPESAFE_API_KEY=["']?([^\s"'#]+)/m)?.[1];
+    if (k) return k;
+  } catch {}
   if (process.platform !== 'win32') return;
   try {
     return execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { encoding: 'utf8' }).match(/REG_\w+\s+(\S+)/)?.[1];

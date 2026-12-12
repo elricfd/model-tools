@@ -19,6 +19,7 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 | `sci-hub-mcp-server/` | MCP server for a paper's full text, used only when needed: jev decides whether the request needs it, then the server returns a free legal copy if OpenAlex knows one and contacts Sci-Hub only if not. |
 | `setup.mjs` | One idempotent script that sets up Claude Code, Codeg, screenpipe, ScreenLive, `jev`, `council`, sci-hub and the `/pressure-test` files on Windows, macOS and Linux. See Setup. |
 | `screenlive/` | ScreenLive: a small Rust app where Gemini watches your screen live and Claude Code does the work after you approve it. |
+| `keys.mjs` | Moves the API keys between computers through a Bitwarden note. |
 | `update.mjs` | Six-hourly verified self-update: fetch, run the selftests in a temp worktree, fast-forward. |
 
 ## Setup
@@ -40,13 +41,25 @@ Agent steps:
 - `agent-mcp` registers `jev`, `council` and the PubMed server in `~/.gemini/config/mcp_config.json` (Antigravity) and OpenCode's config. A file with comments is left alone and the step says what to add. Gmail and Google Calendar need their own Google sign-in in these agents and are not scripted.
 - `opencode` adds the OpenUncensored provider to OpenCode's config (below).
 
+### API keys on another computer
+
+`keys.mjs` moves the keys through one Bitwarden note, which Bitwarden encrypts and your passkey unlocks. The script never signs in to Bitwarden and prints key names only. Bitwarden's command line has no passkey unlock, so copying the note is the manual step.
+
+Once, in the Bitwarden web app: Settings > Security > Master password > Log in with passkey > Turn on, and keep **Use for vault encryption** checked. It needs a Chromium browser (Chrome, Edge, Brave) and a passkey that supports PRF, for example a YubiKey 5. Without one, unlock with your master password; the rest is the same. Keep the master password either way: it is the way back in if the passkey is lost.
+
+1. On the computer that has the keys: `node keys.mjs export`, paste into a secure note named `model-tools keys`, save, press Enter to clear the clipboard.
+2. On the new computer, after `node setup.mjs`: unlock Bitwarden with your passkey, copy the note's whole text, run `node keys.mjs import`.
+3. Restart Codeg and ScreenLive.
+
+Import writes each key into `jev-routing/.env` or `screenlive/.env` (git-ignored, plain text on that computer), hands the OpenUncensored key to OpenCode, and clears the clipboard. A different key already there stays unless you add `--replace`. After changing a key, export again. Linux needs `wl-clipboard` (Fedora: `sudo dnf install wl-clipboard`) or `xclip` on X11; over ssh, `node keys.mjs import -` reads the note from stdin.
+
 ### OpenUncensored models in Codeg
 
-1. Set `OPENUNCENSORED_API_KEY`. On Windows, `setx OPENUNCENSORED_API_KEY <key>` and restart Codeg. On macOS and Linux a Codeg started from the Dock or menu only imports PATH from your shell, so enter it in Codeg under Settings > Agents > OpenCode > Environment Variables (a terminal `opencode` reads your shell profile).
-2. Run `node setup.mjs --only opencode` once (it never writes the key to the file).
+1. Put `OPENUNCENSORED_API_KEY` in `jev-routing/.env` (`node keys.mjs import` does it). An environment variable of the same name wins.
+2. Run `node setup.mjs --only opencode` once. OpenCode's config points at `jev-routing/openuncensored.key`, a git-ignored copy of the key, so it also works when Codeg starts from the Dock or menu.
 3. Open Codeg, start a new chat, pick OpenCode, then pick DeepSeek V4.1 Flash 1017 Uncensored, Kimi K3.1 Pro Uncensored or Ergo Uncensored.
 
-What stays manual, and what the script prints when it sees it: your API keys (`TYPESAFE_API_KEY`, and the provider keys in `jev-routing/.env` and `screenlive/.env`), `claude auth login`, starting a screenpipe recording, and on macOS the screen recording, microphone and accessibility permissions.
+What stays manual, and what the script prints when it sees it: your API keys (`jev-routing/.env` and `screenlive/.env`, or `node keys.mjs import`), `claude auth login`, starting a screenpipe recording, and on macOS the screen recording, microphone and accessibility permissions.
 
 ## The finding the router is built around
 

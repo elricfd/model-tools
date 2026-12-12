@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
+import { parseEnv } from './jev-routing/providers.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
@@ -37,7 +38,7 @@ const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
 const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
-const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1' }, models: {
+const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
   'deepseek-v4.1-flash-1017-uncensored': { name: 'DeepSeek V4.1 Flash 1017 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
 const ASSET = { 'win32-x64': 'codeg_0.54.0_x64-setup.exe', 'win32-arm64': 'codeg_0.54.0_arm64-setup.exe', 'darwin-arm64': 'codeg_0.54.0_aarch64.dmg', 'darwin-x64': 'codeg_0.54.0_x64.dmg', 'linux-x64': 'codeg_0.54.0_amd64.AppImage' };
 
@@ -176,7 +177,8 @@ const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { ti
 const findClaude = () => process.env.CLAUDE_BIN || which('claude', [...(WIN && npmRoot() ? [join(npmRoot(), '@anthropic-ai/claude-code/bin')] : []), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 const claudeJson = () => { try { return JSON.parse(readFileSync(join(HOME, '.claude.json'), 'utf8').replace(/^\uFEFF/, '')).mcpServers ?? {}; } catch { return {}; } };
 const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
-const keySet = (n) => !!(process.env[n] || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
+const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
+const keySet = (n) => !!(process.env[n] || fileKey(n) || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // edit a JSON file in place: fn(doc) changes it and returns notes for what it left alone. not plain JSON = needs, untouched
 function editJson(file, hint, fn) {
@@ -227,7 +229,7 @@ async function jev() {
   else { dir = join(HOME, '.local/bin'); file = join(dir, 'jev'); }
   const have = existsSync(file) ? readFileSync(file, 'utf8') : null;
   const keyIn = keySet('TYPESAFE_API_KEY');
-  const key = keyIn ? 'TYPESAFE_API_KEY is set' : `TYPESAFE_API_KEY not set: ${WIN ? 'setx TYPESAFE_API_KEY <key>' : 'add export TYPESAFE_API_KEY=<key> to your shell profile'}`;
+  const key = keyIn ? 'TYPESAFE_API_KEY is set' : `TYPESAFE_API_KEY not set: node keys.mjs import, or put it in jev-routing/.env`;
   let st = 'ok', msg = `${file} ok`;
   const eq = have !== null && have.replace(/\r/g, '').trim() === want.replace(/\r/g, '').trim();
   if (have !== null && !eq && !have.includes('jev.mjs')) { st = 'needs'; msg = `${file} exists and is not a jev launcher; move it away and rerun`; }
@@ -536,12 +538,17 @@ async function agentMcp() {
     .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
 }
 
-// the OpenUncensored models as an OpenCode provider; the key stays in the environment, never in the file
+// the OpenUncensored models as an OpenCode provider. OpenCode takes the key from the environment, else from
+// openuncensored.key, a git-ignored copy of the jev-routing/.env value: its config can only include a whole file
 async function opencode() {
-  const k = 'OPENUNCENSORED_API_KEY', f = ocFile();
+  const k = 'OPENUNCENSORED_API_KEY', f = ocFile(), key = fileKey(k), kf = join(REPO, 'jev-routing/openuncensored.key');
+  let c = ['ok', ''];
+  if (key && !(existsSync(kf) && readFileSync(kf, 'utf8') === key)) {
+    if (!DRY) writeFileSync(kf, key, { mode: 0o600 });
+    c = [DRY ? 'would' : 'done', 'copy the OpenUncensored key for OpenCode'];
+  }
   const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => (fill(d, OU), []));
-  const where = WIN ? `setx ${k} <key>, then restart Codeg; or Codeg > Settings > Agents > OpenCode > Environment Variables` : `Codeg > Settings > Agents > OpenCode > Environment Variables (Codeg started from the Dock or menu does not read your shell profile); for a terminal add export ${k}=<key> to it`;
-  return merge([r, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: ${where}`]]);
+  return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
 }
 
 async function update() {
