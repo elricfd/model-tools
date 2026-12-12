@@ -31,9 +31,10 @@ const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/re
   'codeg-server-windows-x64.zip': '5ec59bbacb8fec70a0e9cbf52cc5d1403a9ff1df33e2448369c504e092a32186',
 } };
 const SERVER = { 'win32-x64': 'windows-x64.zip', 'darwin-arm64': 'darwin-arm64.tar.gz', 'darwin-x64': 'darwin-x64.tar.gz', 'linux-x64': 'linux-x64.tar.gz', 'linux-arm64': 'linux-arm64.tar.gz' };
-const AGENTS = ['claude_code', 'gemini', 'antigravity', 'open_code'];
+// no gemini: google ended gemini cli for personal accounts, antigravity replaces it
+const AGENTS = ['claude_code', 'antigravity', 'open_code'];
 const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
-const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Gemini CLI, Google Antigravity and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
+const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1' }, models: {
@@ -121,13 +122,13 @@ export function fill(to, from) {
   }
   return to;
 }
-// put wants into doc at path; shape 'gemini', 'antigravity' or 'opencode' (a want with a url is a remote server); 'opencode' is {type:'local', command:[node, ...args]}, else {command, args}. Returns notes for entries left alone.
+// put wants into doc at path; shape 'antigravity' or 'opencode' (a want with a url is a remote server); 'opencode' is {type:'local', command:[node, ...args]}, else {command, args}. Returns notes for entries left alone.
 export function mergeServers(doc, path, wants, node, shape) {
   let at = doc;
   for (const k of path) { if (at[k] === undefined) at[k] = {}; if (!isObj(at[k])) throw new Error(`${path.join('.')} is not an object`); at = at[k]; }
   const notes = [];
   for (const w of wants) {
-    if (w.url) { if (at[w.name] === undefined) at[w.name] = { gemini: { httpUrl: w.url }, antigravity: { serverUrl: w.url }, opencode: { type: 'remote', url: w.url } }[shape]; continue; } // remote: any existing entry stays
+    if (w.url) { if (at[w.name] === undefined) at[w.name] = { antigravity: { serverUrl: w.url }, opencode: { type: 'remote', url: w.url } }[shape]; continue; } // remote: any existing entry stays
     const e = at[w.name], c = e?.command;
     const d = mcpDecision(shape === 'opencode' && e ? { type: e.type === 'local' ? 'stdio' : e.type, command: c?.[0], args: c?.slice(1), env: e.environment } : e, w);
     if (d.act === 'hands-off') notes.push(`${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone`);
@@ -136,7 +137,7 @@ export function mergeServers(doc, path, wants, node, shape) {
   return notes;
 }
 export const opencodeDir = (env, home) => env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
-// one text for Gemini, Antigravity and OpenCode, from the Claude rules, voice and ponytail; no slash commands
+// one text for Antigravity and OpenCode, from the Claude rules, voice and ponytail; no slash commands
 export function buildRules(claudeMd, ponytail, voice) {
   [claudeMd, ponytail] = [claudeMd, ponytail].map((t) => t.replace(/\r\n/g, '\n'));
   const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
@@ -406,7 +407,7 @@ async function codegConfig() {
   const dir = codegDataDir(process.platform, process.env, HOME);
   let snap;
   try { snap = await codegSnap(dir); } catch (e) { return ['skipped', `cannot read ${dir}/codeg.db: ${e.message} (reading it needs Node 22.5+)`]; }
-  const sys = { claude_code: npmVer('@agentclientprotocol/claude-agent-acp'), gemini: npmVer('@google/gemini-cli'), antigravity: which('agy'), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
+  const sys = { claude_code: npmVer('@agentclientprotocol/claude-agent-acp'), antigravity: which('agy'), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
   const plan = codegPlan(snap, sys);
   const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
   if (!plan.work) return ['ok', `agents and computer use already set${mac}`];
@@ -497,7 +498,7 @@ async function claudeFiles() {
   }));
 }
 
-// ponytail for Claude, voice for Claude, and one rules text (Jev, agreement bias, routing, voice, ponytail) for Gemini, Antigravity and OpenCode
+// ponytail for Claude, voice for Claude, and one rules text (Jev, agreement bias, routing, voice, ponytail) for Antigravity (reads ~/.gemini/GEMINI.md) and OpenCode
 async function rules() {
   const rs = [], cdir = join(HOME, '.claude'), read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const json = (f) => { try { return JSON.parse(read(join(cdir, 'plugins', f))); } catch { return {}; } };
@@ -528,10 +529,10 @@ async function rules() {
   return merge(rs);
 }
 
-// jev and council for Gemini CLI, Antigravity and OpenCode, in their own config files
+// jev, council and pubmed for Antigravity and OpenCode, in their own config files
 async function agentMcp() {
-  const g = join(HOME, '.gemini'), wants = [...routeWants(), { name: 'pubmed', url: PUBMED }], hint = 'the jev and council servers (node, then the script paths from setup.mjs) and pubmed (' + PUBMED + ') under';
-  return merge([[join(g, 'settings.json'), ['mcpServers'], 'gemini'], [join(g, 'config/mcp_config.json'), ['mcpServers'], 'antigravity'], [ocFile(), ['mcp', 'servers'], 'opencode']]
+  const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }], hint = 'the jev and council servers (node, then the script paths from setup.mjs) and pubmed (' + PUBMED + ') under';
+  return merge([[join(HOME, '.gemini/config/mcp_config.json'), ['mcpServers'], 'antigravity'], [ocFile(), ['mcp', 'servers'], 'opencode']]
     .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
 }
 
@@ -598,14 +599,14 @@ function selftest() {
   // fresh or used: nothing stored and nothing off = fresh; anything stored or off = used, so nothing is switched off
   const set = (on, ver) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver }]));
   let p = codegPlan(null);
-  assert.ok(p.fresh && p.work && p.install.length === 4 && p.ct.length === 4 && !p.enable.length);
-  assert.deepEqual(codegPlan(null, { gemini: '0.73.0', open_code: '/bin/opencode' }).install, ['claude_code', 'antigravity']);
+  assert.ok(p.fresh && p.work && p.install.length === 3 && p.ct.length === 4 && !p.enable.length);
+  assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['claude_code']);
   p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: true, ver: null } }, ct: [] });
   assert.ok(p.fresh && p.work && !p.install.length, 'defaults only: the other agents still need switching off');
   p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
   assert.ok(!p.fresh && !p.work, 'all in place');
-  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), gemini: { on: false, ver: null }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
-  assert.deepEqual([p.fresh, p.install, p.enable, p.ct], [false, ['gemini', 'open_code'], ['gemini'], ['launch_enabled', 'clipboard_enabled']]);
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), antigravity: { on: false, ver: null }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
+  assert.deepEqual([p.fresh, p.install, p.enable, p.ct], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled']]);
   assert.ok(!codegPlan({ agents: { codex: { on: false } }, ct: ['launch_enabled'] }).fresh);
   // rules block
   assert.equal(putBlock('', 'a'), `${BLOCK[0]}\na\n${BLOCK[1]}\n`);
@@ -625,10 +626,10 @@ function selftest() {
   // json merge
   const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }];
   let d = { keep: 1, mcpServers: { other: { command: 'x' } } };
-  assert.deepEqual(mergeServers(d, ['mcpServers'], wants, '/n/node', 'gemini'), []);
+  assert.deepEqual(mergeServers(d, ['mcpServers'], wants, '/n/node', 'antigravity'), []);
   assert.deepEqual(d, { keep: 1, mcpServers: { other: { command: 'x' }, jev: { command: '/n/node', args: ['/r/d.mjs', 'jev'] } } });
   const before = JSON.stringify(d);
-  mergeServers(d, ['mcpServers'], wants, '/n/node', 'gemini');
+  mergeServers(d, ['mcpServers'], wants, '/n/node', 'antigravity');
   assert.equal(JSON.stringify(d), before, 'second merge changes nothing');
   d = { mcp: { servers: { jev: { type: 'local', command: ['/old/node', '/old.mjs'] } } } };
   mergeServers(d, ['mcp', 'servers'], wants, '/n/node', 'opencode');
@@ -637,10 +638,10 @@ function selftest() {
   mergeServers(d, ['mcp', 'servers'], wants, 'node', 'opencode');
   assert.equal(JSON.stringify(d), before2, 'opencode entry that is right stays');
   d = { mcpServers: { jev: { command: 'node', args: ['/old'], env: { SECRET: 'x' } } } };
-  assert.equal(mergeServers(d, ['mcpServers'], wants, 'node', 'gemini').length, 1);
+  assert.equal(mergeServers(d, ['mcpServers'], wants, 'node', 'antigravity').length, 1);
   assert.deepEqual(d.mcpServers.jev.env, { SECRET: 'x' });
   const pm = [{ name: 'pubmed', url: PUBMED }];
-  for (const [shape, path, want] of [['gemini', ['mcpServers'], { httpUrl: PUBMED }], ['antigravity', ['mcpServers'], { serverUrl: PUBMED }], ['opencode', ['mcp', 'servers'], { type: 'remote', url: PUBMED }]]) {
+  for (const [shape, path, want] of [['antigravity', ['mcpServers'], { serverUrl: PUBMED }], ['opencode', ['mcp', 'servers'], { type: 'remote', url: PUBMED }]]) {
     d = {};
     mergeServers(d, path, pm, 'node', shape);
     assert.deepEqual(path.reduce((o, k) => o[k], d).pubmed, want);
@@ -651,7 +652,7 @@ function selftest() {
     assert.deepEqual(mergeServers(d, path, pm, 'node', shape), []);
     assert.equal(path.reduce((o, k) => o[k], d).pubmed.url, 'https://mine.example/mcp');
   }
-  assert.throws(() => mergeServers({ mcpServers: [] }, ['mcpServers'], wants, 'node', 'gemini'));
+  assert.throws(() => mergeServers({ mcpServers: [] }, ['mcpServers'], wants, 'node', 'antigravity'));
   // provider fill keeps the person's values
   d = { providers: { openuncensored: { name: 'Mine', models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
   fill(d, OU);
