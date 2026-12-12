@@ -9,7 +9,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 
 # Initialize FastMCP server
 # Read by every client at connect time, so the rule travels with the server. test_jev_gate.mjs checks the options.
-INSTRUCTIONS = """Full text of a paper, as a last resort. Use these tools only when the user needs to read a specific, identified paper and no free copy is at hand. Never use them to find papers or for topics, abstracts, metadata, citations or general questions: use PubMed, arXiv, bioRxiv or Consensus.
+INSTRUCTIONS = """Full text of a paper, as a last resort. Use these tools only when the user needs to read a specific, identified paper and no free copy is at hand. Never use them to find papers or for topics, abstracts, metadata, citations or general questions: use PubMed.
 
 Before the first call for a request, ask jev_decide (mcp server jev), unless the user named Sci-Hub themselves:
 question: Is Sci-Hub needed for this request?
@@ -83,7 +83,7 @@ async def search_scihub_by_title(title: str) -> Dict[str, Any]:
 @mcp.tool()
 async def search_scihub_by_keyword(keyword: str, num_results: int = 10) -> List[Dict[str, Any]]:
     """
-    Full-text copies of several papers by keyword. Not for discovery: use PubMed, arXiv or Consensus to find papers.
+    Full-text copies of several papers by keyword. Not for discovery: use PubMed to find papers.
 
     Args:
         keyword (str): The keyword or search term to use for finding relevant papers.
