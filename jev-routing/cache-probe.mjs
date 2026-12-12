@@ -1,9 +1,9 @@
 // Measure what Batchwell charges for a repeated large context: if prompt caching is live,
 // the second identical prefix comes back with cached_tokens > 0 and a smaller bill.
-import { Database } from 'bun:sqlite';
+import { rows } from './providers.mjs';
 
-const db = new Database(`${process.env.HOME}/.var/app/com.cherry_ai.CherryStudio/config/CherryStudio/Data/cherrystudio.sqlite`, { readonly: true });
-const key = JSON.parse(db.query('select api_keys from user_provider where name=?').get('Batchwell').api_keys).find((k) => k.key).key;
+const key = rows().find((r) => r.name === 'Batchwell')?.key;
+if (!key) { console.error('no key: set BATCHWELL_API_KEY in jev-routing/.env'); process.exit(1); }
 
 let filler = 'The licence check reads a hardware id and compares it with a signed blob. ';
 while (filler.length < 160000) filler += filler.slice(0, 4000);

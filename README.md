@@ -16,9 +16,24 @@ Measured dates are on every claim. Where a number is missing the file says so ra
 | `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs` (shared framing), `decider.mjs` (`jev_decide`), relays, probes. Read `ROUTING.md` first — it is the measurement log and it constrains the code. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralise a decision, three independent agents plus a local skeptic, blind judge. |
 | `local-llm/` | Vulkan llama.cpp build, the stock Qwen4-35B-A3B serve unit on 10560 and the Max relay unit. Local, $0, nothing leaves the box. One card, so the two local engines are swapped, never co-resident. |
-| `sci-hub-mcp-server/` | MCP server that looks up a paper by DOI, title or keyword and fetches the PDF. |
-| `cherry-studio/` | Provider and MCP setup for Cherry Studio. |
+| `sci-hub-mcp-server/` | MCP server for a paper's full text, used only when needed: jev decides whether the request needs it, then the server returns a free legal copy if OpenAlex knows one and contacts Sci-Hub only if not. |
+| `setup.mjs` | One idempotent script that sets up Claude Code, Codeg, screenpipe, ScreenLive, `jev`, `council`, sci-hub and the `/pressure-test` files on Windows, macOS and Linux. See Setup. |
+| `screenlive/` | ScreenLive: a small Rust app where Gemini watches your screen live and Claude Code does the work after you approve it. |
 | `update.mjs` | Six-hourly verified self-update: fetch, run the selftests in a temp worktree, fast-forward. |
+
+## Setup
+
+Needs git and Node 20.11 or newer. Rust (rustup.rs) and Python 3 are optional: without them the ScreenLive and sci-hub steps say so and skip.
+
+```
+git clone <this repo> && cd model-tools
+node setup.mjs --dry-run   # what it would do
+node setup.mjs
+```
+
+It is safe to rerun. It installs Claude Code (npm), a `jev` launcher, `.env` files from the examples (only if absent), screenpipe 0.4.60 with its MCP server (telemetry off, install script skipped), a sci-hub virtualenv, Codeg 0.54.0 (checksum-verified, per user, no sudo), the ScreenLive binary (cargo) and the `/pressure-test` files in `~/.claude` (only where missing). It registers the `jev`, `council`, `scihub` and `screenpipe` MCP servers with Claude Code at user scope and leaves any that are already right. `--only a,b` and `--skip a,b` pick steps; `--auto-update` also installs the six-hourly `update.mjs` check; `--only desktop` adds jev and council to Claude Desktop.
+
+What stays manual, and what the script prints when it sees it: your API keys (`TYPESAFE_API_KEY`, and the provider keys in `jev-routing/.env` and `screenlive/.env`), `claude auth login`, starting a screenpipe recording, and on macOS the screen recording, microphone and accessibility permissions.
 
 ## The finding the router is built around
 
@@ -59,11 +74,12 @@ ollama managed for the same weights on a card it could not fit).
 ## Checks
 
 ```
-bun jev-routing/council.mjs --selftest
-bun jev-routing/doctor.mjs --selftest
-bun jev-routing/jev.mjs --selftest
+node jev-routing/council.mjs --selftest
+node jev-routing/doctor.mjs --selftest
+node jev-routing/jev.mjs --selftest
 node claude-pressure/claude/pressure-test/pt.mjs --selftest
+node setup.mjs --selftest
 ```
 
-`update.mjs` runs all four against a candidate commit before it fast-forwards. A behaviour change ships
+`update.mjs` runs these against a candidate commit before it fast-forwards. A behaviour change ships
 with an assertion, or `update.mjs` will happily install the regression.

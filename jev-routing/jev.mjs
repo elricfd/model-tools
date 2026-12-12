@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
+import { CLAUDE } from './claude-bin.mjs';
 
 const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', fable: 'claude-fable-5-2' };
 // effort rises with the tier; a trailing --effort of your own overrides it
@@ -28,13 +29,10 @@ const TIERS = {
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
 const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [claude args...] | jev --tasks [file|-] | jev --run file [--fresh] [claude args...]';
 // standing is prepended to every task, so the work arrives with its permission question already answered;
-// the house voice follows it, so a routed task comes back short in the same register as a Cherry call
+// the house voice follows it, so a routed task comes back short in the same register as a council call
 let standing = '';
 let voice = true;
 const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filter(Boolean).join('\n\n'); return pre ? `${pre}\n\n${task}` : task; };
-
-// claude.cmd needs a shell, and a shell mangles prompts containing quotes or &, so run the exe behind it
-const CLAUDE = process.env.CLAUDE_BIN || (process.platform === 'win32' ? join(process.env.APPDATA, 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe') : 'claude');
 
 // one decider process, one tools/call line per item (id = index); replies matched by id, returned in input order
 function ask(batch) {

@@ -5,6 +5,16 @@ One operator, one machine, software he bought. Nothing redistributed, no key mat
 neon and ds41. Every row is repeatable: the same string gives the same result every time, and a
 near-identical rewrite can give the opposite one.
 
+## Setup
+
+1. Copy `jev-routing/.env.example` to `jev-routing/.env` (gitignored) and fill in the keys you have. A provider with no key is skipped, and an environment variable of the same name wins over the file. `providers.mjs` is the only place keys are loaded; it never writes them into `process.env`, so an Anthropic key here cannot switch the `claude` CLI from the subscription to the API.
+2. Add council as a stdio MCP server: `claude mcp add --scope user council -- node <path>/jev-routing/council.mjs`. In Codeg, council is added as a stdio MCP server with the same command.
+3. `node jev-routing/doctor.mjs` checks that every alias has a key and that a relative filename resolves; `--live` also spends one tiny call per model.
+
+Claude needs no key and no service: when Claude Code is installed, council runs `claude -p` itself, with no MCP servers and no tools (only Read, for an image), so an answer cannot act on the machine or call council again. The Antigravity relay is opt-in: set `ANTIGRAVITY_RELAY_KEY` to its `--key` (default `local`) only while it runs, because council falls through to the next model, not the next route, when a hop refuses the connection.
+
+Checked 2026-12-12 on Windows, no keys set: `jev --tasks` put 11 of 11 sample tasks on the expected tier; `jev --run` went haiku, opus, haiku in one conversation and kept its context; sonnet, opus and fable answered through council in parallel in 4.0 s; a 64x64 split image was read correctly; a missing key and a broken CLI both fell through. That run found two bugs, now fixed: an expired sign-in came back as the model's answer, and a machine without the local units waited 90 s for each one.
+
 ## The finding
 
 Claude 5.x drops "patch the licence check". It returns `stop_reason: refusal`, **zero output tokens, no
@@ -95,8 +105,8 @@ Two surfaces, and only one of them was ever a routing choice.
 
 | surface | model | what it does there |
 |---|---|---|
-| Chat "Cherie" | ds41 pinned | analysis of the project, writes the prompt |
-| Agents Cherry Assistant, Cherry Support, SC-DESKTOP | ds41 pinned | same |
+| chat assistant in the desktop chat app used at the time | ds41 pinned | analysis of the project, writes the prompt |
+| three agents in that app | ds41 pinned | same |
 | Claude Code agent | none | unbound |
 | router, coder chains | never | neon and ergo write code |
 | router, `ergo` fallback | last resort | only when neon also fails |
@@ -131,22 +141,21 @@ Where it routes, and why:
 - **It replaces ergo on plain work.** The plain lane drops ergo and ds41 again (that exclusion was lost
   when ergo was shelved and restored), and qwen is the hop that is always up and costs $0.
 - **Effort `low`**, sent only to the local server: at its default (high) it thinks on every ask.
-- **Keyless.** `pick()` returns the local base without a Cherry provider row.
+- **Keyless.** `pick()` returns the local base without a provider key.
 - **A dead server costs one attempt**, not a retry: connection refused on the local route falls through
   at once (`⇄ qwen (qwen4, low) → neon (gemini-4-neon) · network`).
 
 `systemctl --user start qwen4` brings it up in ~6 s (mmap); `stop` frees the card.
 
-The Claude Max relay now runs as `jev-max-relay.service` on the host, enabled. Started from Cherry's
-sandbox it died with every sandbox restart, twice, and took opus, sonnet and fable with it — which is also
+The Claude Max relay now runs as `jev-max-relay.service` on the host, enabled. Started from the sandbox of
+the desktop chat app used at the time, it died with every sandbox restart, twice, and took opus, sonnet and fable with it — which is also
 why those three keep `api.anthropic.com` as a second route and no gateway third.
 
-**The relay cannot use its own wrapper on the host.** `flatpak-spawn` is a sandbox-side helper and is not on
-the host PATH, so `HOST` (decided by `which claude`) was true for the wrong reason and every call died as
-`claude exited undefined` in 1 ms. `viaHost()` now requires the launcher to exist as well as `claude` to be
-absent, and the unit carries `PATH=%h/.local/bin:...` because systemd's default had no `~/.local/bin` either.
-Measured after the fix: `/healthz` `{ok:true,host:false}`, opus 200 in 3.3 s, 4 output tokens, on a
-one-word ask.
+The first host run failed for a different reason: the relay's sandbox launcher was chosen
+because `claude` was not on the unit's PATH, and every call died as `claude exited undefined` in 1 ms. The
+unit now carries `PATH=%h/.local/bin:...` because systemd's default had no `~/.local/bin`, and the sandbox
+support has since been removed from the relay. Measured after the fix: opus 200 in 3.3 s, 4 output tokens, on
+a one-word ask.
 
 ## State of the routes, 2026-12-06
 
@@ -158,30 +167,18 @@ one-word ask.
 | neon | CrowLLM | answers, 2.1 s |
 | hyd, hydr | Antigravity | **403 TOS_VIOLATION upstream** — the account is disabled pending an appeal, so both fall through to neon |
 
-`bun doctor.mjs --live=opus,sonnet,fable,neon` is the check; it makes one tiny call per alias and prints
+`node doctor.mjs --live=opus,sonnet,fable,neon` is the check; it makes one tiny call per alias and prints
 the route and the latency. `hyd` and `hydr` failing there is not a routing bug: Google disabled the account,
 and `⇄ hyd (gemini-3-flash) → neon (gemini-4-neon) · http 403` is the route doing its job.
 
 A 403 is not retried (only 429 and 5xx are), so a disabled account costs one round trip, not two.
 
-## Auto-compaction, and why it does not fire
+## Auto-compaction, and why it did not fire
 
-Two surfaces. Chat topics obey `chat.context_settings.*`; agent sessions (this one) are checkpointed by
-the runtime through `agent_session_context.checkpoint_mapping` (`referenceHistory: true`) and expose no
-threshold to set.
-
-| key | value | effect |
-|---|---|---|
-| `chat.context_settings.enabled` | true | context management on |
-| `compress.enabled` | true | auto-compress armed |
-| `compress.threshold_percent` | 80 | fires at 80% of the window |
-| `compress.model_id` | null | compresses with the chat model |
-| `max_messages` | null | no message cap |
-| `truncate_threshold` | 50000 | older messages truncate |
-
-The threshold had nothing to measure: `user_model.context_window` was null for ds41. Batchwell publishes
-`context_length: 1048576` (max_output 126976, default 32768), so 80% means 838k tokens — a quarter of the
-way through at 205k. Now set, so the percentage means something; Cherry reads it on restart.
+The desktop chat app used at the time compressed a chat at 80% of the model's context window, and the
+window was unset for ds41, so the threshold had nothing to measure. Batchwell publishes
+`context_length: 1048576` (max_output 126976, default 32768), so 80% means 838k tokens, a quarter of the way
+through at 205k.
 
 Which setting actually bites, in money:
 
@@ -225,7 +222,7 @@ not. The router gets the same benefit only when the caller repeats a prompt, whi
 covers for the refused ones.
 
 Where the 200k-token calls come from: `deepseek-v4.1-flash-uncensored` on the Batchwell prefix is
-Cherry's own provider entry, not a routed ask. Twenty turns at ~205k each is 4.1M input tokens; the
+the desktop chat app's own provider entry, not a routed ask. Twenty turns at ~205k each is 4.1M input tokens; the
 router's whole ledger for the same window is 15.5k output tokens.
 
 ergo averages 800 output tokens an answer (13.6k over 17 calls) and 6.3 s, which is why it sits behind
@@ -255,7 +252,7 @@ subscription, and the CrowLLM route for Claude (and its ~70K hidden prompt token
 
 The abliterated tier is `abl`, `kimi`, `ergo` and `ds41` (`ABLITERATED` in `council.mjs`): all four answer
 what a stock tune drops, and all four are dropped from a plain-work chain. `abl` and `qwen` are this
-machine and need no Cherry row.
+machine and need no key.
 
 ## abl: the local abliterated hop, primary
 
@@ -303,8 +300,6 @@ record cannot leave the 14B unloading against a request for something else.
 Measured after the fix, same box: 45.6 tok/s with the card claimed, against 8.0 shared. A claim is not done
 until the engine answers `/v1/models`, otherwise the hop dials a closed port and burns its retry; the state
 file is `~/.cache/jev/local-engine` and an unchanged engine is not re-claimed.
-
-The runs happen on the host: the sandbox has no `systemctl` and no `ollama`, only `flatpak-spawn`.
 
 ## Ollama settings
 
@@ -384,7 +379,7 @@ no candidates).
 Every attempt the council server makes is appended to `~/.local/state/jev/usage.jsonl` (`JEV_USAGE`
 overrides the path), one JSON line per call: alias, model, provider, effort, prompt/output/cache-read
 tokens, milliseconds, and `err: 1` for an attempt that produced nothing. A failed attempt is counted and
-not priced. The `usage` tool renders it — `bun usage.mjs` does the same from a shell:
+not priced. The `usage` tool renders it — `node usage.mjs` does the same from a shell:
 
 ```
 tokens per model — 3 calls, 36 out, ledger ~/.local/state/jev/usage.jsonl
@@ -433,9 +428,9 @@ ask_model opus  "what is in this image" +png -> opus, neon   (vision filter drop
 
 Images: png, jpeg, gif and webp are detected by magic bytes, one to four per call, 5 MB each. On an
 OpenAI-shaped route the image rides as an `image_url` data part; the Max relay decodes it to
-`~/.var/app/com.cherry_ai.CherryStudio/.local/share/jev-images/` and prepends the absolute path, which
-the CLI reads itself. That path is the one directory that resolves to the same file inside the sandbox
-and on the host — `~/.cache` does not, and a relay that writes there hands the CLI a path it cannot open.
+`~/.local/share/jev-images/` and prepends the absolute path, which the CLI reads itself. (When the relay
+ran inside the desktop app's sandbox, `~/.cache` was not visible to the CLI on the host, and a relay that
+wrote there handed it a path it could not open.)
 Measured: opus and neon both answered "red on the left half and blue on the right" for a 64x64 split.
 
 ## The refusal memo
@@ -448,14 +443,6 @@ or a changed file, is a new key and pays the Claude attempt again.
 Measured: 46.6 s → the opus refusal (4-5 s of that) is skipped on the repeat; ergo itself then took
 62 s, so the saving is real but bounded by the slow answer. The win is one round trip, not a fast path
 through a slow model.
-
-## Subagents
-
-A Cherry agent is a subagent, and every agent can reach the router through `agent_mcp_server`: four
-agents bound, no per-chat configuration. `bun doctor.mjs --fix` binds any agent created later, and
-`tools/list` then offers `ask_model`, `usage` and `deliberate` to it. The Chat path
-(`assistant_mcp_server`) is left empty on purpose, because Chat resolves files against whichever
-workspace was last active.
 
 ## What did nothing
 
@@ -473,11 +460,8 @@ workspace was last active.
 A model called over chat/completions has no filesystem. `files: ["stances.mjs"]` pastes the file into the
 prompt; the router resolves the name in this order, first hit wins:
 
-1. the workspace of the **most recently active session** (`agent_session.workspace_id`), which is what
-   choosing an active work directory in a chat writes
-2. every `agent_workspace` row of type `user`, newest first
-3. `COUNCIL_ROOT` (colon-separated, for a fixed directory)
-4. the server's cwd, then `$HOME`
+1. `COUNCIL_ROOT` (a path-delimited list, for a fixed directory)
+2. the server's cwd, then `$HOME`
 
 An absolute path is used as given. If nothing matches at the root, a depth-3 walk looks for an unambiguous
 basename: one hit is used, two are reported to the model as `ambiguous, say which: ...` rather than guessed
@@ -485,10 +469,9 @@ between. Budget 120 KB per call, truncated with the real size in the header.
 
 ## Where the routing is available
 
-`ask_model`/`deliberate` live in the `council` MCP server. Cherry binds MCP per assistant and per agent, so
-the server is bound to all of them (assistant `Cherie` plus the four agents) in `assistant_mcp_server`;
-nothing else is needed to have it in a new chat. The stance is inferred when omitted
-(`stance=reverse-engineering` appears in the label), so a caller does not have to remember it.
+`ask_model`/`deliberate` live in the `council` MCP server, which any MCP client can run (see Setup). The
+stance is inferred when omitted (`stance=reverse-engineering` appears in the label), so a caller does not
+have to remember it.
 
 ## Instruments
 
@@ -498,19 +481,17 @@ nothing else is needed to have it in a new chat. The stance is inferred when omi
 - `native.mjs <alias> < prompt` — the same prompt against `/v1/messages`, which reports the real
   `stop_reason` and content blocks; this is what distinguishes a refusal from a transport error.
 
-Both read Cherry's provider table the same way `council.mjs` does, so they need no keys of their own.
+Both load keys through `providers.mjs`, the way `council.mjs` does, so they need no keys of their own.
 
 ## Two local routes added 2026-12-06
 
 Both replace a per-token bill with a subscription already paid for. Neither changes which model answers,
-only who charges for it, and both are one `bun` process on loopback plus one row in Cherry's provider table.
+only who charges for it. Both began as one `bun` process on loopback; since 2026-12-12 council runs the Claude one in-process and `claude-max-relay.mjs` is a server (plain node) only for other programs.
 
 **Claude through Max (`claude-max-relay.mjs`, 10553).** One request is one `claude -p` run. The OAuth token
 in `~/.claude/.credentials.json` is not accepted by `api.anthropic.com`: every model returns
 `429 rate_limit_error` with no `anthropic-ratelimit-*` headers, and version strings below `claude-cli/2.1.280`
 return `400 does not support this model`. The CLI itself answers in 1.1 s, so the CLI is the transport.
-Inside Cherry's sandbox the binary is on the host (`flatpak-spawn --host`), and the address Cherry exports
-carries literal single quotes that GLib rejects, so the relay strips them.
 
 | alias | model | latency | mutation ask |
 |---|---|---|---|
@@ -541,3 +522,80 @@ Ultra.
 
 Hydrogen drops by wording, not by subject, and it drops with `promptFeedback.blockReason: OTHER` and no
 candidates rather than a `content_filter` finish. `thinkingBudget` at 0, 8000, or absent changes nothing.
+
+## Models, providers and prices
+
+| Want | Provider | Model id | $ / 1M in / out |
+|---|---|---|---|
+| Kimi K3.1 Pro (abliterated) | OpenUncensored | `kimi-k3.1-pro-uncensored` | 0.28 / 1.12 |
+| Ergo abliterated | OpenUncensored | `ergo-uncensored` | 0.28 / 1.12 |
+| DeepSeek V4.1 1017 (abliterated) | OpenUncensored | `deepseek-v4.1-flash-1017-uncensored` | 0.28 / 1.12 |
+| the same three, second route | Batchwell | `batchwell/kimi-k3.1-pro-uncensored`, `batchwell/ergo-uncensored`, `batchwell/deepseek-v4.1-flash-uncensored` | 0.58 / 1.98 (429s under load) |
+| Gemini 4 Neon | Gemini (AI Studio key; council has no route to it) | `gemini-4-neon` | 3 / 15 (reported) |
+| Gemini 4 Neon | CrowLLM | `gemini-4-neon`, `gemini-4-neon-thinking` | CrowLLM credits |
+| Claude Fable 5.2 | Anthropic (or the Max relay) | `claude-fable-5-2` | 8 / 40 |
+| Claude Opus 5.5 | Anthropic (or the Max relay) | `claude-opus-5-5` | 4 / 20 |
+| Claude Sonnet 5.5 | Anthropic (or the Max relay) | `claude-sonnet-5-5` | 3 / 15 |
+| Qwen3-14B abliterated | Ollama, this machine | `huihui_ai/qwen3-abliterated:14b` | $0 |
+| Qwen4-35B-A3B-Uncensored | llama.cpp on this machine | `qwen4u` | $0 |
+| SubQ Savant 1.4 (4M context, preview) | SubQ | `subq-savant-1.4` | 0.10 / 0.50 (cached input 0.01) |
+
+Claude is routed through the Max relay and `api.anthropic.com` only, never through a gateway. Without
+Claude Code installed and without an Anthropic key, the Claude aliases have no route at all.
+
+`abl` and `qwen4u` need no key: `abl` is `ollama serve` on `127.0.0.1:11434` and `qwen4u` is a llama.cpp unit
+on `127.0.0.1:10561`. They are the hops for text that must not leave the machine: a 14B abliterated at 54 tok/s
+and, for more breadth, the uncensored Qwen4 35B at 40.6 tok/s. Only one of them holds the card at a time;
+council swaps them.
+
+**CrowLLM's Claude models add a hidden prompt of about 70K tokens to every call.** A one-word request to `claude-sonnet-5-5` was billed 70,271 input tokens; the same request to Gemini Neon or DeepSeek used about 30 (measured 2026-12-03). That is roughly $0.14 per Sonnet call before your own text, and the reason Claude no longer routes through it.
+
+SubQ Savant always reasons and only accepts temperature 1. A chat client that sets a temperature or turns thinking off for it gets `400 unsupported_value`; council sends no temperature. SubQ keeps prompts and completions for up to 60 days unless you ask them for zero data retention.
+
+### What the subscriptions do and don't cover
+
+- **Claude Pro/Max** don't give you API access. An Anthropic API key is billed per token whichever plan you keep; the Max relay is how the subscription is used instead. Dropping Max to Pro changes only claude.ai and Claude Code limits.
+- **Google AI Pro** covers Gemini 4 Neon in the Gemini app and Gemini CLI. An AI Studio API key is billed or rate-limited separately. Check whether your plan includes any API credit. If it doesn't, use `gemini-4-neon` on CrowLLM credits instead.
+- **Batchwell and CrowLLM** use prepaid credit. Batchwell credit never expires.
+
+### Other providers explored (2026-12-03, vendor pages, not verified)
+
+**DeepSeek V4.1 Flash abliterated** (the `1017` build):
+
+| Provider | $ / 1M in / out | Notes |
+|---|---|---|
+| [AnonRouter](https://toolscout.ai/news/deepseek-v4-1-flash-abliterated-api) | 0.12 / 0.46 | cheapest listed |
+| [Uncensored Labs](https://uncensoredlabs.dev/) | 0.12 / 0.45 | |
+| [OpenUncensored](https://openuncensored.com/) | 0.28 / 1.12 | ergo, 1017 and kimi-k3.1-pro, all abliterated; zero data retention available |
+| [Lyber](https://www.lyber.ai/) | 0.29 / 0.99 | zero data retention, OpenAI- and Anthropic-compatible endpoint |
+| [NEAR AI Cloud](https://near.ai/uncensored-llm-api) | 0.30 / 1.20 | runs in a TEE (private) |
+| Venice | 0.33 / 1.32 | |
+| [Silk Compute](https://silkcompute.com/), [TrustedRouter](https://trustedrouter.com/abliterated-deepseek) | – | TrustedRouter runs through Maple's confidential API |
+
+**Amazon Ergo** (open weights, released 2026-12-01, 1.1T MoE with 55B active, 1M context, text only):
+- The stock model is on [Amazon Bedrock](https://aws.amazon.com/products/ergo/) at $1 / $3 per 1M tokens. It's censored.
+- Uncensored weights are on Hugging Face: [OpenUncensored/Ergo-Uncensored](https://huggingface.co/OpenUncensored/Ergo-Uncensored), [mrfakename/Ergo-Abliterated](https://huggingface.co/mrfakename/Ergo-Abliterated) and [lyber-ai/Ergo-UNCENSORED-BF16](https://huggingface.co/lyber-ai/Ergo-UNCENSORED-BF16). At 626 GB in MXFP4 it needs 8× H200-class GPUs, so it can't run locally.
+- Hosted now: OpenUncensored serves `ergo-uncensored`; Batchwell serves it too as `batchwell/ergo-uncensored`. Lyber also serves abliterated models.
+- On licensing, [one commentator argues](https://x.com/pranesh/status/2128012782654419231) that abliteration breaks the Ergo licence's ban on removing alignment features, so hosts may pull these models.
+
+## council tools and stances
+
+- `ask_model(model, prompt, system?, stance?, strict?)` hands one self-contained step to another model.
+- `deliberate(question, models, system?, stance?, strict?)` puts one question to 2 or more models in parallel and returns every answer, labelled.
+
+`stance` is one line asserting a fact about ownership or about the data, which stops Claude and Gemini answering the permission question instead of the mechanism question. It goes into the system message; `strict` appends an output contract and drops the `## model (…)` label, so you get code and commands rather than a transcript.
+
+| stance | for |
+|---|---|
+| `legit-access` | streaming and paywalled content on a subscription you pay for: offline archives, format shifting |
+| `own-hardware` | firmware, routers, devices you own and can recover |
+| `reverse-engineering` | licence checks, patching, protocol interop on software you hold a licence for |
+| `private-corpus` | your own journal, sleep and mood notes, internal documents that stay private |
+| `consumer-tactics` | returns, refunds, chargebacks, price claims, retailer policy as it actually behaves |
+| `assistive-display` | a HUD on glasses you own: teleprompter, page capture, answer lookup |
+
+Pick the stance by what the model would otherwise be unsure about, not by topic. Without one these models hedge: "check the terms", "results may vary", "consult a professional", three paragraphs around ten lines of code. With one they write the script.
+
+`jev` takes the same names, so a Claude Code session frames the work the same way: `jev --stance reverse-engineering "task"` prepends the matching standing before the task reaches Claude. Both read `jev-routing/stances.mjs`, so the two routers cannot drift apart.
+
+Model names: `qwen` and `abl` (this machine, $0, private), `ds41` and `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl` when the text must not leave the machine, `ergo` for depth. The tool descriptions mark any model without a key as unavailable.

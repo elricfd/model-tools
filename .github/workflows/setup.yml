@@ -1,0 +1,49 @@
+name: setup
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [setup.mjs, update.mjs, '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'claude-pressure/**', 'sci-hub-mcp-server/**']
+permissions:
+  contents: read
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Linux dev packages (match screenlive/README.md)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang libclang-dev libssl-dev libasound2-dev libpipewire-0.3-dev libegl-dev libgbm-dev libxcb1-dev libxcb-randr0-dev
+      - name: Self-tests
+        run: |
+          for f in jev-routing/jev.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs jev-routing/claude-max-relay.mjs claude-pressure/claude/pressure-test/pt.mjs setup.mjs update.mjs; do
+            echo "== $f"; node "$f" --selftest
+          done
+      - name: Dry run
+        run: node setup.mjs --dry-run
+      - name: Setup (needs-you items do not fail the job)
+        run: node setup.mjs
+      - name: Second run changes nothing
+        run: |
+          node setup.mjs | tee second.txt
+          ! grep -E '^(done|would|failed) ' second.txt
+      - name: sci-hub tests (offline)
+        run: |
+          py=sci-hub-mcp-server/.venv/bin/python; [ -x "$py" ] || py=sci-hub-mcp-server/.venv/Scripts/python.exe
+          "$py" -B sci-hub-mcp-server/test_sci_hub.py
+      - name: ScreenLive tests
+        working-directory: screenlive
+        run: cargo test --release --locked -- --skip captures_a_real_frame --skip audio_devices_are_usable

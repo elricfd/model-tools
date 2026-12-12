@@ -1,2 +1,3 @@
 setup.log
 *.lnk.disabled
+.env

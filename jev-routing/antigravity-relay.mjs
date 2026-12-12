@@ -3,7 +3,7 @@
 // Antigravity Cloud Code endpoint, billed to the Gemini AI Pro subscription instead of an API key.
 // Token comes from antigravity-auth.mjs; the envelope (project, user_prompt_id, requestType) is the one
 // the agy client sends, which is what the endpoint checks before it will answer.
-//   bun antigravity-relay.mjs [--port 10551] [--key whatever-cherry-sends] [--selftest]
+//   bun antigravity-relay.mjs [--port 10551] [--key local] [--selftest]
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ const UA = 'antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=
 const args = process.argv.slice(2);
 const arg = (name, dflt) => { const i = args.indexOf(`--${name}`); return i < 0 ? dflt : args[i + 1]; };
 const PORT = Number(arg('port', 10551));
-const KEY = arg('key', 'local'); // anything non-empty: council's pick() only needs a provider row with a key, and this gate is convenience, not security
+const KEY = arg('key', 'local'); // council sends ANTIGRAVITY_RELAY_KEY from jev-routing/.env; this gate is convenience, not security
 const SELFTEST = args.includes('--selftest');
 
 // --- token -------------------------------------------------------------------

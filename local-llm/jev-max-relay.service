@@ -1,16 +1,13 @@
 [Unit]
 Description=Claude Max relay for jev routing on http://127.0.0.1:10553 (opus, sonnet, fable)
-# run on the host, not from Cherry's sandbox: a sandbox restart killed the relay twice and took every
-# Claude route with it until it was started again by hand
 After=network-online.target
 
 [Service]
 WorkingDirectory=%h/Documents/model-tools
 # systemd's default PATH has no ~/.local/bin, so `claude` was not resolvable and every call failed with
-# "claude exited undefined"; the relay wraps with flatpak-spawn only where that launcher exists
+# "claude exited undefined". Optional: council runs Claude Code itself; this only serves other programs.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Cherry's bundled bun: ~/.cherrystudio inside the sandbox is this path on the host
-ExecStart=%h/.var/app/com.cherry_ai.CherryStudio/.cherrystudio/bin/bun jev-routing/claude-max-relay.mjs --port 10553 --key local
+ExecStart=/usr/bin/env node jev-routing/claude-max-relay.mjs --port 10553 --key local
 Restart=always
 RestartSec=3
 

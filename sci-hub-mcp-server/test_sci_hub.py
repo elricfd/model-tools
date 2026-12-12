@@ -17,6 +17,7 @@ from requests.structures import CaseInsensitiveDict
 import sci_hub_search as ss
 import sci_hub_server
 
+real_open_copy, ss.open_copy = ss.open_copy, lambda doi: {}  # most checks below are about papers with no free copy
 logging.disable(logging.CRITICAL)  # keep output clean; the stdout check below still catches print()
 
 
@@ -198,7 +199,7 @@ item = {'DOI': '10.1234/abc', 'title': ['T'], 'author': [{'family': 'Doe', 'give
 calls = serve(crossref([item]))
 fake = use_scihub(FakeSciHub(None, 'https://mirror.example/abc.pdf'))
 assert ss.search_papers_by_keyword('k', 5) == [{'doi': '10.1234/abc', 'pdf_url': 'https://mirror.example/abc.pdf',
-                                                'status': 'success', 'title': 'T', 'author': 'Doe, J; Roe', 'year': '2020'}]
+                                                'status': 'success', 'source': 'sci-hub', 'title': 'T', 'author': 'Doe, J; Roe', 'year': '2020'}]
 assert len(calls) == 1 and fake.lookups == 2  # no per-DOI Crossref request
 
 # DOI search fetches Crossref metadata; failure leaves empty fields
@@ -208,7 +209,7 @@ r = ss.search_paper_by_doi('doi:10.1234/abc')
 assert r['title'] == 'T' and r['year'] == '2020' and calls[0][0] == ss.CROSSREF + '/10.1234%2Fabc'
 serve(requests.exceptions.ConnectionError('down'))
 use_scihub(FakeSciHub(PDF))
-assert ss.search_paper_by_doi('10.1234/abc') == {'doi': '10.1234/abc', 'pdf_url': PDF, 'status': 'success',
+assert ss.search_paper_by_doi('10.1234/abc') == {'doi': '10.1234/abc', 'pdf_url': PDF, 'status': 'success', 'source': 'sci-hub',
                                                  'title': '', 'author': '', 'year': ''}
 
 # mirrors exhausted, unsafe mirror URL, TLS error surfaced; nothing on stdout
@@ -229,7 +230,23 @@ with contextlib.redirect_stdout(out):
     assert ss.search_papers_by_keyword('k') == []
 assert out.getvalue() == '', out.getvalue()
 
-# every tool has a description
+# a paper that is free elsewhere never reaches Sci-Hub, by DOI, title or keyword; neither does a failed check
+ss.open_copy = lambda doi: {'pdf_url': 'https://free.example/a.pdf'}
+fake = use_scihub(FakeSciHub(PDF))
+serve(crossref([item]), crossref([item]))
+found = [ss.search_paper_by_doi('10.1234/abc', {'title': 'T'}), ss.search_paper_by_title('t'), *ss.search_papers_by_keyword('k')]
+assert [f['source'] for f in found] == ['open access'] * 3 and fake.lookups == 0
+serve(requests.exceptions.ConnectionError('down'))
+ss.open_copy = real_open_copy
+assert ss.search_paper_by_doi('10.1234/abc')['status'].startswith('open_access_check_failed') and fake.lookups == 0
+assert ss.search_paper_by_doi('10.1234/abc', {'title': 'T'}, open_copy_failed=True)['source'] == 'sci-hub' and fake.lookups == 1
+serve(resp(404))
+assert real_open_copy('10.1234/abc') == {}
+serve(crossref([item]))
+assert asyncio.run(sci_hub_server.get_paper_metadata('10.1234/abc')).get('error') and fake.lookups == 1
+
+# every tool has a description, and clients are told when to use them
+assert len(sci_hub_server.INSTRUCTIONS) < 2048 and sci_hub_server.mcp.instructions == sci_hub_server.INSTRUCTIONS  # Claude Code cuts at 2 KB
 tools = asyncio.run(sci_hub_server.mcp.list_tools())
 assert len(tools) == 5 and all((t.description or '').strip() for t in tools), [(t.name, t.description) for t in tools]
 

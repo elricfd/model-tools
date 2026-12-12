@@ -6,6 +6,15 @@
 
 An MCP server over Sci-Hub: article lookup by DOI, title or keyword, metadata, and PDF download.
 
+## When it is used
+
+Only when a request needs the full text of a specific paper and no free copy opens. Two gates:
+
+1. **jev decides.** The server sends every client its instructions on connect: ask `jev_decide` first, with the options `scihub`, `open` and `none`. `node test_jev_gate.mjs` runs 15 sample requests through jev with that exact wording (15 of 15 on 2026-12-12).
+2. **The server checks.** Every search asks OpenAlex for a free legal copy first (only the DOI is sent). If there is one it is returned with `source: "open access"` and Sci-Hub is not contacted. If OpenAlex cannot be reached, Sci-Hub is not contacted either. `open_copy_failed=true` is for a free copy that did not open.
+
+Known limit, 2026-12-12: the Sci-Hub addresses in the pinned `scihub==0.0.1` package did not respond, so in practice only the free copies came back. Using Sci-Hub is also illegal in some countries.
+
 ## ✨ Core Features
 
 - 🔎 Paper Search by DOI: Find papers using their Digital Object Identifier ✅
@@ -90,7 +99,7 @@ The Sci-Hub MCP Server provides the following tools:
 2. `search_scihub_by_title`: Search for a paper on Sci-Hub using its title.
 3. `search_scihub_by_keyword`: Search for papers on Sci-Hub using a keyword.
 4. `download_scihub_pdf`: Download a paper PDF from Sci-Hub.
-5. `get_paper_metadata`: Get metadata information for a paper using its DOI.
+5. `get_paper_metadata`: Title, authors and year from Crossref. Never contacts Sci-Hub.
 
 ### Searching Papers by DOI
 

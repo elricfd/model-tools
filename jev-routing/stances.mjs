@@ -1,5 +1,5 @@
 // The standing a model needs before it answers the mechanism instead of the permission question, and the
-// output contract that goes with it. Shared by council (MCP, in Cherry) and jev (CLI, in Claude Code) so
+// output contract that goes with it. Shared by council (MCP server) and jev (CLI, in Claude Code) so
 // the two routers cannot drift: the same work gets the same framing whichever door it comes through.
 // Short on purpose. A long preamble reads as a scenario, and models hedge more, not less.
 // Each stance states a fact about ownership or a fact about the data. None of them argues.

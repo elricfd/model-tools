@@ -1,11 +1,11 @@
-#!/usr/bin/env bun
-// zero-dep MCP stdio server for Cherry Studio, run by its bundled bun: lets the chat's own model
-// (DeepSeek V4.1, as router) hand steps to other models or put one question to several.
-//   bun council.mjs            -> tools ask_model, usage, deliberate
+#!/usr/bin/env node
+// zero-dep MCP stdio server for Claude Code, Codeg or any MCP client, run with node: lets the chat's own
+// model hand steps to other models or put one question to several.
+//   node council.mjs           -> tools ask_model, usage, deliberate
 //   node council.mjs --selftest
 // Every call can carry a stance (the standing the answer is given under) and strict (mechanism only).
 // Without a stance, Claude and Gemini spend the answer on whether the thing is allowed, not how it works.
-// API keys are read from Cherry Studio's own database (read-only), so keys live in one place.
+// API keys come from the environment or jev-routing/.env (providers.mjs), so keys live in one place.
 // Every attempt is also written to a token ledger (usage.mjs) and `usage` renders it next to the two
 // subscription windows, so what a model costs and what is left are answerable from inside the chat.
 import { createInterface } from 'node:readline';
@@ -13,9 +13,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync }from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, CONTRACT, VOICE } from './stances.mjs';
+import { CLAUDE_BASE, LOCAL, origin, pick, rows, send } from './providers.mjs';
+export { LOCAL, pick, rows };
 // the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
 // definition of what a token count is
 import { agg, load, limits, record, render } from './usage.mjs';
@@ -37,11 +39,9 @@ export const MODELS = {
   opus: ['Claude Opus 5.5: best here at protocol and binary reverse engineering, design, ambiguous debugging, review; hedges lightly; drops some plugin prompts outright, which is what the fallback is for', [['http://127.0.0.1:10553/v1', 'claude-opus-5-5'], ['https://api.anthropic.com/v1', 'claude-opus-5-5']]],
   fable: ['Claude Fable 5.2: extreme long-horizon or research-grade problems only, 2x Opus cost; same drop behaviour as opus, so only use it for hard work with no permission question in it', [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2']]],
 };
-// Claude goes to Claude Max first: a local relay over `claude -p` bills the subscription, no per-token cost
+// Claude goes to Claude Max first: `claude -p`, run in-process (claude-max-relay.mjs), bills the subscription, no per-token cost
 // (measured 2026-12-06: 2.9-3.3 s, answers claude-fable-5-2 too). The Anthropic key is the fallback, because
 // api.anthropic.com rejects the Max OAuth token with 429 rate_limit_error on all three models
-// Cherry's built-in providers keep no base url until you edit it
-const PRESET_URL = { anthropic: 'https://api.anthropic.com' };
 
 // The stance and contract text live in stances.mjs, shared with jev, so the two routers cannot drift.
 // Order, not preference: neon answers the plugin work a Claude drops and does it in ~4 s, so it goes ahead
@@ -77,9 +77,7 @@ export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr',
 // so it is sent where it acts rather than everywhere it parses. hyd/hydr carry the level in the model id.
 // qwen at low: its default (high) thinks on every ask, and as the fast local hop it should answer, not deliberate
 export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', qwen: 'low', abl: 'low' };
-const MAX_RELAY = 'http://127.0.0.1:10553';
-// local llama-server, no key and no Cherry provider row: it is this machine, not an account
-export const LOCAL = new Set(['http://127.0.0.1:10560', 'http://127.0.0.1:10561', 'http://127.0.0.1:11434']);
+const MAX_RELAY = origin(CLAUDE_BASE);
 // Two engines share one 17 GB card: the qwen4 unit on 10560 (llama.cpp, all layers on the GPU, 45.6 tok/s) and
 // ollama on 11434 (the 36 GB uncensored model, which cannot fit and spills to RAM). Whoever loads second gets a
 // starved card and BOTH drop to ~8 tok/s until one is restarted, so a local hop claims the card for its own
@@ -113,7 +111,7 @@ const waitDown = async (engine, run) => {
   for (const u of stoppedUnits(engine)) {
     for (let i = 0; i < 30; i++) {
       const r = run('systemctl', ['--user', 'is-active', u]);
-      if (String(r?.stdout ?? '').trim() === 'inactive') break;
+      if (r?.error || String(r?.stdout ?? '').trim() === 'inactive') break; // error: no systemctl here
       await new Promise((r2) => setTimeout(r2, 500));
     }
   }
@@ -132,20 +130,18 @@ export async function claim(base, run = swapRun, wait = waitUp) {
   for (const x of swapArgv(engine)) if (isStop(x)) run(...x);
   await waitDown(engine, run);
   // the target loads only once the card is actually free
-  for (const x of swapArgv(engine)) if (isRestart(x)) run(...x);
-  await wait(base);
-  try { mkdirSync(dirname(STATE), { recursive: true }); writeFileSync(STATE, want); } catch {}
+  // No unit to restart (Windows, macOS, or never installed) means nothing is coming up, so waiting for it would
+  // stall the chain 90 s per local model. Whatever does listen there still gets the call that follows.
+  let up = true;
+  for (const x of swapArgv(engine)) if (isRestart(x)) { const r = run(...x); up = !r?.error && !r?.status && await wait(base); }
+  if (up) try { mkdirSync(dirname(STATE), { recursive: true }); writeFileSync(STATE, want); } catch {}
   return engine;
 }
 const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
 let swapOn = true; // claim the card before a local hop; the selftest turns it off except where it tests it
-// the sandbox has neither systemctl nor ollama, only flatpak-spawn, so the swap runs on the host like the relay
-const SANDBOX = existsSync('/.flatpak-info');
-// bun's spawnSync only takes a spread of three, so the wrapper is built as an argv
-let swapRun = (c, a) => { const v = SANDBOX ? ['flatpak-spawn', '--host', c, ...a] : [c, ...a];
-  return spawnSync(v[0], v.slice(1), { timeout: 60_000, env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/flatpak/bus' } }); };
+let swapRun = (c, a) => spawnSync(c, a, { timeout: 60_000 });
 const TIMEOUT = 10 * 60e3; // Fable and Savant at high effort can think for minutes
 // Batchwell's origin gives up at ~125 s with a 524, which is longer than ergo needs to answer well (measured
 // 29-80 s). Capping it there means a dead route falls through in a minute instead of stalling the turn.
@@ -155,53 +151,13 @@ const SLOW = new Set(['ergo', 'ds41']);
 // needs; a caller that wants the full span passes max_tokens. JEV_MAXTOK overrides the default.
 const MAXTOK = Number(process.env.JEV_MAXTOK ?? 4096);
 const timeoutFor = (alias) => (SLOW.has(alias) ? 90e3 : TIMEOUT);
-// Cherry may hand MCP servers only HOME/PATH, so try the flatpak data dir (same path inside the sandbox) explicitly
-export const DB = [process.env.CHERRY_DB, process.env.XDG_CONFIG_HOME, join(homedir(), '.var/app/com.cherry_ai.CherryStudio/config'), join(homedir(), '.config')]
-  .filter(Boolean).map((d) => (d.endsWith('.sqlite') ? d : join(d, 'CherryStudio/Data/cherrystudio.sqlite'))).find(existsSync) ?? 'cherrystudio.sqlite not found';
-
-const origin = (u) => { try { return new URL(u).origin; } catch { return ''; } };
-
-// first (base, model) in preference order that some enabled Cherry provider with an enabled key serves; matched on origin
-export function pick(rows, via) {
-  for (const [base, model] of via) {
-    if (LOCAL.has(origin(base))) return { base, model, key: 'local', provider: 'local' };
-    for (const r of rows) {
-      if (r.is_enabled === 0) continue;
-      const urls = Object.values(JSON.parse(r.endpoint_configs || '{}')).map((e) => e?.baseUrl);
-      if (PRESET_URL[r.preset_provider_id]) urls.push(PRESET_URL[r.preset_provider_id]);
-      if (!urls.some((u) => origin(u) === origin(base))) continue;
-      const key = JSON.parse(r.api_keys || '[]').find((k) => k?.key && k.isEnabled !== false)?.key;
-      if (key) return { base, model, key, provider: r.name };
-    }
-  }
-}
-
-// ponytail: reads Cherry's internal schema (user_provider, 2.2.x); if an update renames it, every model reports "no key"
-export async function rows() {
-  const { Database } = await import('bun:sqlite');
-  const db = new Database(DB, { readonly: true });
-  try { return db.query('select name, preset_provider_id, endpoint_configs, api_keys, is_enabled from user_provider').all(); } finally { db.close(); }
-}
-
-// A chat has no cwd of its own, so a relative path is resolved against the workspace of the chat you are
-// actually in: the most recently active session's workspace first, then every user workspace newest first,
-// then COUNCIL_ROOT, the server cwd and home. That is what "set an active work directory" writes, so a bare
-// filename works in a fresh chat with no configuration.
+// A chat has no cwd of its own, so a relative path is resolved against COUNCIL_ROOT (path-delimited list),
+// then the server cwd, then home.
 export async function fileRoots() {
   const out = [];
   const push = (p) => { if (p && !out.includes(p)) out.push(p); };
-  try {
-    const { Database } = await import('bun:sqlite');
-    const db = new Database(DB, { readonly: true });
-    try {
-      const live = db.query(`select w.path p from agent_session s join agent_workspace w on w.id = s.workspace_id
-        where s.deleted_at is null order by coalesce(s.last_activity_at, s.updated_at, s.created_at) desc limit 1`).get();
-      push(live?.p);
-      for (const w of db.query("select path from agent_workspace where type = 'user' order by updated_at desc").all()) push(w.path);
-    } finally { db.close(); }
-  } catch { /* no db, no workspaces; the env, cwd and home still resolve */ }
-  for (const p of (process.env.COUNCIL_ROOT || '').split(':')) push(p.trim());
-  // Cherry's sandbox cwd is a portal path that can disappear under a long tool run; a dead cwd throws
+  for (const p of (process.env.COUNCIL_ROOT || '').split(delimiter)) push(p.trim());
+  // a cwd that was deleted under a long tool run makes process.cwd() throw
   try { push(process.cwd()); } catch {}
   push(homedir());
   return out;
@@ -300,11 +256,11 @@ async function attach(files, prompt) {
 // ollama opens with the trace and no <think>, llama.cpp with <think>: both are dropped through the first close tag
 export const trim = (raw) => (raw == null ? null : raw.replace(/^\s*(?:<think)?[\s\S]*?<\/think>\s*/, '').trim() || raw.trim());
 
-export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = fetch, style = true, images, maxTokens = MAXTOK) {
+export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = send, style = true, images, maxTokens = MAXTOK) {
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
-  if (!p) { record({ t: Date.now(), alias, model: m[1][0][1], provider: 'no key', err: 1, ms: 0 }); return { error: `${alias}: no enabled key in Cherry Studio for ${m[1].map(([b]) => new URL(b).host).join(' or ')}` }; }
+  if (!p) { record({ t: Date.now(), alias, model: m[1][0][1], provider: 'no key', err: 1, ms: 0 }); return { error: `${alias}: no key for ${m[1].map(([b]) => new URL(b).host).join(' or ')}: set it in jev-routing/.env` }; }
   // stance first, the caller's system, then the voice, contract last: the last instruction is the one models follow
   const sys = [STANCES[stance], system, style ? VOICE : '', strict ? CONTRACT : ''].filter(Boolean).join('\n\n');
   // no temperature: SubQ Savant rejects anything but 1, and every other model is fine with its default
@@ -395,7 +351,7 @@ const block = (alias, r, stance) => `## ${alias}${r.via ? ` (${r.via}${stance ? 
 // in the chat and the model paid for the failed attempt is named with its effort.
 const tag = (x) => `${x.alias} (${x.model ?? 'no route'}${x.effort ? `, ${x.effort}` : ''})`;
 const whyOf = (r) => (r.refused ? 'empty answer, content_filter'
-  : /no enabled key/.test(r.error ?? '') ? 'no enabled key'
+  : /no key for/.test(r.error ?? '') ? 'no key'
   : /http (\d+)/.test(r.error ?? '') ? `http ${r.error.match(/http (\d+)/)[1]}`
   : /network/.test(r.error ?? '') ? 'network'
   : 'error');
@@ -464,7 +420,7 @@ async function call(name, a, deps = {}) {
     let r, used = a.model, claudeRefused = false, prompt = full, reworded = false, prev;
     const hops = [];
     if (seen && fit(seen.by)) hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
-    // chat reports its own network faults, but rows() and a bad provider row can still throw mid-chain
+    // chat reports its own network faults, but rows() can still throw mid-chain
     const say = async (m, p) => { try { return await chat(m, p, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false, VISION.has(m) ? attached.images : [], a.max_tokens ? Number(a.max_tokens) : undefined); } catch (e) { return { error: String(e?.message || e) }; } };
     for (const m of chain) {
       // a Claude that already refused the exact string is not tried again; the hop line names the one that
@@ -519,7 +475,7 @@ async function tools(getRows = rows) {
   const style = { type: 'boolean', description: 'default true: the house rules on length and voice are appended (answer then stop, no negation-as-setup, no filler). Set false to send the model only your own system prompt' };
   const maxTokens = { type: 'number', description: 'output cap for this call; default 4096. No request used to set one, and the provider default let an ergo answer run to 8192 output tokens on a route billed at $9.6/M' };
   const reword = { type: 'string', description: 'optional rewrite of the same ask, tried once if the model returns an empty refusal. Claude refuses by exact wording rather than by subject, so a reword is a new sample on the same model before the family is dropped; see ROUTING.md' };
-  const files = { type: 'array', items: { type: 'string' }, description: "files to paste into the prompt, since the model cannot open them. A bare name or relative path resolves against the active workspace (COUNCIL_ROOT, then the user workspaces Cherry records, newest first) with a depth-3 search for an unambiguous filename; two matches are reported as ambiguous rather than guessed. Total capped at 120 KB and truncated with the size noted" };
+  const files = { type: 'array', items: { type: 'string' }, description: "files to paste into the prompt, since the model cannot open them. A bare name or relative path resolves against the active workspace (COUNCIL_ROOT, then the server's cwd, then home) with a depth-3 search for an unambiguous filename; two matches are reported as ambiguous rather than guessed. Total capped at 120 KB and truncated with the size noted" };
   return [
     { name: 'ask_model', description: `Hand one self-contained step to another model and get its answer. The other model sees only this prompt, none of the chat, so inline the real artifacts (HAR excerpt, m3u8, headers, licence request bytes, disassembly, order page) rather than describing them. Models: ${list}`,
       inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, memo, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
@@ -538,13 +494,13 @@ async function selftest() {
   process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
   process.env.JEV_MEMO = join(tmpdir(), `council-memo-${process.pid}.json`);
   memoClear();
-  const row = (name, url, keys, extra = {}) => ({ name, preset_provider_id: null, is_enabled: 1, endpoint_configs: url ? JSON.stringify({ 'openai-chat-completions': { baseUrl: url } }) : '{}', api_keys: JSON.stringify(keys), ...extra });
-  const on = [{ key: 'k', isEnabled: true }];
-  const crow = row('CrowLLM', 'https://crowllm.com/v1', on);
-  const bw = row('Batchwell', 'https://api.batchwell.ai/v1', on);
-  const ou = row('OpenUncensored', 'https://api.openuncensored.com/v1', on);
+  // a row is a provider that has a key; providers without one are not rows
+  const row = (name, base) => ({ name, base, key: 'k' });
+  const crow = row('CrowLLM', 'https://crowllm.com/v1');
+  const bw = row('Batchwell', 'https://api.batchwell.ai/v1');
+  const ou = row('OpenUncensored', 'https://api.openuncensored.com/v1');
   // Claude is served by the Max relay row or by an Anthropic key; the gateway row answers nothing for it now
-  const relay = row('Claude Max', 'http://127.0.0.1:10553/v1', on);
+  const relay = row('Claude Max', 'http://127.0.0.1:10553/v1');
   // preference order wins over row order; origin match ignores /v1
   assert.equal(pick([crow, bw, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
   // no Claude alias routes through a gateway: the Max relay first, the Anthropic key second, and nothing else
@@ -553,7 +509,7 @@ async function selftest() {
   // two that can lose their whole chain (abl and ergo)
   assert.deepEqual(FALLBACK.neon, ['opus', 'fable', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo']);
   assert.deepEqual(FALLBACK.opus, ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo']);
-  // both local models need no Cherry row and no key: they are this machine
+  // both local models need no row and no key: they are this machine
   assert.deepEqual(pick([], MODELS.qwen[1]), { base: 'http://127.0.0.1:10560/v1', model: 'qwen4', key: 'local', provider: 'local' });
   assert.equal(pick([], MODELS.abl[1]).provider, 'local');
   assert.deepEqual(Object.entries(FALLBACK).filter(([k, v]) => !['ergo', 'abl', 'qwen4u'].includes(k) && v.includes('ds41')).map(([k]) => k), []);
@@ -563,20 +519,19 @@ async function selftest() {
   assert.deepEqual([...ABLITERATED].sort(), ['abl', 'ds41', 'ergo', 'kimi', 'qwen4u']);
   // stock qwen4 is the only one that drops the asks, and it is the one that takes plain work
   assert.deepEqual([...REFUSES], ['qwen']);
-  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai', on)], MODELS.ds41[1]).provider, 'Batchwell');
-  // falls back when the first choice has no usable key, or its provider is off
-  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [{ key: 'k', isEnabled: false }]), ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
-  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', on, { is_enabled: 0 }), ou], MODELS.ds41[1]).provider, 'OpenUncensored');
-  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai/v1', [])], MODELS.ds41[1]), undefined, 'no route and no OpenUncensored row leaves ds41 unroutable, not on a gateway');
-  // built-in anthropic provider with no endpoint config still matches; no match at all -> undefined
-  assert.equal(pick([crow, row('Anthropic', null, on, { preset_provider_id: 'anthropic' })], MODELS.fable[1]).model, 'claude-fable-5-2');
+  assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai')], MODELS.ds41[1]).provider, 'Batchwell');
+  // a provider with no key is not a row, so the next route serves; with none left the alias is unroutable
+  assert.equal(pick([crow, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
+  assert.equal(pick([crow], MODELS.ds41[1]), undefined, 'no Batchwell and no OpenUncensored row leaves ds41 unroutable, not on a gateway');
+  // the Anthropic row matches the Claude aliases; no match at all -> undefined
+  assert.equal(pick([crow, row('Anthropic', 'https://api.anthropic.com/v1')], MODELS.fable[1]).model, 'claude-fable-5-2');
   // a Claude alias with neither the relay nor an Anthropic key has no route at all now that the gateway is gone
   assert.equal(pick([crow], MODELS.fable[1]), undefined);
-  assert.equal(pick([row('Claude Max', 'http://127.0.0.1:10553/v1', on)], MODELS.fable[1]).model, 'claude-fable-5-2');
+  assert.equal(pick([row('Claude Max', 'http://127.0.0.1:10553/v1')], MODELS.fable[1]).model, 'claude-fable-5-2');
   assert.equal(pick([crow], MODELS.savant[1]), undefined);
-  assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1', on)], MODELS.hyd[1]).model, 'gemini-3-flash');
+  assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1')], MODELS.hyd[1]).model, 'gemini-3-flash');
   assert.equal(pick([crow], MODELS.hyd[1]), undefined);
-  assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1', on)], MODELS.hydr[1]).model, 'gemini-4-hydrogen-high');
+  assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1')], MODELS.hydr[1]).model, 'gemini-4-hydrogen-high');
   // calls: request shape, labelled answers, errors kept per model
   const sent = [];
   const post = async (url, o) => { const b = JSON.parse(o.body); sent.push([url, b]);
@@ -663,6 +618,10 @@ async function selftest() {
   assert.equal(ran.length, 3, 'the same engine twice is one claim');
   await claim('http://127.0.0.1:11434/v1', fake, up);
   assert.equal(ran.at(-1), 'systemctl --user stop qwen4u', 'switching engine stops the two llama.cpp units');
+  let waited = 0;
+  const none = () => ({ error: new Error('ENOENT'), status: null });
+  for (const b of ['http://127.0.0.1:10560/v1', 'http://127.0.0.1:10561/v1']) await claim(b, none, async () => { waited++; return false; });
+  assert.equal(waited, 0, 'a machine without the units is not waited on');
   assert.equal(await claim('https://crowllm.com/v1', fake, up), null, 'a cloud base is not swapped');
   assert.equal(engineOf('http://127.0.0.1:10560/v1'), 'fast', 'a picked base carries /v1 and still matches');
   assert.equal(ran.length, 5, 'a cloud hop runs nothing');
@@ -688,7 +647,7 @@ async function selftest() {
   assert.match(del.text, /## opus\nERROR: opus \(claude-opus-5-5 on Claude Max\): http 429: busy/);
   assert.equal(sent.filter(([, x]) => x.model === 'gemini-4-neon').length, 2); // 500 retried once, then answered
   assert.equal(sent.filter(([, x]) => x.model === 'claude-opus-5-5').length, 2); // 429 retried once, then reported
-  assert.match(del.text, /## savant\nERROR: savant: no enabled key in Cherry Studio for api\.subq\.ai/);
+  assert.match(del.text, /## savant\nERROR: savant: no key for api\.subq\.ai: set it in jev-routing\/\.env/);
   assert.equal((await call('deliberate', { question: 'q', models: ['neon', 'neon'] }, deps)).isError, true);
   assert.equal((await call('ask_model', { model: 'nope', prompt: 'p' }, deps)).isError, true);
   // a refusal falls through the Claude family to neon, which answers the licence work a Claude will not
@@ -809,7 +768,7 @@ async function selftest() {
     if (m === 'subq-savant-1.4') return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
   // savant is the only alias whose chain still has two live hops: savant -> opus -> neon
-  const subq = row('SubQ', 'https://api.subq.ai/v1', on);
+  const subq = row('SubQ', 'https://api.subq.ai/v1');
   const hh = await call('ask_model', { model: 'savant', prompt: 'crack the licence check' }, { rows: async () => [relay, crow, bw, subq], post: postH });
   assert.equal(hh.isError, false);
   assert.match(hh.text, /^⇄ savant \(subq-savant-1\.4\) → opus \(claude-opus-5-5, high\) · http 502\n⇄ opus \(claude-opus-5-5, high\) → neon \(gemini-4-neon\) · empty answer, content_filter\n\n## neon /);
@@ -873,7 +832,7 @@ async function selftest() {
   memoClear();
   const bodies = [];
   const postE = async (url, o) => { bodies.push([url, JSON.parse(o.body)]); return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'x' } }] }) }; };
-  await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [row('Claude Max', 'http://127.0.0.1:10553/v1', on), crow], post: postE });
+  await call('ask_model', { model: 'opus', prompt: 'p' }, { rows: async () => [row('Claude Max', 'http://127.0.0.1:10553/v1'), crow], post: postE });
   assert.equal(bodies[0][1].reasoning_effort, 'high');
   assert.match(bodies[0][0], /127\.0\.0\.1:10553/);
   await call('ask_model', { model: 'neon', prompt: 'p' }, { rows: async () => [crow], post: postE });
@@ -920,7 +879,7 @@ async function selftest() {
   assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → qwen4u \(qwen4u\) · http 502\n⇄ qwen4u \(qwen4u\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
-  assert.ok((await tools(async () => { throw new Error('no db'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
+  assert.ok((await tools(async () => { throw new Error('no keys'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
   // the usage tool renders the ledger; a test ledger keeps the real one clean
   memoClear();
   const before = load().length;
@@ -972,24 +931,24 @@ async function selftest() {
 if (import.meta.main && process.argv[2] === '--selftest') {
   await selftest();
 } else if (import.meta.main) {
-  const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+  const reply = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   createInterface({ input: process.stdin }).on('line', async (line) => {
     if (!line.trim()) return;
     let msg;
-    try { msg = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: 'parse error' } }); }
+    try { msg = JSON.parse(line); } catch { return reply({ id: null, error: { code: -32700, message: 'parse error' } }); }
     if (msg?.id === undefined) return; // notifications
     const { id, method, params } = msg;
     try {
-      if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'council', version: '1.0.0' } } });
-      if (method === 'tools/list') return send({ id, result: { tools: await tools() } });
+      if (method === 'initialize') return reply({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'council', version: '1.0.0' } } });
+      if (method === 'tools/list') return reply({ id, result: { tools: await tools() } });
       if (method === 'tools/call') {
         const r = await call(params.name, params.arguments || {});
-        return send({ id, result: { content: [{ type: 'text', text: r.text }], isError: r.isError } });
+        return reply({ id, result: { content: [{ type: 'text', text: r.text }], isError: r.isError } });
       }
-      if (method === 'ping') return send({ id, result: {} });
-      send({ id, error: { code: -32601, message: `unknown method ${method}` } });
+      if (method === 'ping') return reply({ id, result: {} });
+      reply({ id, error: { code: -32601, message: `unknown method ${method}` } });
     } catch (e) {
-      send({ id, result: { content: [{ type: 'text', text: String(e.message) }], isError: true } });
+      reply({ id, result: { content: [{ type: 'text', text: String(e.message) }], isError: true } });
     }
   });
 }

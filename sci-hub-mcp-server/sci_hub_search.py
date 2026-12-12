@@ -18,6 +18,7 @@ if not VERIFY:
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 CROSSREF = 'https://api.crossref.org/works'
+OPENALEX = 'https://api.openalex.org/works'
 DOI_RE = re.compile(r'10\.\d{4,9}/\S+')
 MAX_PDF_BYTES = 100 * 1024 * 1024
 REDIRECTS = (301, 302, 303, 307, 308)
@@ -94,11 +95,34 @@ def crossref_meta(doi):
         return dict(EMPTY_META)
 
 
-def search_paper_by_doi(doi, meta=None):
-    """Resolve a DOI to a Sci-Hub PDF URL without downloading it; meta (title/author/year) skips the Crossref lookup."""
+def open_copy(doi):
+    """Links to a free legal copy ({} if none is known). Raises when the index cannot be asked."""
+    r = requests.get(f'{OPENALEX}/doi:{quote(doi, safe="/")}', params={'select': 'best_oa_location'}, timeout=15, verify=VERIFY)
+    if r.status_code == 404:
+        return {}
+    r.raise_for_status()
+    best = r.json().get('best_oa_location') or {}
+    links = {'pdf_url': best.get('pdf_url'), 'page_url': best.get('landing_page_url')}
+    return {k: v for k, v in links.items() if v}
+
+
+def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
+    """Links to a free legal copy of a DOI, else its Sci-Hub PDF URL; nothing is downloaded.
+
+    Every search goes through here, so Sci-Hub is never contacted for a paper that is free elsewhere.
+    meta (title/author/year) skips the Crossref lookup.
+    """
     clean = normalize_doi(doi)
     if not clean:
         return {'doi': doi, 'status': 'invalid_doi'}
+    if not open_copy_failed:
+        try:
+            free = open_copy(clean)
+        except Exception as e:
+            log.warning('Open-access lookup failed for %s: %s', clean, _err_text(e))
+            return {'doi': clean, 'status': 'open_access_check_failed: Sci-Hub was not contacted; try again'}
+        if free:
+            return {'doi': clean, **free, 'status': 'success', 'source': 'open access', **(meta or crossref_meta(clean))}
     sh = create_scihub_instance()
     url, err = None, None
     for _ in range(3):
@@ -123,7 +147,7 @@ def search_paper_by_doi(doi, meta=None):
     except ValueError as e:
         log.warning('Rejected PDF URL for %s: %s', clean, e)
         return {'doi': clean, 'status': f'rejected_pdf_url: {e}'}
-    return {'doi': clean, 'pdf_url': url, 'status': 'success', **(meta or crossref_meta(clean))}
+    return {'doi': clean, 'pdf_url': url, 'status': 'success', 'source': 'sci-hub', **(meta or crossref_meta(clean))}
 
 
 def search_paper_by_title(title):
@@ -140,7 +164,7 @@ def search_paper_by_title(title):
 
 
 def search_papers_by_keyword(keyword, num_results=10):
-    """Search Crossref by keyword (1..10 results) and return the papers Sci-Hub has."""
+    """Search Crossref by keyword (1..10 results) and return the papers with a free or Sci-Hub copy."""
     rows = max(1, min(int(num_results), 10))
     papers = []
     try:
