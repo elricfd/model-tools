@@ -1,4 +1,4 @@
-from scihub import SciHub, HEADERS
+from bs4 import BeautifulSoup
 import ipaddress
 import logging
 import os
@@ -17,9 +17,12 @@ if not VERIFY:
     import urllib3
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; model-tools-scihub/1.0)'}
+DEFAULT_MIRRORS = ('sci-hub.se', 'sci-hub.st', 'sci-hub.ru', 'sci-hub.box', 'sci-hub.red')
 CROSSREF = 'https://api.crossref.org/works'
 OPENALEX = 'https://api.openalex.org/works'
 DOI_RE = re.compile(r'10\.\d{4,9}/\S+')
+DOI_PREFIX_RE = re.compile(r'^(?:doi:|https?://(?:dx\.)?doi\.org/)', re.I)
 MAX_PDF_BYTES = 100 * 1024 * 1024
 REDIRECTS = (301, 302, 303, 307, 308)
 EMPTY_META = {'title': '', 'author': '', 'year': ''}
@@ -31,13 +34,59 @@ def _err_text(e):
     return str(e)
 
 
+def _extract_pdf_src(html):
+    """Extract direct PDF URL/path from a Sci-Hub HTML page (iframe, embed, object, or button)."""
+    soup = BeautifulSoup(html, 'html.parser')
+    for tag, attr in (('iframe', 'src'), ('embed', 'src'), ('object', 'data')):
+        el = soup.find(tag, attrs={attr: True})
+        if el and el.get(attr):
+            src = el[attr].strip()
+            return f'https:{src}' if src.startswith('//') else src
+    for el in soup.find_all(['button', 'a']):
+        href = (el.get('href') or '').strip()
+        if '.pdf' in href.lower():
+            return f'https:{href}' if href.startswith('//') else href
+        m = re.search(r"location\.href\s*=\s*['\"]([^'\"]+\.pdf[^'\"]*)['\"]", el.get('onclick') or '', re.I)
+        if m:
+            src = m.group(1).replace('\\/', '/')
+            return f'https:{src}' if src.startswith('//') else src
+    return None
+
+
+class SciHubClient:
+    """Minimal Sci-Hub mirror client using modern domains, 15s timeouts and verified TLS."""
+
+    def __init__(self, mirrors=None):
+        env_m = [m.strip().removeprefix('https://').removeprefix('http://').strip('/')
+                 for m in os.environ.get('SCIHUB_MIRRORS', '').split(',') if m.strip()]
+        self.available_base_url_list = list(mirrors or env_m or DEFAULT_MIRRORS)
+        self.current_base_url_index = 0
+        self.session = requests.Session()
+        self.session.headers.update(HEADERS)
+
+    @property
+    def base_url(self):
+        return f'https://{self.available_base_url_list[self.current_base_url_index]}/'
+
+    def _change_base_url(self):
+        self.current_base_url_index += 1
+        if self.current_base_url_index >= len(self.available_base_url_list):
+            raise Exception('No more scihub urls available, none are working')
+
+    def _get_direct_url(self, doi):
+        r = self.session.get(f'{self.base_url}{doi}', timeout=15, verify=VERIFY)
+        if r.status_code != 200:
+            return None
+        return _extract_pdf_src(r.content)
+
+
 def create_scihub_instance():
-    """Create a SciHub instance whose session verifies TLS (unless disabled) and has a default timeout."""
-    sh = SciHub()
+    """Create a SciHub client whose session enforces VERIFY and a default timeout."""
+    sh = SciHubClient()
     get = sh.session.get
 
     def checked_get(url, **kw):
-        kw['verify'] = VERIFY  # the package hard-codes verify=False
+        kw['verify'] = VERIFY
         kw.setdefault('timeout', 30)
         return get(url, **kw)
 
@@ -47,11 +96,7 @@ def create_scihub_instance():
 
 def normalize_doi(doi):
     """Return the bare DOI, or None if doi is not one (URLs and PMIDs are rejected)."""
-    d = doi.strip()
-    for prefix in ('doi:', 'https://doi.org/'):
-        if d.lower().startswith(prefix):
-            d = d[len(prefix):]
-            break
+    d = DOI_PREFIX_RE.sub('', doi.strip()).rstrip('.,;)')
     return d if DOI_RE.fullmatch(d) else None
 
 
@@ -97,12 +142,22 @@ def crossref_meta(doi):
 
 def open_copy(doi):
     """Links to a free legal copy ({} if none is known). Raises when the index cannot be asked."""
-    r = requests.get(f'{OPENALEX}/doi:{quote(doi, safe="/")}', params={'select': 'best_oa_location'}, timeout=15, verify=VERIFY)
+    r = requests.get(f'{OPENALEX}/doi:{quote(doi, safe="/")}', params={'select': 'best_oa_location,locations'}, timeout=15, verify=VERIFY)
     if r.status_code == 404:
         return {}
     r.raise_for_status()
-    best = r.json().get('best_oa_location') or {}
-    links = {'pdf_url': best.get('pdf_url'), 'page_url': best.get('landing_page_url')}
+    data = r.json()
+    best = data.get('best_oa_location') or {}
+    # prefer any OA location with a direct pdf_url over a landing-page-only best_oa_location
+    pdf = best.get('pdf_url')
+    page = best.get('landing_page_url')
+    if not pdf:
+        for loc in data.get('locations') or []:
+            if loc and loc.get('is_oa') and loc.get('pdf_url'):
+                pdf = loc['pdf_url']
+                page = page or loc.get('landing_page_url')
+                break
+    links = {'pdf_url': pdf, 'page_url': page}
     return {k: v for k, v in links.items() if v}
 
 
@@ -125,9 +180,9 @@ def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
             return {'doi': clean, **free, 'status': 'success', 'source': 'open access', **(meta or crossref_meta(clean))}
     sh = create_scihub_instance()
     url, err = None, None
-    for _ in range(3):
+    limit = min(len(getattr(sh, 'available_base_url_list', (1, 2, 3, 4, 5))), 6)
+    for _ in range(limit):
         try:
-            # ponytail: _get_direct_url/_change_base_url are private to the pinned scihub==0.0.1
             url = sh._get_direct_url(clean)
         except Exception as e:
             err = e
@@ -150,14 +205,14 @@ def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
     return {'doi': clean, 'pdf_url': url, 'status': 'success', 'source': 'sci-hub', **(meta or crossref_meta(clean))}
 
 
-def search_paper_by_title(title):
+def search_paper_by_title(title, open_copy_failed=False):
     """Find a DOI for title via Crossref, then search Sci-Hub by DOI."""
     try:
         r = requests.get(CROSSREF, params={'query.title': title, 'rows': 1}, timeout=15, verify=VERIFY)
         if r.status_code == 200:
             items = r.json()['message']['items']
             if items:
-                return search_paper_by_doi(items[0]['DOI'], _meta(items[0]))
+                return search_paper_by_doi(items[0]['DOI'], _meta(items[0]), open_copy_failed)
     except Exception as e:
         log.warning('Crossref title search failed: %s', _err_text(e))
     return {'title': title, 'status': 'not_found'}

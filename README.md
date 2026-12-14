@@ -28,9 +28,9 @@ Safe to rerun. Flags: `--only a,b`, `--skip a,b`, `--auto-update` (installs `upd
 Core steps install Claude Code, `jev`, `.env` templates (if absent), `screenpipe` 0.4.60 + MCP (telemetry off), sci-hub venv, Codeg 0.54.0, ScreenLive, `/pressure-test` files in `~/.claude`, and Claude Code user MCPs (`jev`, `council`, `scihub`, `screenpipe`).
 
 Agent steps:
-- `codeg-config`: runs checksum-verified `codeg-server` on Codeg's data dir (close Codeg first) to install/enable Claude Code, Antigravity (Turbo / `--dangerously-skip-permissions`) and OpenCode, enable computer-use switches, and switch off other agents on a fresh DB.
-- `rules`: installs `ponytail` for Claude, writes `~/.claude/rules/voice.md`, and syncs the shared rules block (`<!-- model-tools:start/end -->`) in `~/.gemini/GEMINI.md` and OpenCode's `AGENTS.md`.
-- `agent-mcp`: registers `jev`, `council` and PubMed in `~/.gemini/config/mcp_config.json` and OpenCode's config.
+- `codeg-config`: runs checksum-verified `codeg-server` on Codeg's data dir (close Codeg first) to install/enable Claude Code, Antigravity (Turbo / `--dangerously-skip-permissions`) and OpenCode, order Claude Code/Antigravity/Gemini/OpenCode at the top, enable computer-use/screen sharing, built-in browser (read/drive + JS eval), automations, to-do tasks, multi-agent collaboration and workspace background (`codeg-background.jpg`), and switch off other agents on a fresh DB.
+- `rules`: installs `ponytail` for Claude, writes `~/.claude/rules/voice.md`, and syncs the shared rules block (`<!-- model-tools:start/end -->`, including Connectors/Sci-Hub rules and minor-task routing guards) in `~/.gemini/GEMINI.md` and OpenCode's `AGENTS.md`.
+- `agent-mcp`: registers `jev`, `council`, `pubmed` and `scihub` (when venv ready) in `~/.gemini/config/mcp_config.json` and OpenCode's config.
 - `opencode`: configures the OpenUncensored provider (`deepseek-v4.1-flash-1017-uncensored`, `kimi-k3.1-pro-uncensored`, `ergo-uncensored`) using `OPENUNCENSORED_API_KEY` or git-ignored `jev-routing/openuncensored.key`.
 - `permissions`: sets default auto-bypass permissions without overwriting existing choices (`--skip permissions` to opt out): `~/.claude/settings.json` (`bypassPermissions` + `skipDangerousModePermissionPrompt`), `~/.gemini/antigravity-cli/settings.json` (`toolPermission` and `artifactReviewPolicy`: `always-proceed`), and OpenCode's config (`[{"action":"*","resource":"*","effect":"allow"}]`).
 

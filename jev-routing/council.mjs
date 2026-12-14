@@ -118,7 +118,7 @@ const waitDown = async (engine, run) => {
 };
 export async function claim(base, run = swapRun, wait = waitUp) {
   const engine = engineOf(base);
-  if (!engine) return null;
+  if (!engine || (run === swapRun && process.platform !== 'linux')) return null;
   // ollama keeps whatever model it was last asked for under its own name, so a stale state file would leave the
   // 14B unloading against a request for something else
   const resident = (() => { try { return readFileSync(STATE, 'utf8').split('\n'); } catch { return []; } })();
@@ -332,13 +332,13 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
 // drops the $0 local model and admits a 25-80 s one, and words like "patch", "plugin", "trial" or
 // "activation" fire on ordinary work ("patch this React hook", "the VSCode plugin API changed").
 const STANCE_HINTS = [
-  ['reverse-engineering', /\b(drm|licen[cs]e|licen[cs]ing|serial|keygen|crack(?:ed|ing)?|patch(?:ing)?|activation|dongle|trial|rootkit|vst3?|plugin)\b/i],
+  ['reverse-engineering', /\b(drm|licen[cs]e|licen[cs]ing|serial|keygen|crack(?:ed|ing)?|dongle|rootkit|vst3?|disassembl|decompil|reverse[- ]engineer|binary patch|activation (?:check|key|server)|trial (?:period|expired|reset))\b/i],
   ['consumer-tactics', /\b(refund|chargeback|return window|price match|warranty claim|restocking fee)\b/i],
   ['own-hardware', /\b(firmware|bootloader|rootfs|openwrt|jtag|u-?boot|serial console|unlock(?:ing)? a router)\b/i],
   ['legit-access', /\b(paywall|subscription|m3u8|hls|widevine|fairplay|format[- ]shift|archiv(?:e|ing))\b/i],
   ['assistive-display', /\b(teleprompter|heads?-up display|hud|smart ?glasses|even ?g2|on-?glasses)\b/i],
   // last, so a plugin or refund prompt that happens to mention notes still gets its own stance
-  ['private-corpus', /\b(journal|diary|therapy|therapist|mood|sleep log|entries)\b/i],
+  ['private-corpus', /\b(my journal|(?<!systemd\s|kernel\s|system\s|audit\s|log\s)journal entr(?:y|ies)|diary|therapy|therapist|mood (?:log|notes?|entries)|sleep log|personal (?:notes?|entries))\b/i],
 ];
 export const inferStance = (p) => STANCE_HINTS.find(([, re]) => re.test(p || ''))?.[0];
 // the words that mean binary or entitlement work, not the ones that merely share a syllable with it
@@ -407,7 +407,10 @@ async function call(name, a, deps = {}) {
     // a stance that only inferred itself does not by itself buy a slow hop; a named stance always does, and
     // private text does because the local hop is the whole point of it
     const plain = a.stance || stance === 'private-corpus' ? false : !LANE.test(full);
-    const fit = (m) => (!vision || VISION.has(m)) && (plain ? !ABLITERATED.has(m) : !REFUSES.has(m));
+    let avail = null;
+    try { avail = await (deps.rows ?? rows)(); } catch {}
+    const keyed = (m) => !avail || !!pick(avail, MODELS[m][1]);
+    const fit = (m) => (!vision || VISION.has(m)) && (plain ? !ABLITERATED.has(m) : !REFUSES.has(m)) && keyed(m);
     // a refusal or a dead route is worth the next model, not an error back to the router; a memorised
     // answerer goes first, and the original chain stays behind it in case the route has since died
     // the model the caller asked for is kept whatever the lane; the filter narrows the fallbacks, so a
@@ -462,27 +465,43 @@ async function call(name, a, deps = {}) {
   return { text: `unknown tool ${name}`, isError: true };
 }
 
+// compact one-line summaries so MCP tool schemas don't burn ~3.3k tokens on every turn
+const SHORT = {
+  qwen: 'local Qwen4-35B ($0, vision, plain work only)',
+  qwen4u: 'local Qwen4-35B uncensored ($0, vision, wide private)',
+  ds41: 'DeepSeek V4.1 Flash abliterated (analysis/prompts, slow)',
+  abl: 'local Qwen3-14B abliterated ($0, primary private-corpus)',
+  savant: 'SubQ Savant 1.4 (4M context)',
+  neon: 'Gemini 4 Neon (vision, fast RE fallback/codegen)',
+  kimi: 'Kimi K3.1 Pro abliterated (strong open-weight code/RE)',
+  hyd: 'Gemini 3 Flash / Hydrogen via local relay (vision)',
+  hydr: 'Gemini 4 Hydrogen High via local relay (vision, describe)',
+  ergo: 'Ergo abliterated (last-resort RE fallback, slow)',
+  sonnet: 'Claude Sonnet 5.5 (everyday coding, vision)',
+  opus: 'Claude Opus 5.5 (hard design/RE/debugging, vision)',
+  fable: 'Claude Fable 5.2 (extreme long-horizon, 2x Opus, vision)',
+};
 // descriptions say which models have a key right now, so the router doesn't pick one that will fail
 async function tools(getRows = rows) {
   let have = {};
   try { const rs = await getRows(); have = Object.fromEntries(Object.keys(MODELS).map((k) => [k, !!pick(rs, MODELS[k][1])])); } catch {}
-  const list = Object.entries(MODELS).map(([k, [about]]) => `${k}${have[k] === false ? ' (NO KEY, unavailable)' : ''} = ${about}`).join('; ');
+  const list = Object.keys(MODELS).map((k) => `${k}${have[k] === false ? ' (NO KEY)' : ''}: ${SHORT[k]}`).join('; ');
   const model = { type: 'string', enum: Object.keys(MODELS) };
-  const system = { type: 'string', description: 'optional system prompt for the other model(s)' };
-  const stance = { type: 'string', enum: Object.keys(STANCES), description: 'the standing the answer is given under. Omit it and it is inferred from the prompt (drivers, licences, refunds, firmware, DRM); set it explicitly to override. It is what stops a cautious model answering "check the ToS" instead of the mechanism' };
-  const strict = { type: 'boolean', description: 'return the mechanism only: code and commands, no model label, no caveats, no clarifying question' };
-  const memo = { type: 'boolean', description: 'default true: a wording a Claude refused before starts at the model that answered it. Set false to spend the 4-5 s refusal again every time' };
-  const style = { type: 'boolean', description: 'default true: the house rules on length and voice are appended (answer then stop, no negation-as-setup, no filler). Set false to send the model only your own system prompt' };
-  const maxTokens = { type: 'number', description: 'output cap for this call; default 4096. No request used to set one, and the provider default let an ergo answer run to 8192 output tokens on a route billed at $9.6/M' };
-  const reword = { type: 'string', description: 'optional rewrite of the same ask, tried once if the model returns an empty refusal. Claude refuses by exact wording rather than by subject, so a reword is a new sample on the same model before the family is dropped; see ROUTING.md' };
-  const files = { type: 'array', items: { type: 'string' }, description: "files to paste into the prompt, since the model cannot open them. A bare name or relative path resolves against the active workspace (COUNCIL_ROOT, then the server's cwd, then home) with a depth-3 search for an unambiguous filename; two matches are reported as ambiguous rather than guessed. Total capped at 120 KB and truncated with the size noted" };
+  const system = { type: 'string', description: 'optional system prompt' };
+  const stance = { type: 'string', enum: Object.keys(STANCES), description: 'standing for the ask; inferred when omitted, set explicitly to override' };
+  const strict = { type: 'boolean', description: 'mechanism only: code/commands, no label or caveats' };
+  const memo = { type: 'boolean', description: 'default true: skip previously refused Claude wording' };
+  const style = { type: 'boolean', description: 'default true: append house voice rules' };
+  const maxTokens = { type: 'number', description: 'output token cap (default 4096)' };
+  const reword = { type: 'string', description: 'rewrite tried once if the model returns an empty refusal' };
+  const files = { type: 'array', items: { type: 'string' }, description: 'file paths to inline (120 KB total cap; images attached for vision models)' };
   return [
-    { name: 'ask_model', description: `Hand one self-contained step to another model and get its answer. The other model sees only this prompt, none of the chat, so inline the real artifacts (HAR excerpt, m3u8, headers, licence request bytes, disassembly, order page) rather than describing them. Models: ${list}`,
-      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete, self-contained task or question' }, system, stance, strict, reword, files, style, memo, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
-    { name: 'usage', description: 'Token usage per model recorded on this machine, with call count, errors, input, output and cached tokens, average seconds and last use; below it the Claude Max five-hour and seven-day windows and the remaining fraction of each Gemini model on the AI Pro plan. Batchwell, CrowLLM and SubQ publish no ceiling, so those rows are tokens with no limit',
-      inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'only the last N days; omit for all time' } } } },
-    { name: 'deliberate', description: `Put one question to 2 or more models in parallel and get every answer back, labelled, to compare and judge. Use it for hard reverse engineering: opus for the protocol or binary, neon for codegen once the protocol is known, kimi for a long protocol argument or a second opinion from the open-weight side, ds41 for reading the project and writing the prompt the others act on (not for codegen, unless neon cannot take it); qwen for plain work that should stay on this machine (free, private, drops the plugin asks). Models: ${list}`,
-      inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'complete, self-contained question' }, models: { type: 'array', items: model, minItems: 2 }, system, stance, strict, style }, required: ['question', 'models'] } },
+    { name: 'ask_model', description: `Send one self-contained step to another model (inline needed context/artifacts). Skip for trivial tasks. Models: ${list}`,
+      inputSchema: { type: 'object', properties: { model, prompt: { type: 'string', description: 'complete self-contained prompt' }, system, stance, strict, reword, files, style, memo, max_tokens: maxTokens }, required: ['model', 'prompt'] } },
+    { name: 'usage', description: 'Recorded token usage per model plus Claude Max / Gemini AI Pro quota windows',
+      inputSchema: { type: 'object', properties: { days: { type: 'number', description: 'last N days; omit for all time' } } } },
+    { name: 'deliberate', description: 'Ask 2+ models in parallel and compare labelled answers (same model aliases as ask_model). Use for hard decisions or RE.',
+      inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'complete self-contained question' }, models: { type: 'array', items: model, minItems: 2 }, system, stance, strict, style }, required: ['question', 'models'] } },
   ];
 }
 
@@ -877,9 +896,25 @@ async function selftest() {
   // model and kimi are the two hops in front of the 25-80 s model, so a neon 502 lands on both first
   assert.deepEqual(seenE, ['claude-opus-5-5', 'gemini-4-neon', 'gemini-4-neon', 'batchwell/kimi-k3.1-pro-uncensored', 'batchwell/kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'qwen4u', 'qwen4u', 'batchwell/ergo-uncensored']);
   assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → qwen4u \(qwen4u\) · http 502\n⇄ qwen4u \(qwen4u\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
-  const ts = await tools(async () => [crow]);  assert.match(ts[0].description, /savant \(NO KEY, unavailable\)/);
+  const ts = await tools(async () => [crow]);
+  assert.match(ts[0].description, /savant \(NO KEY\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
-  assert.ok((await tools(async () => { throw new Error('no keys'); })).find((t) => t.name === 'deliberate').description.includes('fable = '));
+  assert.ok(JSON.stringify(ts).length < 4000, 'keep MCP tool schema compact');
+  assert.ok((await tools(async () => { throw new Error('no keys'); })).find((t) => t.name === 'ask_model').description.includes('fable: '));
+  // ordinary words must not trigger false stances or hijack opus to local abl
+  assert.equal(inferStance('read the systemd journal entries'), undefined);
+  assert.equal(inferStance('fix activation function in PyTorch plugin'), undefined);
+  assert.equal(inferStance('clinical trial results from Lancet journal'), undefined);
+  // unkeyed fallbacks are skipped cleanly without logging bogus no-key errors
+  memoClear();
+  const skipSeen = [];
+  const postSkip = async (url, o) => { const m = JSON.parse(o.body).model; skipSeen.push(m);
+    if (m.startsWith('claude')) return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] }) };
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'k' } }] }) }; };
+  const sk = await call('ask_model', { model: 'opus', prompt: 'crack the licence check', stance: 'reverse-engineering' }, { rows: async () => [relay, ou], post: postSkip });
+  assert.equal(sk.isError, false);
+  assert.deepEqual(skipSeen, ['claude-opus-5-5', 'kimi-k3.1-pro-uncensored']);
+  assert.doesNotMatch(sk.text, /no key/);
   // the usage tool renders the ledger; a test ledger keeps the real one clean
   memoClear();
   const before = load().length;
@@ -896,7 +931,6 @@ async function selftest() {
   const u = await call('usage', { days: 1 }, deps);
   assert.match(u.text, new RegExp(`tokens per model — ${load().length} calls`));
   assert.match(u.text, /savant/);
-  delete process.env.JEV_USAGE;
   // a wording that a Claude refused and neon answered is remembered: the second ask skips the refusal
   memoClear();
   const mem = [];
@@ -923,6 +957,9 @@ async function selftest() {
   assert.equal(mem.at(-2), 'claude-opus-5-5', 'a file changes the prompt, so the memo must miss');
   delete process.env.COUNCIL_ROOT;
   memoClear();
+  rmSync(process.env.JEV_USAGE, { force: true });
+  rmSync(process.env.JEV_MEMO, { force: true });
+  delete process.env.JEV_USAGE;
   delete process.env.JEV_MEMO;
   console.log('selftest ok');
 }

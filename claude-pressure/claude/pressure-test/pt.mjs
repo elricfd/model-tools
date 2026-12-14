@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import assert from 'node:assert';
 
 const DIR = process.env.PT_DIR || join(homedir(), '.claude/pressure-test/last');
-const QWEN = { url: 'http://127.0.0.1:11434/api/chat', model: 'hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:RVN-IQ4_XS' };
+const QWEN = { url: 'http://127.0.0.1:11434/api/chat', model: process.env.PT_QWEN_MODEL || 'huihui_ai/qwen3-abliterated:14b' };
 const POSITIONS = ['advocate', 'skeptic', 'gaps', 'qwen'];
 const read = (f, dir = DIR) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '');
 

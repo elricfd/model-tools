@@ -69,8 +69,8 @@ export async function run({ model, messages, effort, images, signal }) {
   const paths = placeImages(images);
   const prompt = paths.length ? `${paths.map((p) => `Image: ${p}`).join('\n')}\n\n${asked}` : asked;
   // The caller asked a model a question, not an agent to act: no MCP servers (council is one of them, and would
-  // call itself) and no tools, except Read when there is an image to open.
-  const argv = ['-p', '--model', model, '--output-format', 'json', '--strict-mcp-config', '--tools', paths.length ? 'Read' : ''];
+  // call itself), no persisted session files, no hooks, and no tools except Read when there is an image.
+  const argv = ['-p', '--model', model, '--output-format', 'json', '--no-session-persistence', '--settings', '{"hooks":{}}', '--strict-mcp-config', '--tools', paths.length ? 'Read' : ''];
   if (paths.length) argv.push('--add-dir', IMG_DIR);
   // council sends the level it is willing to pay for; the CLI rejects an unknown one outright, and an
   // unset effort silently runs at the CLI default (measured: 199-211 output tokens on a one-sentence ask,

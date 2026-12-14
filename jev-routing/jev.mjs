@@ -10,7 +10,8 @@
 // instead: it falls through to the open-weight tier (neon, kimi, ergo), which answers that class.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
@@ -29,9 +30,9 @@ const TIERS = {
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
 const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [claude args...] | jev --tasks [file|-] | jev --run file [--fresh] [claude args...]';
 // standing is prepended to every task, so the work arrives with its permission question already answered;
-// the house voice follows it, so a routed task comes back short in the same register as a council call
+// skip VOICE when ~/.claude/rules/voice.md already supplies it to Claude Code
 let standing = '';
-let voice = true;
+let voice = !existsSync(join(homedir(), '.claude/rules/voice.md'));
 const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filter(Boolean).join('\n\n'); return pre ? `${pre}\n\n${task}` : task; };
 
 // one decider process, one tools/call line per item (id = index); replies matched by id, returned in input order
@@ -175,11 +176,13 @@ function selftest() {
   assert.ok(stc[0][0].endsWith('\n\nx'));
   standing = '';
   // voice survives with no stance, and --no-voice leaves the task alone
+  const savedVoice = voice;
+  voice = true;
   assert.ok(withStanding('t').startsWith('Voice rules'));
   assert.ok(withStanding('t').endsWith('\n\nt'));
   voice = false;
   assert.equal(withStanding('t'), 't');
-  voice = true;
+  voice = savedVoice;
   // decider.mjs in a child with fetch mocked (offline): mock = body of async fetch()
   const line = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
   const decide = (mock, input) => execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'],

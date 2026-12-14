@@ -55,7 +55,7 @@ async def search_scihub_by_doi(doi: str, open_copy_failed: bool = False) -> Dict
         return {"error": f"An error occurred while searching by DOI: {str(e)}"}
 
 @mcp.tool()
-async def search_scihub_by_title(title: str) -> Dict[str, Any]:
+async def search_scihub_by_title(title: str, open_copy_failed: bool = False) -> Dict[str, Any]:
     """
     Last resort for the full text of one paper whose DOI is unknown: a free legal copy, else Sci-Hub.
     Ask jev first (see the server instructions).
@@ -63,6 +63,7 @@ async def search_scihub_by_title(title: str) -> Dict[str, Any]:
     Args:
         title (str): The full or partial title of the academic paper to search for.
                More specific and complete titles will yield more accurate results.
+        open_copy_failed (bool): Set true only after the free copy this tool returned did not open.
 
     Returns:
         Dict[str, Any]: Dictionary containing paper information including:
@@ -75,21 +76,22 @@ async def search_scihub_by_title(title: str) -> Dict[str, Any]:
     """
     logging.info(f"Searching for paper with title: {title}")
     try:
-        result = await asyncio.to_thread(search_paper_by_title, title)
+        result = await asyncio.to_thread(search_paper_by_title, title, open_copy_failed)
         return result
     except Exception as e:
         return {"error": f"An error occurred while searching by title: {str(e)}"}
 
 @mcp.tool()
-async def search_scihub_by_keyword(keyword: str, num_results: int = 10) -> List[Dict[str, Any]]:
+async def search_scihub_by_keyword(keyword: str, num_results: int = 5) -> List[Dict[str, Any]]:
     """
     Full-text copies of several papers by keyword. Not for discovery: use PubMed to find papers.
+    Ask jev first (see the server instructions).
 
     Args:
         keyword (str): The keyword or search term to use for finding relevant papers.
                  Can be a subject, concept, or any term related to the research area.
-        num_results (int, optional): Maximum number of search results to return. 
-                      Defaults to 10. Higher values may increase search time.
+        num_results (int, optional): Maximum number of search results to return (1..10).
+                      Defaults to 5. Higher values may increase search time.
 
     Returns:
         List[Dict[str, Any]]: A list of dictionaries, each containing information about a paper:

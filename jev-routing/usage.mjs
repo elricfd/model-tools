@@ -1,5 +1,5 @@
-#!/usr/bin/env bun
-// bun usage.mjs [--json] [--days N] [--no-limit] [--selftest]
+#!/usr/bin/env node
+// node usage.mjs [--json] [--days N] [--no-limit] [--selftest]
 // Tokens per model from the council ledger, plus the two subscription windows that are readable without
 // a key. The ledger is append-only JSONL, one line per attempt, written by council.mjs. A failure that
 // reached the provider is still billed for its prompt, so err is a count beside the tokens rather than a
@@ -11,10 +11,12 @@
 //   daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota -> 11 buckets, one per Gemini model,
 //     remainingFraction 0.985 with a 12:00Z reset.
 // Batchwell, CrowLLM and SubQ publish no limit endpoint, so their rows are token counts with no ceiling.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert';
+import { rows as providerRows } from './providers.mjs';
 
 export const LEDGER = process.env.JEV_USAGE ?? join(homedir(), '.local/state/jev/usage.jsonl');
 const CLAUDE_USAGE = 'https://api.anthropic.com/api/oauth/usage';
@@ -76,13 +78,22 @@ export async function limits(fetchFn = fetch) {
     return { ok: res.ok, status: res.status, body: await res.text() };
   };
   // the CLI writes the OAuth token for the subscription; api.anthropic.com/v1/messages rejects it with
-  // 429, but /api/oauth/usage accepts it and reports the five-hour and seven-day windows
+  // 429, but /api/oauth/usage accepts it and reports the five-hour and seven-day windows. On macOS the
+  // token lives in Keychain when ~/.claude/.credentials.json is absent.
   const claudeToken = process.env.CLAUDE_OAUTH ?? (() => {
-    try { return JSON.parse(readFileSync(CLAUDE_CREDS, 'utf8')).claudeAiOauth?.accessToken; } catch { return null; }
+    try { return JSON.parse(readFileSync(CLAUDE_CREDS, 'utf8')).claudeAiOauth?.accessToken; } catch {}
+    if (process.platform === 'darwin') {
+      try {
+        const raw = spawnSync('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], { encoding: 'utf8', timeout: 5000 }).stdout;
+        return JSON.parse(raw).claudeAiOauth?.accessToken ?? null;
+      } catch {}
+    }
+    return null;
   })();
+  const agyOn = providerRows().some((r) => r.name === 'Antigravity');
   const [c, a] = await Promise.allSettled([
     claudeToken ? get(CLAUDE_USAGE, { headers: { authorization: `Bearer ${claudeToken}`, 'anthropic-beta': 'oauth-2025-04-20' } }) : Promise.resolve(null),
-    get(AGY_QUOTA, { headers: { authorization: `Bearer ${AGY_KEY}` } }),
+    agyOn ? get(AGY_QUOTA, { headers: { authorization: `Bearer ${AGY_KEY}` } }) : Promise.resolve(null),
   ]);
   if (c.status === 'fulfilled' && c.value?.ok) {
     try {
@@ -95,7 +106,7 @@ export async function limits(fetchFn = fetch) {
       const d = JSON.parse(a.value.body);
       out.agy = (d.buckets ?? []).map((b) => ({ model: b.modelId, left: b.remainingFraction, resets: b.resetTime }));
     } catch { out.agy = 'unreadable'; }
-  } else out.agy = a.status === 'rejected' ? String(a.reason?.message ?? a.reason) : `http ${a.value?.status}`;
+  } else if (a.status === 'rejected' || a.value) out.agy = a.status === 'rejected' ? String(a.reason?.message ?? a.reason) : `http ${a.value?.status}`;
   return out;
 }
 
@@ -154,6 +165,7 @@ async function selftest() {
   assert.match(text, /Google AI Pro gemini-4-hydrogen-high\s+98\.6% left/);
   // an unreachable endpoint is reported as the reason, not as a fake zero
   assert.match(render([], { claude: 'http 401', agy: 'fetch failed' }), /Claude Max {3}unavailable: http 401[\s\S]*Google AI Pro unavailable: fetch failed/);
+  rmSync(tmp, { force: true });
   console.log('selftest ok');
 }
 

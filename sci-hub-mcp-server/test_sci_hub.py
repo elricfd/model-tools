@@ -108,8 +108,14 @@ real_create = ss.create_scihub_instance
 PDF = 'https://mirror.example/p.pdf'
 
 # DOI validation
-for d in ('10.1038/nature09492', 'doi:10.1038/nature09492', 'https://doi.org/10.1038/nature09492'):
+for d in ('10.1038/nature09492', 'doi:10.1038/nature09492', 'https://doi.org/10.1038/nature09492',
+          'http://doi.org/10.1038/nature09492', 'https://dx.doi.org/10.1038/nature09492.', 'DOI:10.1038/nature09492)'):
     assert ss.normalize_doi(d) == '10.1038/nature09492', d
+# HTML PDF extraction covers iframe, embed, object and onclick button
+assert ss._extract_pdf_src('<iframe src="//sci-hub.se/x.pdf"></iframe>') == 'https://sci-hub.se/x.pdf'
+assert ss._extract_pdf_src('<embed id="pdf" src="/downloads/a.pdf#navpanes=0"/>') == '/downloads/a.pdf#navpanes=0'
+assert ss._extract_pdf_src('<object data="https://mirror.example/b.pdf"></object>') == 'https://mirror.example/b.pdf'
+assert ss._extract_pdf_src('<button onclick="location.href=\'/dl/c.pdf?download=true\'">save</button>') == '/dl/c.pdf?download=true'
 ss.create_scihub_instance = no_network
 for bad in ('http://127.0.0.1:11434/x.pdf', '12345678'):
     assert ss.search_paper_by_doi(bad) == {'doi': bad, 'status': 'invalid_doi'}, bad
@@ -242,6 +248,19 @@ assert ss.search_paper_by_doi('10.1234/abc')['status'].startswith('open_access_c
 assert ss.search_paper_by_doi('10.1234/abc', {'title': 'T'}, open_copy_failed=True)['source'] == 'sci-hub' and fake.lookups == 1
 serve(resp(404))
 assert real_open_copy('10.1234/abc') == {}
+# OpenAlex: when best_oa_location has no pdf_url, pick an OA pdf_url from locations[]
+serve(resp(body=json.dumps({
+    'best_oa_location': {'pdf_url': None, 'landing_page_url': 'https://landing.example/1'},
+    'locations': [{'is_oa': False, 'pdf_url': 'https://closed.example/x.pdf'},
+                  {'is_oa': True, 'pdf_url': 'https://pmc.example/paper.pdf', 'landing_page_url': 'https://pmc.example/1'}],
+}).encode(), ctype='application/json'))
+assert real_open_copy('10.1234/abc') == {'pdf_url': 'https://pmc.example/paper.pdf', 'page_url': 'https://landing.example/1'}
+# search_paper_by_title forwards open_copy_failed=True
+ss.open_copy = lambda doi: {'pdf_url': 'https://free.example/a.pdf'}
+fake = use_scihub(FakeSciHub(PDF))
+serve(crossref([item]))
+assert ss.search_paper_by_title('t', open_copy_failed=True)['source'] == 'sci-hub' and fake.lookups == 1
+ss.open_copy = real_open_copy
 serve(crossref([item]))
 assert asyncio.run(sci_hub_server.get_paper_metadata('10.1234/abc')).get('error') and fake.lookups == 1
 
