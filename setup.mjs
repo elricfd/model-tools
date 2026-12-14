@@ -16,7 +16,7 @@ import { parseEnv } from './jev-routing/providers.mjs';
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'update'];
+const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -35,9 +35,12 @@ const SERVER = { 'win32-x64': 'windows-x64.zip', 'darwin-arm64': 'darwin-arm64.t
 // no gemini: google ended gemini cli for personal accounts, antigravity replaces it
 const AGENTS = ['claude_code', 'antigravity', 'open_code'];
 const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
-const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
+const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity (Permission mode: Turbo) and OpenCode, switch off the others; Settings > Computer use: switch on "Enable computer use", "Let agents open applications and move windows", "Let agents use the clipboard" and "Offer the entire screen"';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
+const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
+const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
+const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
   'deepseek-v4.1-flash-1017-uncensored': { name: 'DeepSeek V4.1 Flash 1017 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
 const ASSET = { 'win32-x64': 'codeg_0.54.0_x64-setup.exe', 'win32-arm64': 'codeg_0.54.0_arm64-setup.exe', 'darwin-arm64': 'codeg_0.54.0_aarch64.dmg', 'darwin-x64': 'codeg_0.54.0_x64.dmg', 'linux-x64': 'codeg_0.54.0_amd64.AppImage' };
@@ -98,16 +101,17 @@ export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(en
   : plat === 'win32' ? join(env.APPDATA || join(home, 'AppData/Roaming'), 'app.codeg')
   : plat === 'darwin' ? join(home, 'Library/Application Support/app.codeg')
   : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
-// snap: null (no database) or { version, agents: { slug: { on, ver } }, ct: [stored computer_tools.* names] }.
+// snap: null (no database) or { version, agents: { slug: { on, ver, env } }, ct: [stored computer_tools.* names] }.
 // fresh = nothing stored and no agent switched off: only then are the other agents switched off. Nothing is ever switched off on a used one.
 // sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
 export function codegPlan(snap, sys = {}) {
   const s = snap ?? { agents: {}, ct: [] };
   const fresh = !s.ct.length && !Object.values(s.agents).some((a) => !a.on);
-  const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)) };
-  return { ...p, work: fresh || !!(p.install.length || p.enable.length || p.ct.length) };
+  const bypass = !['1', 'true'].includes(String(s.agents.antigravity?.env?.AGY_DANGEROUSLY_SKIP_PERMISSIONS ?? '').trim().toLowerCase());
+  const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass };
+  return { ...p, work: fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass) };
 }
-const what = (p) => [p.install.length && `install ${p.install.join(', ')}`, p.enable.length && `enable ${p.enable.join(', ')}`, p.fresh && 'switch the other agents off', p.ct.length && `computer use: ${p.ct.join(', ')}`].filter(Boolean).join('; ');
+const what = (p) => [p.install.length && `install ${p.install.join(', ')}`, p.enable.length && `enable ${p.enable.join(', ')}`, p.fresh && 'switch the other agents off', p.bypass && 'antigravity: Turbo (--dangerously-skip-permissions)', p.ct.length && `computer use: ${p.ct.join(', ')}`].filter(Boolean).join('; ');
 // our block in an agent rules file; text outside it is never touched. null = start marker without end.
 export function putBlock(text, body) {
   const blk = `${BLOCK[0]}\n${body.trim()}\n${BLOCK[1]}`, a = text.indexOf(BLOCK[0]), b = text.indexOf(BLOCK[1], a);
@@ -122,6 +126,13 @@ export function fill(to, from) {
     else if (isObj(to[k]) && isObj(v)) fill(to[k], v);
   }
   return to;
+}
+// default auto-bypass permissions per agent, keeping explicit user choices intact
+export function fillPermissions(doc, agent) {
+  if (agent === 'claude') fill(doc, CLAUDE_PERM);
+  else if (agent === 'antigravity') fill(doc, AGY_PERM);
+  else if (agent === 'opencode' && !('permissions' in doc) && !('permission' in doc)) doc.permissions = structuredClone(OC_PERM);
+  return [];
 }
 // put wants into doc at path; shape 'antigravity' or 'opencode' (a want with a url is a remote server); 'opencode' is {type:'local', command:[node, ...args]}, else {command, args}. Returns notes for entries left alone.
 export function mergeServers(doc, path, wants, node, shape) {
@@ -367,7 +378,11 @@ async function codegSnap(dir) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const snap = { version: null, agents: {}, ct: [] };
-    for (const r of db.prepare('select agent_type t, enabled e, installed_version v from agent_setting').all()) snap.agents[JSON.parse(r.t)] = { on: !!r.e, ver: r.v };
+    for (const r of db.prepare('select agent_type t, enabled e, installed_version v, env_json env from agent_setting').all()) {
+      let env = {};
+      try { const p = r.env && JSON.parse(r.env); if (isObj(p)) env = p; } catch {}
+      snap.agents[JSON.parse(r.t)] = { on: !!r.e, ver: r.v, env };
+    }
     for (const r of db.prepare("select key k, value v from app_metadata where deleted_at is null and (key = 'app_version' or key like 'computer\\_tools.%' escape '\\')").all()) {
       if (r.k === 'app_version') snap.version = r.v; else snap.ct.push(r.k.slice('computer_tools.'.length));
     }
@@ -404,7 +419,7 @@ async function withServer(bin, dir, fn) {
   }
 }
 
-// put the four agents and the computer-use switches on this PC's Codeg, through a codeg-server of the same release
+// put the three agents (Antigravity in Turbo) and the computer-use switches on this PC's Codeg, through a codeg-server of the same release
 async function codegConfig() {
   const dir = codegDataDir(process.platform, process.env, HOME);
   let snap;
@@ -412,7 +427,7 @@ async function codegConfig() {
   const sys = { claude_code: npmVer('@agentclientprotocol/claude-agent-acp'), antigravity: which('agy'), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
   const plan = codegPlan(snap, sys);
   const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
-  if (!plan.work) return ['ok', `agents and computer use already set${mac}`];
+  if (!plan.work) return ['ok', `agents, bypass and computer use already set${mac}`];
   const a = codegServerAsset(process.platform, process.arch);
   if (!a) return ['needs', `no codeg-server for ${process.platform}-${process.arch}; by hand: ${CLICKS}${mac}`];
   if (snap && snap.version !== CODEG.tag.slice(1)) return ['needs', `${dir} was last opened by Codeg ${snap.version ?? '(unknown)'}, this setup's server is ${CODEG.tag.slice(1)}, and a server of another version must not open it; by hand: ${CLICKS}${mac}`];
@@ -439,14 +454,16 @@ async function codegConfig() {
       // the whole env goes back with the flag, so nothing the person stored is lost
       for (const g of await api('acp_list_agents')) {
         const on = AGENTS.includes(g.agent_type) || (plan.fresh ? false : g.enabled);
-        if (g.enabled !== on) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env: g.env ?? {}, configJson: g.config_json ?? null });
+        const turbo = g.agent_type === 'antigravity' && plan.bypass;
+        const env = turbo ? { ...(g.env ?? {}), AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } : (g.env ?? {});
+        if (g.enabled !== on || turbo) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env, configJson: g.config_json ?? null });
       }
       if (plan.ct.includes('enabled')) await api('set_computer_tools_enabled', { enabled: true });
       const prefs = Object.fromEntries(plan.ct.filter((k) => k !== 'enabled').map((k) => [k.replace(/_(\w)/g, (_, c) => c.toUpperCase()), true]));
       if (Object.keys(prefs).length) await api('set_computer_tools_preferences', prefs);
     });
     const left = codegPlan(await codegSnap(dir), sys);
-    const rest = left.install.length || left.enable.length || left.ct.length ? `still missing: ${what({ ...left, fresh: false })}` : '';
+    const rest = left.install.length || left.enable.length || left.ct.length || left.bypass ? `still missing: ${what({ ...left, fresh: false })}` : '';
     return bits.length || rest ? ['failed', [...bits, rest].filter(Boolean).join('; ')] : ['done', `${todo}; sign in to each agent inside Codeg yourself${mac}`];
   } catch (e) {
     return e.busy ? ['needs', `close Codeg and rerun: node setup.mjs --only codeg-config (${todo})`] : ['failed', `codeg-config: ${e.message}`];
@@ -551,6 +568,15 @@ async function opencode() {
   return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
 }
 
+// default auto-bypass permissions for Claude Code, Antigravity CLI and OpenCode; existing user choices stay
+async function permissions() {
+  return merge([
+    [join(HOME, '.claude/settings.json'), 'permissions.defaultMode="bypassPermissions" and skipDangerousModePermissionPrompt=true', 'claude'],
+    [join(HOME, '.gemini/antigravity-cli/settings.json'), 'toolPermission="always-proceed" and artifactReviewPolicy="always-proceed"', 'antigravity'],
+    [ocFile(), 'permissions=[{"action":"*","resource":"*","effect":"allow"}]', 'opencode'],
+  ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
+}
+
 async function update() {
   if (!o.auto) return ['skipped', 'optional: node setup.mjs --auto-update runs node update.mjs --install (six-hourly verified update)'];
   if (DRY) return ['would', 'node update.mjs --install'];
@@ -604,16 +630,20 @@ function selftest() {
   assert.equal(codegDataDir('linux', {}, '/h'), join('/h', '.local/share/app.codeg'));
   assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
   // fresh or used: nothing stored and nothing off = fresh; anything stored or off = used, so nothing is switched off
-  const set = (on, ver) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver }]));
+  const set = (on, ver, env) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver, ...(env && a === 'antigravity' ? { env } : {}) }]));
   let p = codegPlan(null);
-  assert.ok(p.fresh && p.work && p.install.length === 3 && p.ct.length === 4 && !p.enable.length);
+  assert.ok(p.fresh && p.work && p.bypass && p.install.length === 3 && p.ct.length === 4 && !p.enable.length);
   assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['claude_code']);
   p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: true, ver: null } }, ct: [] });
-  assert.ok(p.fresh && p.work && !p.install.length, 'defaults only: the other agents still need switching off');
-  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
-  assert.ok(!p.fresh && !p.work, 'all in place');
-  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), antigravity: { on: false, ver: null }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
-  assert.deepEqual([p.fresh, p.install, p.enable, p.ct], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled']]);
+  assert.ok(p.fresh && p.work && p.bypass && !p.install.length, 'defaults only: the other agents still need switching off');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
+  assert.ok(!p.fresh && !p.work && !p.bypass, 'all in place');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '0' }), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
+  assert.ok(!p.fresh && p.work && p.bypass, 'antigravity bypass still off');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: 'true' }), codex: { on: false, ver: null } }, ct: CT.map((k) => `${k}`) });
+  assert.ok(!p.work && !p.bypass, 'true also counts as enabled');
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), antigravity: { on: false, ver: null, env: { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
+  assert.deepEqual([p.fresh, p.install, p.enable, p.ct, p.bypass], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled'], false]);
   assert.ok(!codegPlan({ agents: { codex: { on: false } }, ct: ['launch_enabled'] }).fresh);
   // rules block
   assert.equal(putBlock('', 'a'), `${BLOCK[0]}\na\n${BLOCK[1]}\n`);
@@ -664,6 +694,29 @@ function selftest() {
   d = { providers: { openuncensored: { name: 'Mine', models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
   fill(d, OU);
   assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && Object.keys(d.providers.openuncensored.models).length === 3 && d.providers.other && d.model === 'a/b' && d.$schema);
+  // default permission bypass: fills missing, keeps explicit user choices, idempotent
+  d = { model: 'opus', permissions: { allow: ['Read'] } };
+  fillPermissions(d, 'claude');
+  assert.deepEqual(d, { model: 'opus', permissions: { allow: ['Read'], defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true });
+  d = { permissions: { defaultMode: 'acceptEdits' }, skipDangerousModePermissionPrompt: false };
+  fillPermissions(d, 'claude');
+  assert.deepEqual(d, { permissions: { defaultMode: 'acceptEdits' }, skipDangerousModePermissionPrompt: false });
+  d = { colorScheme: 'dark' };
+  fillPermissions(d, 'antigravity');
+  assert.deepEqual(d, { colorScheme: 'dark', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' });
+  d = { toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review' };
+  fillPermissions(d, 'antigravity');
+  assert.deepEqual(d, { toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review' });
+  d = { providers: {} };
+  fillPermissions(d, 'opencode');
+  assert.deepEqual(d.permissions, OC_PERM);
+  d = { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }] };
+  fillPermissions(d, 'opencode');
+  assert.equal(d.permissions[0].effect, 'ask');
+  d = { permission: 'ask' };
+  fillPermissions(d, 'opencode');
+  assert.ok(!('permissions' in d) && d.permission === 'ask');
+  assert.ok(parseArgs(['--only', 'permissions']).only.has('permissions'));
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
@@ -673,7 +726,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {
