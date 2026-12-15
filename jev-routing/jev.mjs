@@ -41,7 +41,7 @@ const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filt
 
 // one decider process, one tools/call line per item (id = index); replies matched by id, returned in input order
 function ask(batch) {
-  // ponytail: all tasks go out at once; chunk if 429s appear
+  // shortcut: all tasks go out at once; chunk if 429s appear
   const out = execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'], {
     input: batch.map((args, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { arguments: args } })).join('\n') + '\n',
     encoding: 'utf8',

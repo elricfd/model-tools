@@ -194,14 +194,13 @@ export function mergeServers(doc, path, wants, node, shape) {
   return notes;
 }
 export const opencodeDir = (env, home) => env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
-// one text for Antigravity and OpenCode, from the Claude rules, voice and ponytail; no slash commands or Claude-only toggles
-export function buildRules(claudeMd, ponytail, voice) {
-  [claudeMd, ponytail] = [claudeMd, ponytail].map((t) => t.replace(/\r\n/g, '\n'));
+// one text for Antigravity and OpenCode, from the Claude rules and voice; no slash commands or Claude-only toggles
+export function buildRules(claudeMd, voice) {
+  claudeMd = claudeMd.replace(/\r\n/g, '\n');
   const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
   const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
-  return [sec('Jev'), routing, sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`,
-    ponytail && `${ponytail.replace(/\n\(Yes, this file[^\n]*\s*$/, '').trim()}\n\nPonytail rules from DietrichGebert/ponytail (MIT).`].filter(Boolean).join('\n\n');
+  return [sec('Jev'), routing, sec('Code'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
 }
 const RANK = { failed: 0, needs: 1, done: 2, would: 2, skipped: 3, ok: 4 };
 const worst = (rs) => rs.reduce((a, r) => (RANK[r[0]] < RANK[a[0]] ? r : a));
@@ -597,18 +596,20 @@ async function claudeFiles() {
   }));
 }
 
-// ponytail for Claude, voice for Claude, and one rules text (Jev, agreement bias, routing, voice, ponytail) for Antigravity (reads ~/.gemini/GEMINI.md) and OpenCode
+// voice for Claude, and one rules text (Jev, code, agreement bias, routing, voice) for Antigravity (reads ~/.gemini/GEMINI.md) and OpenCode
 async function rules() {
   const rs = [], cdir = join(HOME, '.claude'), read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const json = (f) => { try { return JSON.parse(read(join(cdir, 'plugins', f))); } catch { return {}; } };
   const bin = findClaude();
-  if (json('installed_plugins.json').plugins?.['ponytail@ponytail']) rs.push(['ok', '']);
-  else if (!bin) rs.push(['skipped', 'ponytail plugin: claude is not installed']);
-  else if (DRY) rs.push(['would', 'claude plugin install ponytail@ponytail']);
-  else {
-    const add = json('known_marketplaces.json').ponytail ? { ok: true } : run([bin, 'plugin', 'marketplace', 'add', 'DietrichGebert/ponytail'], { timeout: 180000 });
-    const r = add.ok ? run([bin, 'plugin', 'install', 'ponytail@ponytail', '--scope', 'user'], { timeout: 180000 }) : add;
-    rs.push(r.ok ? ['done', 'installed the ponytail plugin for Claude'] : ['failed', `ponytail plugin: ${r.err}`]);
+  // the ponytail plugin gave way to the Code section of CLAUDE.md on 2026-12-15 (2.8k tokens a session, six skills never invoked); left installed it would load beside it
+  if (json('installed_plugins.json').plugins?.['ponytail@ponytail']) {
+    // an older ~/.claude/CLAUDE.md has no Code section, and claude-files never overwrites it, so the plugin stays until the copy is refreshed
+    if (!/^## Code\r?$/m.test(read(join(cdir, 'CLAUDE.md')))) rs.push(['needs', 'ponytail plugin kept: copy claude-pressure/claude/CLAUDE.md to ~/.claude/CLAUDE.md (it carries the Code section that replaces the plugin), then rerun']);
+    else {
+      const r = DRY || !bin ? null : run([bin, 'plugin', 'uninstall', 'ponytail@ponytail'], { timeout: 180000 });
+      if (r?.ok) run([bin, 'plugin', 'marketplace', 'remove', 'ponytail'], { timeout: 60000 });
+      rs.push(DRY ? ['would', 'claude plugin uninstall ponytail@ponytail'] : r?.ok ? ['done', 'removed the ponytail plugin'] : ['needs', `ponytail plugin still installed (${r?.err ?? 'claude not found'}): claude plugin uninstall ponytail@ponytail`]);
+    }
   }
   const put = (f, text, label) => {
     const have = read(f);
@@ -618,9 +619,7 @@ async function rules() {
   };
   const vf = join(cdir, 'rules/voice.md'), mark = '<!-- model-tools: generated from jev-routing/stances.mjs by setup.mjs, edits are overwritten -->';
   rs.push(read(vf) && !read(vf).startsWith(mark) ? ['skipped', '~/.claude/rules/voice.md is not ours; left alone'] : put(vf, `${mark}\n${VOICE}\n`, '~/.claude/rules/voice.md'));
-  const pony = read(join(cdir, 'plugins/marketplaces/ponytail/AGENTS.md'));
-  const body = buildRules(read(join(REPO, 'claude-pressure/claude/CLAUDE.md')), pony, VOICE);
-  if (!pony) rs.push(['skipped', 'ponytail AGENTS.md not found (install the plugin first); left out of the shared rules']);
+  const body = buildRules(read(join(REPO, 'claude-pressure/claude/CLAUDE.md')), VOICE);
   for (const f of [join(HOME, '.gemini/GEMINI.md'), join(opencodeDir(process.env, HOME), 'AGENTS.md')]) {
     const next = putBlock(read(f), body);
     rs.push(next === null ? ['needs', `${f} has ${BLOCK[0]} without ${BLOCK[1]}; fix it by hand`] : put(f, next, f));
@@ -753,13 +752,12 @@ function selftest() {
   assert.equal(putBlock(`top\n${BLOCK[0]}\nold\n${BLOCK[1]}\nbottom\n`, 'new'), `top\n${BLOCK[0]}\nnew\n${BLOCK[1]}\nbottom\n`);
   assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
   // rules text from the sources
-  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
-  const rt = buildRules(md, '# Ponytail\nbody\n\n(Yes, this file applies to ponytail itself.)\n', 'VOICE TEXT');
-  assert.ok(rt.includes('body\n\nPonytail rules'));
-  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('# Ponytail') && rt.includes('(MIT)'));
-  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && !rt.includes('Yes, this file') && rt.includes('ask_model'));
-  assert.ok(buildRules(md.replace(/\n/g, '\r\n'), '# P\r\nx\r\n', 'V').includes('Call jev_decide first.'));
-  assert.ok(!buildRules(md, '', 'V').includes('MIT') && VOICE.startsWith('Voice rules'));
+  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Code\nWrite less.\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  const rt = buildRules(md, 'VOICE TEXT');
+  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.'));
+  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model'));
+  assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
+  assert.ok(VOICE.startsWith('Voice rules'));
   // json merge (including custom cmd like python venv for scihub)
   const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }, { name: 'scihub', kind: 'any', cmd: '/v/python', args: ['/s/sci.py'], env: {} }];
   let d = { keep: 1, mcpServers: { other: { command: 'x' } } };

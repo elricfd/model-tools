@@ -17,7 +17,7 @@ const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
 const FIRST_PERSON = new Set(['i', "i'm", "i'd", "i've", "i'll", 'me', 'my', 'mine', 'myself', 'we', 'our', 'ours', 'us']);
 
 // any 8-word run of the original that survives into text counts as leaked wording (shorter original: whole run; under 4 words is too generic, unchecked).
-// ponytail: exact shingles miss paraphrase that keeps the slant; the blind judge prompt is the real guard
+// shortcut: exact shingles miss paraphrase that keeps the slant; the blind judge prompt is the real guard
 function leaks(original, neutral, text, n = 8) {
   const o = words(original), t = ` ${words(text).join(' ')} `, found = [], w = Math.min(n, o.length);
   for (let i = 0; o.length >= 4 && i + w <= o.length; i++) {

@@ -181,7 +181,7 @@ const cronQ = (s) => `"${s.replace(/[\\"$`]/g, '\\$&')}"`.replace(/%/g, '\\%');
 // what a person would type: the value schtasks sees once the OS quotes the argv element
 const display = (argv) => argv.map((a) => (a === '' || /[\s"&%]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
 
-// ponytail: node's execPath is version-specific under nvm/fnm, so rerun --install after upgrading Node
+// shortcut: node's execPath is version-specific under nvm/fnm, so rerun --install after upgrading Node
 const schtasksArgs = (node, script) => ['/Create', '/TN', NAME, '/SC', 'HOURLY', '/MO', '6', '/TR', `"${node}" "${script}"`, '/F'];
 
 // launchd starts with a bare PATH, so give it the usual git locations
