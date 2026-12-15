@@ -38,7 +38,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { dirname, isAbsolute, join, normalize } from "node:path"
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path"
 
 const OUT = "dist"
 
@@ -71,6 +71,8 @@ async function bundle(entry, outfile) {
     format: "cjs",
     target: "node20",
     logLevel: "warning",
+    // index.ts starts update.mjs from the model-tools checkout this was built in
+    define: { MODEL_TOOLS_REPO: JSON.stringify(resolve("..")) },
   })
 }
 

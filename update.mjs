@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies
-// node update.mjs --install      -> run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
+// codeg starts it on launch through the jev-routing extension (node setup.mjs --only update installs that)
+// node update.mjs --install      -> machines without Codeg: run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
 // node update.mjs --selftest
 // exit 0 for every skip (offline, dirty, diverged, known bad ...); non-zero only for unexpected exceptions

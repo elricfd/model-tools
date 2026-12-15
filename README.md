@@ -12,7 +12,7 @@ Routing, local inference and workstation setup for one operator on one machine. 
 | `screenlive/` | Small Rust app: Gemini watches the screen live, Claude Code executes approved tasks. |
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup. |
 | `keys.mjs` | Transfers API keys between machines via a Bitwarden secure note. |
-| `update.mjs` | Six-hourly verified self-update (fetch, selftest in temp worktree, fast-forward), then `setup.mjs --only claude-files,rules,routing` to refresh the home copies. |
+| `update.mjs` | Verified self-update each time Codeg opens (fetch, selftest in temp worktree, fast-forward), then `setup.mjs --only claude-files,rules,routing` to refresh the home copies. |
 
 ## Setup
 
@@ -24,7 +24,7 @@ node setup.mjs --dry-run
 node setup.mjs
 ```
 
-Safe to rerun. Flags: `--only a,b`, `--skip a,b`, `--auto-update` (installs `update.mjs` schedule), `--only desktop` (adds `jev` and `council` to Claude Desktop).
+Safe to rerun. Flags: `--only a,b`, `--skip a,b`, `--only desktop` (adds `jev` and `council` to Claude Desktop).
 
 Core steps install Claude Code, `jev`, `.env` templates (if absent), `screenpipe` 0.4.60 + MCP (telemetry off), sci-hub venv, Codeg 0.54.0, ScreenLive, `/pressure-test` files in `~/.claude`, and Claude Code user MCPs (`jev`, `council`, `scihub`, `screenpipe`).
 
@@ -35,6 +35,7 @@ Agent steps:
 - `opencode`: configures the OpenUncensored provider (`deepseek-v4.1-flash-1214-uncensored`, `kimi-k3.1-pro-uncensored`, `ergo-uncensored`) using `OPENUNCENSORED_API_KEY` or git-ignored `jev-routing/openuncensored.key`.
 - `permissions`: sets default auto-bypass permissions without overwriting existing choices (`--skip permissions` to opt out): `~/.claude/settings.json` (`bypassPermissions` + `skipDangerousModePermissionPrompt`), `~/.gemini/antigravity-cli/settings.json` (`toolPermission` and `artifactReviewPolicy`: `always-proceed`), and OpenCode's config (`[{"action":"*","resource":"*","effect":"allow"}]`).
 - `routing`: fills Claude Code session defaults where absent (`--skip routing` to opt out): `advisorModel: opus`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, claude.ai plugin and skill sync off, a `deniedMcpServers` list for the connectors `CLAUDE.md` does not name, and `skillOverrides` listing five command-only built-in skills by name only. The advisor needs feature-flag fetching, so the step reports `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_TELEMETRY` when it finds one and leaves it in place.
+- `update`: builds the `codeg-jev-routing` extension and installs it into a running Codeg (open Codeg for this step, unlike `codeg-config`); each time Codeg opens, the extension starts one `update.mjs` check. Then removes the old six-hourly job if present. Without Codeg, `node update.mjs --install` schedules the check instead.
 
 Manual steps: API keys (`node keys.mjs import` or `.env`), `claude auth login`, Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants.
 

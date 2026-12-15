@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process"
 import { existsSync, watch, type FSWatcher } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { defineExtension, type Codeg } from "@spacering-net/codeg-extension"
 import {
   defaultRoutingLogPath,
@@ -17,8 +18,22 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let initTimer: ReturnType<typeof setTimeout> | null = null
 
+// checkout path baked in by build.mjs; codeg runs an installed copy, so the repo cannot be found from here
+declare const MODEL_TOOLS_REPO: string
+
+// one update check per codeg start: fetch, verify, fast-forward, refresh home copies (update.mjs logs to ~/.model-tools-update.log)
+function startUpdate() {
+  if (typeof MODEL_TOOLS_REPO === "undefined") return // unbuilt source under vitest
+  const script = join(MODEL_TOOLS_REPO, "update.mjs")
+  if (!existsSync(script)) return
+  try {
+    spawn(process.execPath, [script], { cwd: MODEL_TOOLS_REPO, detached: true, stdio: "ignore", windowsHide: true }).unref()
+  } catch {}
+}
+
 export default defineExtension({
   activate(codeg: Codeg) {
+    startUpdate()
     const routingPath = defaultRoutingLogPath()
     const usagePath = defaultUsageLogPath()
     let lastStamp = ""

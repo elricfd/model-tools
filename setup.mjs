@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update]   |   node setup.mjs --selftest
+// node setup.mjs [--dry-run] [--only a,b] [--skip a,b]   |   node setup.mjs --selftest
 // Idempotent setup for Windows, macOS and Linux. No dependencies. Never logs in, never asks for or prints a key,
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawn, spawnSync } from 'node:child_process';
@@ -17,7 +17,7 @@ const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
 const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
   'codeg_0.54.0_x64-setup.exe': '2e21ccd665b853660644ab85a946f757e0110f66f7f93d9912b2bb2727b77f9e',
@@ -74,13 +74,12 @@ const ASSET = { 'win32-x64': 'codeg_0.54.0_x64-setup.exe', 'win32-arm64': 'codeg
 // ---------- pure helpers (selftested) ----------
 
 export function parseArgs(argv) {
-  const o = { dry: false, only: null, skip: new Set(), auto: false, selftest: false };
+  const o = { dry: false, only: null, skip: new Set(), selftest: false };
   const list = (v) => new Set(String(v ?? '').split(',').filter(Boolean));
   for (let i = 0; i < argv.length; i++) {
     const [k, eq] = argv[i].split(/=(.*)/s);
     const val = () => (eq !== undefined ? eq : argv[++i]);
     if (k === '--dry-run') o.dry = true;
-    else if (k === '--auto-update') o.auto = true;
     else if (k === '--selftest') o.selftest = true;
     else if (k === '--only') o.only = list(val());
     else if (k === '--skip') o.skip = list(val());
@@ -681,12 +680,48 @@ async function routing() {
   });
 }
 
+// codeg starts the jev-routing extension on launch and the extension starts one update.mjs check, so the
+// six-hourly job update.mjs --install used to add is removed here
+const EXT = { id: 'model-tools.jev-routing', dir: join(REPO, 'codeg-jev-routing') };
 async function update() {
-  if (!o.auto) return ['skipped', 'optional: node setup.mjs --auto-update runs node update.mjs --install (six-hourly verified update)'];
-  if (DRY) return ['would', 'node update.mjs --install'];
-  const r = run([process.execPath, join(REPO, 'update.mjs'), '--install'], { timeout: 120000 });
-  return r.ok ? ['done', 'scheduled update check installed'] : ['failed', `update.mjs --install: ${r.err}`];
+  if (!codegInstalled()) return ['skipped', 'codeg not installed, so nothing starts the update check; node update.mjs --install schedules it every six hours instead'];
+  const data = codegDataDir(process.platform, process.env, HOME), cli = which('codeg-cli', [join(data, 'cli/bin')]);
+  if (!cli) return ['needs', `codeg-cli not found in ${join(data, 'cli/bin')}; open Codeg once, then rerun`];
+  const rs = [], dist = join(EXT.dir, 'dist'), main = join(dist, 'dist/index.js');
+  // shortcut: freshness by mtime, so a dist rebuilt by hand and never installed is only picked up on the next source change
+  const srcs = ['src', 'panels', 'build.mjs', 'codeg-extension.json', 'package.json'].map((n) => join(EXT.dir, n)).filter(existsSync);
+  const stale = !existsSync(main) || statSync(main).mtimeMs < Math.max(...srcs.map(newest));
+  if (stale) {
+    if (DRY) rs.push(['would', 'build the jev-routing extension']);
+    else {
+      const ci = existsSync(join(EXT.dir, 'node_modules')) ? { ok: true } : npm(['ci', '--no-audit', '--no-fund'], { cwd: EXT.dir, timeout: 300000 });
+      const b = ci.ok ? run([process.execPath, 'build.mjs'], { cwd: EXT.dir, timeout: 120000 }) : ci;
+      if (!b.ok) return ['failed', `build codeg-jev-routing: ${b.err}`];
+    }
+  }
+  // codeg-cli installs into a running Codeg; --standalone would need a codeg-server binary it does not ship with
+  const ls = run([cli, 'extension', 'list', '--json'], { timeout: 60000 });
+  let have;
+  try { have = JSON.parse(ls.stdout).some((e) => e.instance === EXT.id); } catch { rs.push(['needs', `Codeg is not running (${ls.err || 'no answer'}): open it, then node setup.mjs --only update`]); }
+  if (have === false || (have && stale)) {
+    if (DRY) rs.push(['would', `install ${EXT.id} into Codeg`]);
+    else {
+      const r = run([cli, 'extension', 'install', dist, '-y'], { timeout: 300000 });
+      rs.push(r.ok ? ['done', `installed ${EXT.id}; it starts an update check each time Codeg opens`] : ['failed', `codeg-cli extension install: ${r.err}`]);
+      if (r.ok) have = true;
+    }
+  }
+  // the old job goes only once the extension is in place, so the check never loses its trigger
+  if (have && oldSchedule()) {
+    const r = DRY ? null : run([process.execPath, join(REPO, 'update.mjs'), '--uninstall'], { timeout: 120000 });
+    rs.push(DRY ? ['would', 'remove the six-hourly update job'] : !oldSchedule() ? ['done', 'removed the six-hourly update job'] : ['failed', `update.mjs --uninstall: ${r.err || 'job still there'}`]);
+  }
+  return rs.length ? merge(rs) : ['ok', ''];
 }
+
+const oldSchedule = () => process.platform === 'win32' ? run(['schtasks', '/Query', '/TN', 'model-tools-update'], { timeout: 30000 }).ok
+  : process.platform === 'darwin' ? existsSync(join(HOME, 'Library/LaunchAgents/com.model-tools.update.plist'))
+  : existsSync(join(HOME, '.config/systemd/user/model-tools-update.timer')) || run(['crontab', '-l'], { timeout: 30000 }).stdout.includes('# model-tools-update');
 
 async function desktop() {
   const r = run([process.execPath, join(REPO, 'jev-routing/add-desktop.mjs'), ...(DRY ? ['--dry-run'] : [])], { timeout: 60000 });
@@ -696,8 +731,8 @@ async function desktop() {
 // ---------- selftest ----------
 
 function selftest() {
-  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=codeg', '--auto-update']);
-  assert.ok(a.dry && a.auto && a.only.has('mcp') && a.skip.has('codeg') && !a.selftest);
+  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=codeg']);
+  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('codeg') && !a.selftest);
   assert.ok(parseArgs(['--only', 'desktop']).only.has('desktop') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
