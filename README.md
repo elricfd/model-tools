@@ -12,7 +12,7 @@ Routing, local inference and workstation setup for one operator on one machine. 
 | `screenlive/` | Small Rust app: Gemini watches the screen live, Claude Code executes approved tasks. |
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup. |
 | `keys.mjs` | Transfers API keys between machines via a Bitwarden secure note. |
-| `update.mjs` | Six-hourly verified self-update (fetch, selftest in temp worktree, fast-forward). |
+| `update.mjs` | Six-hourly verified self-update (fetch, selftest in temp worktree, fast-forward), then `setup.mjs --only claude-files,rules,routing` to refresh the home copies. |
 
 ## Setup
 
@@ -63,4 +63,4 @@ node claude-pressure/claude/pressure-test/pt.mjs --selftest
 node setup.mjs --selftest
 ```
 
-`update.mjs` runs all selftests in a temp worktree before fast-forwarding.
+`update.mjs` runs all selftests in a temp worktree before fast-forwarding. After a check that ends up to date or updated it runs the `claude-files`, `rules` and `routing` steps, which write text and JSON only; installs and downloads stay with `node setup.mjs`.

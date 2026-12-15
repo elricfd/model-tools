@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout
+// node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies
 // node update.mjs --install      -> run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
 // node update.mjs --selftest
@@ -16,9 +16,9 @@ const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
 const TESTS = ['jev-routing/jev.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
-// repo file -> ~/.claude/<rest>; only ever compared, never written
-const LIVE_PREFIX = 'claude-pressure/claude/';
-const LIVE = ['claude-pressure/claude/CLAUDE.md', 'claude-pressure/claude/commands/pressure-test.md', 'claude-pressure/claude/pressure-test/pt.mjs'];
+// setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
+// (CLAUDE.md, pressure-test files, voice and agent rules, settings keys) and install or download nothing
+const SYNC = ['claude-files', 'rules', 'routing'];
 const REQ = 'sci-hub-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
@@ -65,13 +65,17 @@ function realGit(args, { cwd, env, timeout } = {}) {
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
 }
 
+function realSync(repo) {
+  const r = spawnSync(process.execPath, [join(repo, 'setup.mjs'), '--only', SYNC.join(',')], { cwd: repo, timeout: 300000, encoding: 'utf8', windowsHide: true });
+  return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` || r.error?.message || '' };
+}
+
 function realTest(file, cwd, env) {
   const r = spawnSync(process.execPath, [file, '--selftest'], { cwd, env: { ...process.env, ...env }, timeout: 120000, encoding: 'utf8' });
   return { code: r.status ?? -1, err: r.stderr || r.stdout || r.error?.message || 'no output (timeout?)' };
 }
 
 const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
-const crless = (s) => s.replace(/\r/g, '');
 // a linked worktree has git-dir != common-dir; only the main checkout may update itself (or install the job)
 const linked = (repo, gd, cd) => resolve(repo, gd) !== resolve(repo, cd);
 
@@ -89,6 +93,13 @@ export function update(o = {}) {
   const tests = o.tests ?? TESTS;
   const runTest = o.runTest ?? realTest;
   const exists = o.exists ?? existsSync;
+  const sync = o.sync ?? realSync;
+  // steps that changed nothing print "ok" and stay out of the log
+  const syncHome = () => {
+    const r = sync(repo);
+    for (const l of String(r.out).split('\n').filter((x) => x.trim() && !/^ok\b/.test(x))) log(`setup: ${l.trim().replace(/\s+/g, ' ')}`);
+    if (r.code) log(`setup --only ${SYNC.join(',')} exited ${r.code}; home copies may be stale`);
+  };
   const g = (args, x) => git(args, { cwd: repo, ...x });
 
   if (!lock(lockPath)) { log('already running, skipping'); return 'locked'; }
@@ -117,7 +128,7 @@ export function update(o = {}) {
     if (h.code || n.code) { log(`skip: cannot resolve HEAD or origin/${branch}`); return 'no-ref'; }
     const old = h.out, next = n.out;
     const anc = (a, b) => g(['merge-base', '--is-ancestor', a, b]).code === 0;
-    if (old === next) { log(`up to date at ${old.slice(0, 7)}`); return 'up-to-date'; }
+    if (old === next) { log(`up to date at ${old.slice(0, 7)}`); syncHome(); return 'up-to-date'; }
     if (anc(next, old)) { log('skip: local checkout is ahead of origin'); return 'ahead'; }
     if (!anc(old, next)) { log('skip: local and origin have diverged'); return 'diverged'; }
 
@@ -147,7 +158,7 @@ export function update(o = {}) {
       }
     }
 
-    // 7. apply, then report; notices only, nothing here acts on them
+    // 7. apply, report, then bring the home copies in line with the new checkout
     const m = g(['merge', '--ff-only', `origin/${branch}`]);
     if (m.code) { log(`merge --ff-only failed: ${firstLine(m.err)}`); return 'merge-failed'; }
     const count = g(['rev-list', '--count', `${old}..${next}`]).out || '?';
@@ -155,12 +166,7 @@ export function update(o = {}) {
     log(`updated ${old.slice(0, 7)}..${next.slice(0, 7)} (${count} commits)`);
     log(`changed: ${files.slice(0, 15).join(', ')}${files.length > 15 ? `, ... +${files.length - 15} more` : ''}`);
     if (files.includes(REQ)) log(`requirements changed: run pip install -r ${REQ} yourself`);
-    for (const w of LIVE.filter((x) => files.includes(x))) {
-      const live = join(home, '.claude', w.slice(LIVE_PREFIX.length));
-      try {
-        if (existsSync(live) && crless(readFileSync(join(repo, w), 'utf8')) !== crless(readFileSync(live, 'utf8'))) log(`live copy differs: ${w}; run node setup.mjs --only claude-files`);
-      } catch { /* unreadable: no notice */ }
-    }
+    syncHome();
     log('running MCP servers keep the old code until restarted');
     return 'updated';
   } catch (e) {
@@ -366,15 +372,13 @@ function selftest() {
   try {
     const repo = join(T, 'repo'), home = join(T, 'home'), statePath = join(T, 'state.json'), lockPath = join(T, 'lock');
     const A = 'a'.repeat(40), B = 'b'.repeat(40);
-    const pt = 'claude-pressure/claude/pressure-test/pt.mjs';
-    mkdirSync(join(repo, dirname(pt)), { recursive: true });
-    writeFileSync(join(repo, pt), 'new\n');
+    mkdirSync(repo, { recursive: true });
     mkdirSync(join(home, '.claude/pressure-test'), { recursive: true });
     writeFileSync(join(home, '.claude', 'pressure-test/pt.mjs'), 'old\n');
     const snap = () => readdirSync(home, { recursive: true }).map((f) => { try { return `${f}:${readFileSync(join(home, f), 'utf8')}`; } catch { return f; } }).sort().join('|');
     const before = snap();
     const fake = (o = {}) => {
-      const s = { gd: '.git', cd: '.git', def: 'origin/main', cur: 'main', dirty: '', fetch: 0, head: A, orig: B, anc: [`${A} ${B}`], diff: [REQ, pt, 'x.js'], ...o };
+      const s = { gd: '.git', cd: '.git', def: 'origin/main', cur: 'main', dirty: '', fetch: 0, head: A, orig: B, anc: [`${A} ${B}`], diff: [REQ, 'x.js'], ...o };
       const seen = [];
       const ok = (out = '') => ({ code: 0, out, err: '' });
       const git = (args) => {
@@ -399,8 +403,9 @@ function selftest() {
       rmSync(statePath, { force: true });
       const f = fake(over);
       const logs = [];
-      const r = update({ repo, git: f.git, tests: ['t1', 't2'], log: (m) => logs.push(m), statePath, lockPath, home, exists: () => true, runTest: () => ({ code: 0, err: '' }), ...extra });
-      return { r, seen: f.seen, logs, text: logs.join('\n') };
+      let synced = 0;
+      const r = update({ repo, git: f.git, tests: ['t1', 't2'], log: (m) => logs.push(m), statePath, lockPath, home, exists: () => true, runTest: () => ({ code: 0, err: '' }), sync: () => { synced++; return { code: 0, out: 'ok      rules        \n' }; }, ...extra });
+      return { r, seen: f.seen, logs, text: logs.join('\n'), synced };
     };
     const has = (x, re) => x.seen.some((c) => re.test(c));
 
@@ -411,13 +416,13 @@ function selftest() {
     x = go({ def: '' }); // no origin/HEAD -> falls back to main
     assert.equal(x.r, 'updated');
     x = go({ dirty: ' M jev-routing/jev.mjs' });
-    assert.equal(x.r, 'dirty'); assert.ok(!has(x, /^fetch/) && !has(x, /^merge /));
+    assert.equal(x.r, 'dirty'); assert.ok(!has(x, /^fetch/) && !has(x, /^merge /)); assert.equal(x.synced, 0);
     x = go({ fetch: 1 });
     assert.equal(x.r, 'offline'); assert.ok(!has(x, /^worktree add/) && !has(x, /^merge /));
     x = go({ orig: A });
-    assert.equal(x.r, 'up-to-date'); assert.ok(!has(x, /^merge /));
+    assert.equal(x.r, 'up-to-date'); assert.ok(!has(x, /^merge /)); assert.equal(x.synced, 1);
     x = go({ anc: [`${B} ${A}`] });
-    assert.equal(x.r, 'ahead'); assert.ok(!has(x, /^merge /) && !has(x, /^worktree add/));
+    assert.equal(x.r, 'ahead'); assert.ok(!has(x, /^merge /) && !has(x, /^worktree add/)); assert.equal(x.synced, 0);
     x = go({ anc: [] });
     assert.equal(x.r, 'diverged'); assert.ok(!has(x, /^merge /) && !has(x, /^worktree add/));
     // known bad: state says this exact sha failed before
@@ -429,7 +434,7 @@ function selftest() {
     // test failure: no merge, lastBad written, worktree cleaned up, env + cwd passed
     let seenRun;
     x = go({}, { runTest: (t, cwd, env) => { seenRun = { cwd, env }; return t === 't2' ? { code: 1, err: '\nAssertionError: boom\n  at x' } : { code: 0, err: '' }; } });
-    assert.equal(x.r, 'test-failed'); assert.ok(!has(x, /^merge /));
+    assert.equal(x.r, 'test-failed'); assert.ok(!has(x, /^merge /)); assert.equal(x.synced, 0);
     assert.equal(readState(statePath).lastBad, B);
     assert.match(x.text, /t2 --selftest: AssertionError: boom/);
     assert.ok(has(x, /^worktree remove --force/) && has(x, /^worktree prune/) && has(x, /^worktree add --detach .* origin\/main$/));
@@ -444,14 +449,13 @@ function selftest() {
     assert.ok(x.seen.indexOf('merge --ff-only origin/main') > x.seen.findIndex((c) => c.startsWith('worktree add')));
     assert.match(x.text, /updated aaaaaaa\.\.bbbbbbb \(3 commits\)/);
     assert.match(x.text, /requirements changed: run pip install -r sci-hub-mcp-server\/requirements.txt yourself/);
-    assert.ok(x.text.includes(`live copy differs: ${pt}; run node setup.mjs --only claude-files`));
+    assert.equal(x.synced, 1); assert.ok(!x.text.includes('setup:'));
     assert.match(x.text, /running MCP servers keep the old code until restarted/);
     assert.equal(snap(), before);
-    // a live copy that matches apart from CRs gives no drift notice; no requirements change gives no pip notice
-    writeFileSync(join(home, '.claude', 'pressure-test/pt.mjs'), 'new\r\n');
-    x = go({ diff: [pt] });
-    assert.ok(!/live copy differs|requirements changed/.test(x.text));
-    writeFileSync(join(home, '.claude', 'pressure-test/pt.mjs'), 'old\n');
+    // home sync: changed steps and a failing exit reach the log, unchanged steps do not; no requirements change gives no pip notice
+    x = go({ diff: ['x.js'] }, { sync: () => ({ code: 1, out: 'ok      rules        \ndone    claude-files update ~/.claude/CLAUDE.md\n                     update ~/.claude/pressure-test/pt.mjs\nfailed  routing      boom\n' }) });
+    assert.equal(x.r, 'updated'); assert.ok(!/requirements changed|setup: ok/.test(x.text));
+    assert.match(x.text, /setup: done claude-files update ~\/\.claude\/CLAUDE\.md\nsetup: update ~\/\.claude\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only claude-files,rules,routing exited 1/);
     // file list is capped at 15
     x = go({ diff: Array.from({ length: 20 }, (_, i) => `f${i}.js`) });
     assert.match(x.text, /f14\.js, \.\.\. \+5 more/); assert.ok(!x.text.includes('f15.js'));
@@ -477,7 +481,7 @@ function selftest() {
     gi(Bd, 'remote', 'add', 'origin', bare);
     gi(Bd, 'push', 'origin', 'main');
     gi(T, 'clone', bare, Ad);
-    const real = (r) => update({ repo: Ad, tests: [], log: (m) => logs2.push(m), statePath: join(T, 'rs.json'), lockPath: join(T, 'rl'), home });
+    const real = (r) => update({ repo: Ad, tests: [], log: (m) => logs2.push(m), statePath: join(T, 'rs.json'), lockPath: join(T, 'rl'), home, sync: () => ({ code: 0, out: '' }) });
     const logs2 = [];
     commit(Bd, 'two\n'); gi(Bd, 'push', 'origin', 'main');
     assert.equal(real(), 'updated');
