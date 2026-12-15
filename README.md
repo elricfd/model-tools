@@ -12,7 +12,7 @@ Routing, local inference and workstation setup for one operator on one machine. 
 | `screenlive/` | Small Rust app: Gemini watches the screen live, Claude Code executes approved tasks. |
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup. |
 | `keys.mjs` | Transfers API keys between machines via a Bitwarden secure note. |
-| `update.mjs` | Verified self-update each time Codeg opens (fetch, selftest in temp worktree, fast-forward), then `setup.mjs --only claude-files,rules,routing` to refresh the home copies. |
+| `update.mjs` | Verified self-update each time Codeg opens (fetch, selftest in temp worktree, fast-forward), then `setup.mjs --only claude-files,rules,routing,codeg-hub` to refresh the home copies and the hub connection. |
 
 ## Setup
 
@@ -35,6 +35,7 @@ Agent steps:
 - `opencode`: configures the OpenUncensored provider (`deepseek-v4.1-flash-1214-uncensored`, `kimi-k3.1-pro-uncensored`, `ergo-uncensored`) using `OPENUNCENSORED_API_KEY` or git-ignored `jev-routing/openuncensored.key`.
 - `permissions`: sets default auto-bypass permissions without overwriting existing choices (`--skip permissions` to opt out): `~/.claude/settings.json` (`bypassPermissions` + `skipDangerousModePermissionPrompt`), `~/.gemini/antigravity-cli/settings.json` (`toolPermission` and `artifactReviewPolicy`: `always-proceed`), and OpenCode's config (`[{"action":"*","resource":"*","effect":"allow"}]`).
 - `routing`: fills Claude Code session defaults where absent (`--skip routing` to opt out): `advisorModel: opus`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, claude.ai plugin and skill sync off, a `deniedMcpServers` list for the connectors `CLAUDE.md` does not name, and `skillOverrides` listing five command-only built-in skills by name only. The advisor needs feature-flag fetching, so the step reports `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_TELEMETRY` when it finds one and leaves it in place.
+- `codeg-hub`: one Codeg holds every chat. On the Fedora desktop (the hub) it sets Codeg's Web Service to `127.0.0.1:3080` with auto-start, publishes it on the tailnet with `tailscale serve`, starts Codeg at login, and makes `CODEG_HUB_API_KEY` in `jev-routing/.env`. On the other machines, after `node keys.mjs import`, it adds the hub as a remote workspace (status bar menu > Open remote workspace). The hub is offline while that PC runs Windows.
 - `update`: builds the `codeg-jev-routing` extension and installs it into Codeg, opening Codeg first if it is closed (`codeg-config` before it needs Codeg closed); each time Codeg opens, the extension starts one `update.mjs` check. Then removes the old six-hourly job if present. Without Codeg, `node update.mjs --install` schedules the check instead.
 
 Manual steps: API keys (`node keys.mjs import` or `.env`), `claude auth login`, Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants.
@@ -64,4 +65,4 @@ node claude-pressure/claude/pressure-test/pt.mjs --selftest
 node setup.mjs --selftest
 ```
 
-`update.mjs` runs all selftests in a temp worktree before fast-forwarding. After a check that ends up to date or updated it runs the `claude-files`, `rules` and `routing` steps, which write text and JSON only; installs and downloads stay with `node setup.mjs`.
+`update.mjs` runs all selftests in a temp worktree before fast-forwarding. After a check that ends up to date or updated it runs the `claude-files`, `rules`, `routing` and `codeg-hub` steps, which write text and JSON only; installs and downloads stay with `node setup.mjs`.

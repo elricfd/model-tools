@@ -16,7 +16,7 @@ import { parseEnv } from './jev-routing/providers.mjs';
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
+const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -680,6 +680,93 @@ async function routing() {
   });
 }
 
+// one Codeg holds every chat: the hub (the Linux machine, the Fedora desktop) serves its Web Service on 127.0.0.1,
+// tailscale serve publishes it as https on the tailnet only, and the other machines keep it as a remote workspace
+// the tailnet also has a linux router, so the hub is picked by host name (CODEG_HUB_NAME in jev-routing/.env overrides)
+const HUB = { os: 'linux', host: 'elricfedora', port: 3080, key: 'CODEG_HUB_API_KEY', name: 'Fedora hub' };
+const tsBin = () => (process.platform === 'darwin' ? ['/Applications/Tailscale.app/Contents/MacOS/Tailscale'].find(existsSync)
+  : WIN ? which('tailscale', [join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Tailscale')]) : which('tailscale'));
+// the hub's tailnet name from `tailscale status --json`: self on the hub, else the peer on HUB.os, by host name when given
+export function hubHost(st, self, pick) {
+  const host = (n) => n?.DNSName?.replace(/\.$/, '');
+  if (self) return host(st.Self) ? { host: host(st.Self) } : { err: 'tailscale has no name for this machine (MagicDNS off?)' };
+  const peers = Object.values(st.Peer ?? {}).filter((p) => p.OS === HUB.os && (!pick || p.HostName?.toLowerCase() === pick.toLowerCase()));
+  if (peers.length === 1) return { host: host(peers[0]), online: !!peers[0].Online };
+  return { err: peers.length ? `${peers.length} ${HUB.os} machines on the tailnet; set CODEG_HUB_NAME in jev-routing/.env to the hub's host name` : `no ${HUB.os} machine on the tailnet${pick ? ` named ${pick}` : ''}` };
+}
+const stamp = () => new Date().toISOString().replace('Z', '+00:00');
+
+async function codegHub() {
+  const isHub = process.platform === HUB.os, dir = codegDataDir(process.platform, process.env, HOME), file = join(dir, 'codeg.db');
+  if (!codegInstalled() || !existsSync(file)) return ['skipped', 'Codeg not installed or never opened'];
+  const ts = tsBin();
+  if (!ts) return ['needs', 'Tailscale not installed; the hub is reached over the tailnet'];
+  const st = run([ts, 'status', '--json'], { timeout: 30000 });
+  let where;
+  try { where = hubHost(JSON.parse(st.stdout), isHub, process.env.CODEG_HUB_NAME || fileKey('CODEG_HUB_NAME') || HUB.host); } catch { return ['needs', `Tailscale is not running (${st.err || 'no status'}); start it and rerun`]; }
+  if (where.err) return ['needs', where.err];
+  const url = `https://${where.host}`, rs = [];
+  let token = process.env[HUB.key] || fileKey(HUB.key);
+  if (!token && !isHub) return ['needs', `${HUB.key} not set: run node keys.mjs export on the Fedora desktop, then node keys.mjs import here, and rerun`];
+  if (!token) {
+    token = randomBytes(32).toString('hex');
+    if (DRY) rs.push(['would', `make ${HUB.key} in jev-routing/.env`]);
+    else {
+      const envf = join(REPO, 'jev-routing/.env'), have = existsSync(envf) ? readFileSync(envf, 'utf8') : '';
+      writeFileSync(envf, `${have}${have && !have.endsWith('\n') ? '\n' : ''}${HUB.key}=${token}\n`, { mode: 0o600 });
+      rs.push(['done', `made ${HUB.key} in jev-routing/.env; run node keys.mjs export so the other machines can import it`]);
+    }
+  }
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = DRY ? null : new DatabaseSync(file);
+  try {
+    db?.exec('pragma busy_timeout = 10000');
+    if (isHub) {
+      // web service settings are read when Codeg starts, so a running Codeg picks them up on its next start
+      const want = { web_service_token: token, web_service_port: String(HUB.port), web_service_host: '127.0.0.1', web_service_auto_start: 'true' };
+      const ro = new DatabaseSync(file, { readOnly: true });
+      const have = Object.fromEntries(ro.prepare("select key k, value v from app_metadata where deleted_at is null and key like 'web\\_service\\_%' escape '\\'").all().map((r) => [r.k, r.v]));
+      ro.close();
+      if (Object.entries(want).some(([k, v]) => have[k] !== v)) {
+        if (DRY) rs.push(['would', `set Codeg's Web Service to 127.0.0.1:${HUB.port}, start with Codeg, hub token`]);
+        else {
+          const up = db.prepare('insert into app_metadata (key, value, created_at, updated_at) values (?, ?, ?, ?) on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at, deleted_at = null');
+          for (const [k, v] of Object.entries(want)) up.run(k, v, stamp(), stamp());
+          rs.push(['done', `Codeg's Web Service set to 127.0.0.1:${HUB.port}, started with Codeg (restart Codeg if it is open)`]);
+        }
+      }
+      const sv = run([ts, 'serve', 'status', '--json'], { timeout: 30000 });
+      if (!sv.stdout.includes(`127.0.0.1:${HUB.port}`)) {
+        const r = DRY ? null : run([ts, 'serve', '--bg', '--https=443', `http://127.0.0.1:${HUB.port}`], { timeout: 60000 });
+        rs.push(DRY ? ['would', `tailscale serve ${url} -> 127.0.0.1:${HUB.port}`] : r.ok ? ['done', `serving the hub at ${url}, tailnet only`]
+          : ['needs', `tailscale serve failed (${r.err}); if it says access denied, run once: sudo tailscale set --operator=$USER (asks for your password), then rerun. If it names HTTPS certificates, turn on HTTPS in the Tailscale admin console under DNS`]);
+      }
+      // the hub has to be up whenever this PC is in Fedora: Codeg starts at login
+      const auto = join(HOME, '.config/autostart/codeg.desktop'), exe = which('codeg', [join(HOME, '.local/bin')]);
+      if (!existsSync(auto) && exe) {
+        if (!DRY) { mkdirSync(dirname(auto), { recursive: true }); writeFileSync(auto, `[Desktop Entry]\nType=Application\nName=Codeg\nExec="${exe}"\nX-GNOME-Autostart-enabled=true\n`); }
+        rs.push([DRY ? 'would' : 'done', 'start Codeg at login']);
+      }
+      const sleepy = run(['gsettings', 'get', 'org.gnome.settings-daemon.plugins.power', 'sleep-inactive-ac-type'], { timeout: 15000 });
+      if (sleepy.stdout.includes('suspend')) rs.push(['needs', 'GNOME suspends this PC when idle, which takes the hub offline: Settings > Power > Automatic Suspend off']);
+    } else {
+      const ro = new DatabaseSync(file, { readOnly: true });
+      const row = ro.prepare('select id, token from remote_workspace_connection where base_url = ?').get(url);
+      ro.close();
+      if (!row || row.token !== token) {
+        if (DRY) rs.push(['would', `${row ? 'update' : 'add'} remote workspace ${HUB.name} (${url})`]);
+        else {
+          if (row) db.prepare('update remote_workspace_connection set token = ?, updated_at = ? where id = ?').run(token, stamp(), row.id);
+          else db.prepare("insert into remote_workspace_connection (name, base_url, token, sort_order, created_at, updated_at, headers) values (?, ?, ?, (select coalesce(max(sort_order), -1) + 1 from remote_workspace_connection), ?, ?, '[]')").run(HUB.name, url, token, stamp(), stamp());
+          rs.push(['done', `${row ? 'updated' : 'added'} remote workspace ${HUB.name} (${url}); in Codeg: status bar menu > Open remote workspace`]);
+        }
+      }
+      if (!where.online) rs.push(['ok', `${HUB.name} is offline now (PC in Windows or off)`]);
+    }
+  } finally { db?.close(); }
+  return rs.length ? merge(rs) : ['ok', `${isHub ? 'hub' : 'remote workspace'} ${url}`];
+}
+
 // codeg starts the jev-routing extension on launch and the extension starts one update.mjs check, so the
 // six-hourly job update.mjs --install used to add is removed here
 const EXT = { id: 'model-tools.jev-routing', dir: join(REPO, 'codeg-jev-routing') };
@@ -806,6 +893,14 @@ function selftest() {
   const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:claude-pressure/claude/CLAUDE.md'], { encoding: 'utf8' });
   if (head.status === 0) assert.ok(committed('claude-pressure/claude/CLAUDE.md', head.stdout.replace(/\r\n/g, '\n')));
   assert.ok(!committed('claude-pressure/claude/CLAUDE.md', 'no such version'));
+  // hub lookup from tailscale status: self on the hub, the single linux peer elsewhere, a name when there are several
+  const tsj = { Self: { DNSName: 'mac.tail1.ts.net.' }, Peer: { a: { OS: 'linux', HostName: 'fedora', DNSName: 'fedora.tail1.ts.net.', Online: true }, b: { OS: 'windows', HostName: 'gamer', DNSName: 'gamer.tail1.ts.net.' } } };
+  assert.deepEqual(hubHost(tsj, true), { host: 'mac.tail1.ts.net' });
+  assert.deepEqual(hubHost(tsj, false), { host: 'fedora.tail1.ts.net', online: true });
+  tsj.Peer.c = { OS: 'linux', HostName: 'Pi', DNSName: 'pi.tail1.ts.net.' };
+  assert.match(hubHost(tsj, false).err, /2 linux machines/);
+  assert.deepEqual(hubHost(tsj, false, 'pi'), { host: 'pi.tail1.ts.net', online: false });
+  assert.match(hubHost({ Peer: {} }, false).err, /no linux machine/);
   const rt = buildRules(md, 'VOICE TEXT');
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model'));
@@ -881,7 +976,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {
