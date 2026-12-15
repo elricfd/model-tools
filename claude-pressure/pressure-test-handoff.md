@@ -1,6 +1,6 @@
 # Handoff: pressure-test for Claude Code
 
-Review this, check it against my current setup, then build the smallest version that works. Ask before changing anything Jev already handles.
+Status, 2026-12-15: built. The command is `claude/commands/pressure-test.md` and its helper is `claude/pressure-test/pt.mjs`; both are copied to `~/.claude/`. This file is the spec, updated to match what was built and my current setup.
 
 ## Goal
 
@@ -8,52 +8,53 @@ Reduce agreement bias in Claude Code decisions. Models tend to side with the use
 
 ## What already exists
 
-- **Jev (TypeSafe)** runs in every Claude Code session. Rule: before choosing between materially different routes, retrying a failed approach, or proposing a consequential action, call `jev_decide`. If it returns `qwen_needed`, use qwen `evaluate_choice`. Skip on "bypass jev". Use qwen when Jev is out of credits.
-- **decider v2**: local MLX qwen server. I don't know what command starts it. Find out before relying on it.
-- **ponytail** plugin is active (minimal-code mode).
+- **Jev (TypeSafe)** is in every Claude Code session as `jev_decide`. It sees only the text sent to it and classifies a short request: the Sci-Hub gate, or a model tier when I ask for one. Claude decides approach questions itself. Status `low_confidence` (under 0.6) or `unavailable` is no answer. Skip on "bypass jev".
+- **Local skeptic**: a Qwen model on Ollama (`127.0.0.1:11434`), called with `pt.mjs qwen`. If Ollama is down, the run continues without it.
+- **Code section** in `CLAUDE.md`: least code that does the task, root-cause fixes, one runnable check. It replaced the ponytail plugin on 2026-12-15.
 - **pressure-test** skill exists in claude.ai chat (tiers, domain rules). The Claude Code version should match its logic where it applies to code.
 
 ## Design
 
-Jev stays the gate. pressure-test runs only when Jev flags a decision as consequential, or when I invoke `/pressure-test`. Everything else gets the normal Jev path.
+pressure-test runs when I invoke `/pressure-test`, or when the Agreement bias rule in `CLAUDE.md` calls for it (weeks of commitment, architecture, hard-to-reverse actions). Jev does not gate it: across 319 logged calls reviewed on 2026-12-15, Jev picked the caller's first-listed option 85% of the time.
 
 1. **Neutralize**: rewrite the decision as a neutral question. Strip my stated preference and any sign the code or plan is mine. Keep every fact and constraint. Print it in one line.
-2. **Independent positions**: three subagents in parallel, fresh context, each gets only the neutral question plus relevant file paths:
+2. **Independent positions**: three fresh `general-purpose` agents in parallel (sonnet, medium effort), each given only the neutral question plus relevant file paths, each under 250 words:
    - advocate: strongest case for
-   - skeptic: strongest case against, likely failure mode, simplest alternative that works (aligns with ponytail)
+   - skeptic: strongest case against, likely failure mode, simplest alternative that works
    - gaps: missing info, untested assumptions, what would have to be true
-3. **Model diversity**: if decider v2 is reachable, have qwen take the skeptic role, or add it as a fourth opinion. A different model family shares fewer biases than another Claude.
-4. **Blind judge**: fresh subagent gets the neutral question and the positions, never my wording. Returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
+3. **Model diversity**: `pt.mjs qwen` adds a second skeptic from the local Qwen model. A different model family shares fewer biases than another Claude.
+4. **Blind judge**: `pt.mjs judge` builds the judge's input from the neutral question and the positions, and fails if my wording or first person leaked. A fresh agent (opus, high effort) reads that file only. It returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
 5. **No debate rounds.** More rounds make agents converge on each other.
 
-## Suggested files (verify paths and frontmatter fields first)
+## Files
 
-- `.claude/agents/advocate.md`, `skeptic.md`, `gaps.md`, `judge.md` (cheaper model for the three, strongest available for the judge, if the `model:` field supports it)
-- `.claude/commands/pressure-test.md` or a skill that orchestrates steps 1 to 4
-- Put these globally in `~/.claude/` if they should apply to every project
+- `~/.claude/commands/pressure-test.md`: the command, runs steps 1 to 4
+- `~/.claude/pressure-test/pt.mjs`: `qwen`, `judge`, `--selftest`
+- `~/.claude/pressure-test/last/`: run files, overwritten each run
+- No agent definition files. The positions and the judge are `general-purpose` agents with model and effort set on each call.
 
-## CLAUDE.md block to add (global)
+## CLAUDE.md block (global, Agreement bias section)
 
 ```
 Treat my claims and plans as hypotheses. Check before agreeing and name what you checked.
 Change position only for a new argument or new evidence; repetition or irritation is neither.
 When I correct you, re-verify against the code or source first. If my correction is wrong, show the evidence. Don't revert working code because I questioned it.
-For consequential decisions flagged by Jev, run /pressure-test.
+For consequential coding decisions (weeks of commitment, architecture, hard-to-reverse actions), run /pressure-test.
 ```
 
-## Open questions for Claude Code to answer before building
+## Answers to the original open questions
 
-- What does `jev_decide` return? Which field or value marks a decision as consequential, and can pressure-test hook into that without editing Jev?
-- How is decider v2 started and called (port, endpoint, request format)?
-- Can subagent frontmatter set a model per agent?
-- Is this better as a command, a skill, or a hook? Pick the smallest.
+- `jev_decide` returns status, choice, probabilities and confidence. No field marks a decision as consequential, so pressure-test does not hook into Jev.
+- The local model is called through Ollama's chat endpoint (`127.0.0.1:11434/api/chat`). pressure-test does not use the MLX decider v2 server.
+- Model and effort are set per agent call, so no subagent frontmatter is needed.
+- It is a command with one helper script.
 
 ## Skip when
 
-Factual lookups (verify against docs or code instead), trivial choices, and anything where four model calls cost more than a wrong answer.
+Factual lookups (verify against docs or code instead), trivial choices, and anything where four model calls cost more than a wrong answer. A smaller choice with a tradeoff gets the light pass: neutral question, strongest case against the favored option, what would change the answer, recommendation with confidence %, no agents.
 
 ## Constraints
 
 - Follow my writing rules in CLAUDE.md for comments, commits and output.
 - Don't modify Jev or its config without asking.
-- One runnable check: a dry run on a sample decision that shows the judge never received my original wording.
+- One runnable check: `node pt.mjs --selftest` shows that a neutral question passes and that leaked wording and first person are caught.
