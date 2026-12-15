@@ -20,12 +20,12 @@ Models: use sonnet/medium for the three positions and opus/high for the judge by
    - advocate: strongest case for.
    - skeptic: strongest case against, the most likely failure mode, the simplest alternative that works.
    - gaps: missing information, untested assumptions, what would have to be true.
-   Each reads the files it needs, cites file:line or sources for factual claims, and stays under 250 words. In the same message run `pt.mjs qwen` (a second skeptic from another model family; it says so and moves on if Ollama is down).
+   Each reads the files it needs, cites file:line or sources for factual claims, and stays under 250 words.
    Save each agent's reply verbatim to `last/advocate.txt`, `last/skeptic.txt`, `last/gaps.txt`.
 
 3. **Blind judge.** Run `pt.mjs judge`. It builds `last/judge.txt` from the neutral question and the positions only, and fails if my wording or first person leaked. On failure, fix `neutral.txt`, rerun steps 2 and 3. Then spawn one fresh `general-purpose` agent with exactly this prompt and nothing else:
    > Read ~/.claude/pressure-test/last/judge.txt. It holds a decision and independent positions on it. You may read the code it names. Return: verdict; confidence %; the strongest argument against your own verdict; stop criteria (observable results that mean change course); the smallest prototype that tests the verdict. Under 250 words.
 
-4. **Report.** Give the judge's output without softening. If my framing leaned one way and the verdict went the other, say so in the first line. Then: verdict, counterargument, stop criteria, prototype, and one line noting where qwen agreed or disagreed.
+4. **Report.** Give the judge's output without softening. If my framing leaned one way and the verdict went the other, say so in the first line. Then: verdict, counterargument, stop criteria, prototype.
 
 No debate rounds: agents never see each other's positions, only the judge sees them all.

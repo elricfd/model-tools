@@ -4,12 +4,11 @@ Status, 2026-12-15: built. The command is `claude/commands/pressure-test.md` and
 
 ## Goal
 
-Reduce agreement bias in Claude Code decisions. Models tend to side with the user's framing (Stanford, Science, Mar 2026: models affirmed users 49% more than humans). Prompt rules help a little. Structure helps more: independent agents, a judge that never sees my wording, and a second model family.
+Reduce agreement bias in Claude Code decisions. Models tend to side with the user's framing (Stanford, Science, Mar 2026: models affirmed users 49% more than humans). Prompt rules help a little. Structure helps more: independent agents and a judge that never sees my wording.
 
 ## What already exists
 
 - **Jev (TypeSafe)** is in every Claude Code session as `jev_decide`. It sees only the text sent to it and classifies a short request: the Sci-Hub gate, or a model tier when I ask for one. Claude decides approach questions itself. Status `low_confidence` (under 0.6) or `unavailable` is no answer. Skip on "bypass jev".
-- **Local skeptic**: a Qwen model on Ollama (`127.0.0.1:11434`), called with `pt.mjs qwen`. If Ollama is down, the run continues without it.
 - **Code section** in `CLAUDE.md`: least code that does the task, root-cause fixes, one runnable check. It replaced the ponytail plugin on 2026-12-15.
 - **pressure-test** skill exists in claude.ai chat (tiers, domain rules). The Claude Code version should match its logic where it applies to code.
 
@@ -22,14 +21,13 @@ pressure-test runs when I invoke `/pressure-test`, or when the Agreement bias ru
    - advocate: strongest case for
    - skeptic: strongest case against, likely failure mode, simplest alternative that works
    - gaps: missing info, untested assumptions, what would have to be true
-3. **Model diversity**: `pt.mjs qwen` adds a second skeptic from the local Qwen model. A different model family shares fewer biases than another Claude.
-4. **Blind judge**: `pt.mjs judge` builds the judge's input from the neutral question and the positions, and fails if my wording or first person leaked. A fresh agent (opus, high effort) reads that file only. It returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
-5. **No debate rounds.** More rounds make agents converge on each other.
+3. **Blind judge**: `pt.mjs judge` builds the judge's input from the neutral question and the positions, and fails if my wording or first person leaked. A fresh agent (opus, high effort) reads that file only. It returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
+4. **No debate rounds.** More rounds make agents converge on each other.
 
 ## Files
 
-- `~/.claude/commands/pressure-test.md`: the command, runs steps 1 to 4
-- `~/.claude/pressure-test/pt.mjs`: `qwen`, `judge`, `--selftest`
+- `~/.claude/commands/pressure-test.md`: the command, runs steps 1 to 3
+- `~/.claude/pressure-test/pt.mjs`: `judge`, `--selftest`
 - `~/.claude/pressure-test/last/`: run files, overwritten each run
 - No agent definition files. The positions and the judge are `general-purpose` agents with model and effort set on each call.
 
@@ -45,7 +43,7 @@ For consequential coding decisions (weeks of commitment, architecture, hard-to-r
 ## Answers to the original open questions
 
 - `jev_decide` returns status, choice, probabilities and confidence. No field marks a decision as consequential, so pressure-test does not hook into Jev.
-- The local model is called through Ollama's chat endpoint (`127.0.0.1:11434/api/chat`). pressure-test does not use the MLX decider v2 server.
+- No local model takes part. A Qwen 14B skeptic on Ollama was removed on 2026-12-15: it saw only the one-line question, never the code, and gave the judge two skeptics against one advocate.
 - Model and effort are set per agent call, so no subagent frontmatter is needed.
 - It is a command with one helper script.
 

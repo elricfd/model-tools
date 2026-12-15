@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // pressure-test helper. run files live in ~/.claude/pressure-test/last/
-// node pt.mjs qwen       -> qwen (ollama) skeptic on neutral.txt, writes qwen.txt
 // node pt.mjs judge      -> builds judge.txt from neutral + positions only, fails if original wording leaked
 // node pt.mjs --selftest -> dry run on a sample decision
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, mkdtempSync, utimesSync, rmSync } from 'node:fs';
@@ -9,8 +8,7 @@ import { homedir, tmpdir } from 'node:os';
 import assert from 'node:assert';
 
 const DIR = process.env.PT_DIR || join(homedir(), '.claude/pressure-test/last');
-const QWEN = { url: 'http://127.0.0.1:11434/api/chat', model: process.env.PT_QWEN_MODEL || 'huihui_ai/qwen3-abliterated:14b' };
-const POSITIONS = ['advocate', 'skeptic', 'gaps', 'qwen'];
+const POSITIONS = ['advocate', 'skeptic', 'gaps'];
 const read = (f, dir = DIR) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '');
 
 const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
@@ -36,38 +34,15 @@ function buildJudge(dir = DIR) {
   for (const p of POSITIONS) {
     const text = read(`${p}.txt`, dir);
     if (!text) continue;
-    if (statSync(join(dir, `${p}.txt`)).mtimeMs < t0) { // older than neutral = earlier run
-      if (p !== 'qwen') throw new Error(`stale position from an earlier run: ${p}; rerun step 2`);
-      console.log('skipping stale qwen.txt (earlier run)'); // ollama may be down this time
-      continue;
-    }
-    parts.push(`# Position: ${p}${p === 'qwen' ? ' (second skeptic, different model family)' : ''}\n${text}`);
+    // older than neutral = earlier run
+    if (statSync(join(dir, `${p}.txt`)).mtimeMs < t0) throw new Error(`stale position from an earlier run: ${p}; rerun step 2`);
+    parts.push(`# Position: ${p}\n${text}`);
   }
   const judge = parts.join('\n\n') + '\n';
   const bad = leaks(original, neutral, judge);
   if (bad.length) throw new Error(`judge input not blind:\n- ${bad.join('\n- ')}`);
   writeFileSync(join(dir, 'judge.txt'), judge);
   return judge;
-}
-
-async function qwen() {
-  const neutral = read('neutral.txt');
-  try {
-    const res = await fetch(QWEN.url, {
-      method: 'POST',
-      body: JSON.stringify({
-        model: QWEN.model, stream: false, think: false,
-        messages: [{ role: 'user', content: `Decision: ${neutral}\n\nYou are the skeptic. Under 200 words: the strongest case against, the most likely failure mode, and the simplest alternative that works.` }],
-      }),
-      signal: AbortSignal.timeout(120000),
-    });
-    if (!res.ok) throw new Error(`http ${res.status}`);
-    const text = (await res.json()).message.content.trim();
-    writeFileSync(join(DIR, 'qwen.txt'), text);
-    console.log(text);
-  } catch (e) {
-    console.log(`qwen unreachable (${e.message}); continue without it`); // start the Ollama app to enable
-  }
 }
 
 function selftest() {
@@ -92,17 +67,17 @@ function selftest() {
     assert.match(buildJudge(d), /Position: advocate/);
     put('skeptic.txt', 'old', 10);
     assert.throws(() => buildJudge(d), /stale position from an earlier run: skeptic/);
-    put('skeptic.txt', 'new'); put('qwen.txt', 'oldqwen', 10);
-    assert.doesNotMatch(buildJudge(d), /oldqwen/);
+    // file left by older version with local skeptic model is ignored
+    put('skeptic.txt', 'new'); put('qwen.txt', 'leftover');
+    assert.doesNotMatch(buildJudge(d), /leftover/);
   } finally { rmSync(d, { recursive: true, force: true }); }
   console.log('ok: neutral question passes, leaked wording and first person are caught');
 }
 
 const cmd = process.argv[2];
 mkdirSync(DIR, { recursive: true });
-if (cmd === 'qwen') await qwen();
-else if (cmd === 'judge') {
+if (cmd === 'judge') {
   try { buildJudge(); console.log(`blind check passed; judge input: ${join(DIR, 'judge.txt')}`); }
   catch (e) { console.error(e.message); process.exit(1); }
 } else if (cmd === '--selftest') selftest();
-else { console.error('usage: pt.mjs qwen | judge | --selftest'); process.exit(2); }
+else { console.error('usage: pt.mjs judge | --selftest'); process.exit(2); }
