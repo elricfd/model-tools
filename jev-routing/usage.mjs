@@ -12,13 +12,14 @@
 //     remainingFraction 0.985 with a 12:00Z reset.
 // Batchwell, CrowLLM and SubQ publish no limit endpoint, so their rows are token counts with no ceiling.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import assert from 'node:assert';
 import { rows as providerRows } from './providers.mjs';
 
 export const LEDGER = process.env.JEV_USAGE ?? join(homedir(), '.local/state/jev/usage.jsonl');
+export const ROUTING_LOG = process.env.JEV_ROUTING_LOG ?? join(homedir(), '.local/state/jev/routing.jsonl');
 const CLAUDE_USAGE = 'https://api.anthropic.com/api/oauth/usage';
 const AGY_QUOTA = 'http://127.0.0.1:10551/v1/quota';
 // the relay authenticates its own upstream; the bearer here is the relay's gate key (`--key local`)
@@ -32,6 +33,19 @@ export function record(e, file) {
     const p = file ?? process.env.JEV_USAGE ?? LEDGER;
     mkdirSync(dirname(p), { recursive: true });
     appendFileSync(p, JSON.stringify(e) + '\n');
+  } catch { /* read-only home, full disk */ }
+}
+
+// append one live routing event (start/hop/done) for the Codeg extension; trim at 200 KB
+export function emitRoute(e, file) {
+  try {
+    const p = file ?? process.env.JEV_ROUTING_LOG ?? ROUTING_LOG;
+    mkdirSync(dirname(p), { recursive: true });
+    appendFileSync(p, JSON.stringify({ t: Date.now(), ...e }) + '\n');
+    if (statSync(p).size > 200 * 1024) {
+      const tail = readFileSync(p).subarray(-100 * 1024).toString('utf8');
+      writeFileSync(p, tail.slice(tail.indexOf('\n') + 1));
+    }
   } catch { /* read-only home, full disk */ }
 }
 

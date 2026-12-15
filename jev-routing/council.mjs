@@ -9,7 +9,7 @@
 // Every attempt is also written to a token ledger (usage.mjs) and `usage` renders it next to the two
 // subscription windows, so what a model costs and what is left are answerable from inside the chat.
 import { createInterface } from 'node:readline';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync }from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,7 @@ import { CLAUDE_BASE, LOCAL, origin, pick, rows, send } from './providers.mjs';
 export { LOCAL, pick, rows };
 // the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
 // definition of what a token count is
-import { agg, load, limits, record, render } from './usage.mjs';
+import { agg, emitRoute, load, limits, record, render } from './usage.mjs';
 
 // alias -> [what it is for AND how it hedges, where to call it in order of preference: [OpenAI-compatible base url, model id]]
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
@@ -322,7 +322,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   // (28 966 cache-creation + 11 842 cache-read on a two-token ask), so they belong in the ledger next to
   // the billed input rather than folded into it
   log({ in: u.prompt_tokens, out: u.completion_tokens, cached, ...(u.prompt_tokens == null ? { nousage: 1 } : {}) });
-  return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, ...at };
+  return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, in: u.prompt_tokens, out: u.completion_tokens, cached, ...at };
 }
 
 // A stance left unset is the common case, and the one that produces "check the ToS" answers. Infer it from
@@ -421,14 +421,19 @@ async function call(name, a, deps = {}) {
     // in front, because 4 s beats the same answer from a Q4_K_M model sharing a 16 GB card with the desktop.
     if (stance === 'private-corpus' && !vision && chain.includes('abl')) chain.splice(chain.indexOf('abl'), 1), chain.unshift('abl');
     let r, used = a.model, claudeRefused = false, prompt = full, reworded = false, prev;
-    const hops = [];
-    if (seen && fit(seen.by)) hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
+    const hops = [], rid = randomBytes(4).toString('hex'), t0 = Date.now();
+    if (seen && fit(seen.by)) {
+      hops.push(`⇄ memo: ${seen.from ?? 'a Claude'} refused this wording ${Math.round((Date.now() - seen.t) / 86400e3)}d ago → ${tag({ alias: seen.by, model: MODELS[seen.by][1][0][1] })}`);
+      emitRoute({ id: rid, kind: 'council', phase: 'hop', from: a.model, to: seen.by, model: MODELS[seen.by][1][0][1], why: 'memo' });
+    }
     // chat reports its own network faults, but rows() can still throw mid-chain
     const say = async (m, p) => { try { return await chat(m, p, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false, VISION.has(m) ? attached.images : [], a.max_tokens ? Number(a.max_tokens) : undefined); } catch (e) { return { error: String(e?.message || e) }; } };
     for (const m of chain) {
       // a Claude that already refused the exact string is not tried again; the hop line names the one that
       // actually refused rather than repeating the skip for each sibling
       if (claudeRefused && CLAUDE.has(m)) continue;
+      const pk = avail && MODELS[m] && pick(avail, MODELS[m][1]);
+      emitRoute({ id: rid, kind: 'council', phase: 'start', requested: a.model, alias: m, model: pk?.model ?? MODELS[m]?.[1]?.[0]?.[1] ?? m, provider: pk?.provider ?? 'unknown', stance: stance ?? null, effort: pk ? effortFor(m, pk.base) : null });
       used = m; r = await say(m, prompt);
       if (r.error && r.refused) {
         // set before the reword: a Claude refusal ends the family whether or not the reword helps
@@ -439,10 +444,14 @@ async function call(name, a, deps = {}) {
       }
       // prev is a model that did not answer. It has to be announced here, because the next `and` pass
       // would otherwise lose which model the block replaced.
-      if (prev) hops.push(`⇄ ${tag(prev)} → ${tag({ alias: m, model: r.model, effort: r.effort })} · ${prev.why}`);
+      if (prev) {
+        hops.push(`⇄ ${tag(prev)} → ${tag({ alias: m, model: r.model, effort: r.effort })} · ${prev.why}`);
+        emitRoute({ id: rid, kind: 'council', phase: 'hop', from: prev.alias, to: m, model: r.model ?? null, why: prev.why });
+      }
       prev = r.error ? { alias: m, model: r.model, effort: r.effort, why: whyOf(r) } : undefined;
       if (!r.error) break;
     }
+    emitRoute({ id: rid, kind: 'council', phase: 'done', requested: a.model, alias: used, model: r?.model ?? null, provider: r?.provider ?? null, stance: stance ?? null, effort: r?.effort ?? null, hops: hops.length, ms: Date.now() - t0, in: r?.in ?? null, out: r?.out ?? null, cached: r?.cached ?? null, err: r?.error ? 1 : 0, ...(r?.error ? { reason: whyOf(r) } : {}) });
     // only a wording that cost a Claude call and was answered by another model is worth remembering; a
     // plain success is already the fast path
     if (claudeRefused && !r.error && !CLAUDE.has(used)) memoSet(key, used, 'opus/sonnet/fable');
@@ -453,7 +462,10 @@ async function call(name, a, deps = {}) {
   if (name === 'deliberate') {
     const models = [...new Set(a.models || [])];
     if (models.length < 2) return { text: 'deliberate needs at least 2 different models', isError: true };
+    const rid = randomBytes(4).toString('hex'), t0 = Date.now();
+    emitRoute({ id: rid, kind: 'deliberate', phase: 'start', models, stance: stance ?? null });
     const rs = await Promise.all(models.map((m) => chat(m, a.question, a.system, stance, a.strict, deps.rows, deps.post, a.style !== false)));
+    emitRoute({ id: rid, kind: 'deliberate', phase: 'done', models, stance: stance ?? null, ms: Date.now() - t0, err: rs.every((r) => r.error) ? 1 : 0 });
     return { text: rs.map((r, i) => block(models[i], r, stance)).join('\n\n'), isError: rs.every((r) => r.error) };
   }
   if (name === 'usage') {
@@ -511,6 +523,7 @@ async function selftest() {
   // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
   // real table fills with 3-in / 2-out mock calls
   process.env.JEV_USAGE = join(tmpdir(), `council-usage-${process.pid}.jsonl`);
+  process.env.JEV_ROUTING_LOG = join(tmpdir(), `council-routing-${process.pid}.jsonl`);
   process.env.JEV_MEMO = join(tmpdir(), `council-memo-${process.pid}.json`);
   memoClear();
   // a row is a provider that has a key; providers without one are not rows
@@ -958,8 +971,10 @@ async function selftest() {
   delete process.env.COUNCIL_ROOT;
   memoClear();
   rmSync(process.env.JEV_USAGE, { force: true });
+  rmSync(process.env.JEV_ROUTING_LOG, { force: true });
   rmSync(process.env.JEV_MEMO, { force: true });
   delete process.env.JEV_USAGE;
+  delete process.env.JEV_ROUTING_LOG;
   delete process.env.JEV_MEMO;
   console.log('selftest ok');
 }

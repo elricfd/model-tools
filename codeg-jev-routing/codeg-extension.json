@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "id": "model-tools.jev-routing",
+  "version": "0.1.0",
+  "codeg": ">=0.54.0",
+  "api": 1,
+  "title": { "en": "Jev Routing" },
+  "description": { "en": "Shows live Jev model routing, fallback hops, and decisions in the status bar and workspace panel." },
+  "icon": "git-branch",
+  "runtime": { "node": ">=20", "main": "dist/index.js" },
+  "contributes": {
+    "commands": [
+      { "id": "open", "title": { "en": "Open Jev Routing" }, "keybinding": "Mod+Shift+J" },
+      { "id": "refresh", "title": { "en": "Refresh Jev Routing" } }
+    ],
+    "statusBar": [
+      { "id": "active", "alignment": "right" }
+    ],
+    "panels": [
+      {
+        "id": "main",
+        "title": { "en": "Jev Routing" },
+        "icon": "git-branch",
+        "placements": ["workspace", "page"],
+        "nav": { "badge": true },
+        "ui": "declarative",
+        "entry": "panels/main.json",
+        "actions": [
+          { "id": "refresh", "title": { "en": "Refresh" }, "icon": "refresh-cw", "command": "refresh" }
+        ]
+      }
+    ]
+  }
+}

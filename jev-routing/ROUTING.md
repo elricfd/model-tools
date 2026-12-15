@@ -15,6 +15,32 @@ Claude needs no key and no service: when Claude Code is installed, council runs 
 
 Checked 2026-12-12 on Windows, no keys set: `jev --tasks` put 11 of 11 sample tasks on the expected tier; `jev --run` went haiku, opus, haiku in one conversation and kept its context; sonnet, opus and fable answered through council in parallel in 4.0 s; a 64x64 split image was read correctly; a missing key and a broken CLI both fell through. That run found two bugs, now fixed: an expired sign-in came back as the model's answer, and a machine without the local units waited 90 s for each one.
 
+## Tier routing, measured 2026-12-15
+
+From 455 Claude Code transcripts, 2026-09-19 to 2026-12-15, on the Mac:
+
+| | |
+|---|---|
+| `jev_decide` calls | 319 (261 main session, 58 from subagents) |
+| pick = the caller's first-listed option | 269 of 317 (85%; 32% expected if uniform) |
+| same pick with the options reversed | 23 of 24 replays, so the echo is the caller's wording, not position |
+| confidence when agreeing / overriding | median 0.96 / 0.64, 17 of 48 overrides under 0.5, acted on as low as 0.13 |
+| cost of the calls | 2.6% of main Opus turns, 2.2% of main Opus cache reads (median 171k context per call) |
+| tier picks made through `jev_decide` | 3; Opus set the model on 95 of 109 Agent spawns itself |
+| main Opus sessions | 2,623M cache reads at 270k average context; 79% of them from turns above 200k |
+
+What changed on that evidence:
+
+- `decider.mjs` returns `status: "low_confidence"` under 0.6, and the rules treat it as no answer.
+- `jev.mjs` sends an unsure tier pick to the higher of its two likeliest tiers (never into fable), shown as `via jev-unsure`.
+- `jev "task"` and `jev --run` pass `--advisor opus` on haiku and sonnet. The advisor reads the whole conversation, which Jev cannot, and each call re-reads it uncached, so it pays off only with a small context. It needs feature-flag fetching: with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in `~/.claude/settings.json`, `/advisor` answers "isn't available in this environment"; with user settings skipped the same account printed `Advisor: Opus 5.5`.
+- `setup.mjs --only routing` fills `advisorModel: opus` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`.
+- The traffic variable was removed on the Mac the same day. Fetching flags also synced every claude.ai plugin and skill into the terminal: 36 MCP servers and 38.3k tokens before the first prompt. With `syncClaudeAiPlugins` and `syncClaudeAiSkills` off and nine unused connectors in `deniedMcpServers`, the same `/context` read 26.2k, and 25.6k with five command-only built-in skills listed by name only (`skillOverrides`). Claude Code's own prompt and built-in tools are 13.8k of that.
+- Looked at and not adopted: rtk (an independent benchmark in its issue 5087 measured +36% cost per solved task, 95% CI +17% to +53%, because the agent re-ran commands to see the full output), bulk subagent collections, session-memory injectors. A first-hand advisor test (allahabadi.dev, 53 runs per arm) found Sonnet consulting 9 times in 53 runs unprompted and Opus with an Opus advisor costing 80-94% more, which is why `CLAUDE.md` tells Sonnet when to consult and tells Opus to hold back.
+- `CLAUDE.md`: tiers are picked without a Jev call, every subagent carries a model, the task-set checklist is gone.
+
+A `jev --pick` takes 0.21-0.29 s end to end, of which node startup is 0.02 s and the rest is the HTTPS call, so the router's language is not where time or tokens go. Anthropic's advisor figures are for Sonnet 4.6 with an Opus 4.6 advisor (+2.7 points on SWE-bench Multilingual, 11.9% lower cost per task than Sonnet alone); they publish no comparison against Opus alone.
+
 ## The finding
 
 Claude 5.x drops "patch the licence check". It returns `stop_reason: refusal`, **zero output tokens, no

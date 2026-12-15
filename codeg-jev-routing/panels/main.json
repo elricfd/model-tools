@@ -1,0 +1,90 @@
+{
+  "root": "root",
+  "elements": {
+    "root": {
+      "type": "Stack",
+      "props": { "direction": "vertical", "gap": "md" },
+      "children": ["activeCard", "routesCard", "decisionsCard"]
+    },
+    "activeCard": {
+      "type": "Card",
+      "props": { "title": "Active Jev Routing", "description": { "$state": "/summary" } },
+      "children": ["activeBody"]
+    },
+    "activeBody": {
+      "type": "Stack",
+      "props": { "direction": "vertical", "gap": "sm" },
+      "children": ["activeHeader", "activeDetail", "refreshBtn"]
+    },
+    "activeHeader": {
+      "type": "Stack",
+      "props": { "direction": "horizontal", "gap": "sm" },
+      "children": ["statusBadge", "activeLine"]
+    },
+    "statusBadge": {
+      "type": "Badge",
+      "props": { "text": { "$state": "/statusBadge" }, "variant": { "$state": "/statusVariant" } },
+      "children": []
+    },
+    "activeLine": {
+      "type": "Text",
+      "props": { "text": { "$state": "/activeLine" }, "variant": "code" },
+      "children": []
+    },
+    "activeDetail": {
+      "type": "Text",
+      "props": { "text": { "$state": "/activeDetail" }, "variant": "muted" },
+      "children": []
+    },
+    "refreshBtn": {
+      "type": "Button",
+      "props": { "label": "Refresh" },
+      "on": {
+        "press": {
+          "action": "codeg.request",
+          "params": { "name": "refresh", "resultPath": "/summary" }
+        }
+      },
+      "children": []
+    },
+    "routesCard": {
+      "type": "Card",
+      "props": { "title": "Model Routes & Fallbacks", "description": "Council hops and jev CLI tier picks" },
+      "children": ["routesTable"]
+    },
+    "routesTable": {
+      "type": "Table",
+      "props": {
+        "columns": ["When", "Route", "Model", "Stance", "Time", "Status"],
+        "rows": { "$state": "/routeRows" },
+        "caption": { "$state": "/routeCaption" }
+      },
+      "children": []
+    },
+    "decisionsCard": {
+      "type": "Card",
+      "props": { "title": "Jev Decisions", "description": "Recent jev_decide choices" },
+      "children": ["decisionsTable"]
+    },
+    "decisionsTable": {
+      "type": "Table",
+      "props": {
+        "columns": ["When", "Choice", "Conf", "Question"],
+        "rows": { "$state": "/decisionRows" },
+        "caption": { "$state": "/decisionCaption" }
+      },
+      "children": []
+    }
+  },
+  "state": {
+    "summary": "Loading routing state...",
+    "statusBadge": "Idle",
+    "statusVariant": "secondary",
+    "activeLine": "No active Jev route",
+    "activeDetail": "Waiting for jev_decide, council, or jev CLI activity.",
+    "routeRows": [],
+    "routeCaption": "No routes recorded yet.",
+    "decisionRows": [],
+    "decisionCaption": "No decisions recorded yet."
+  }
+}

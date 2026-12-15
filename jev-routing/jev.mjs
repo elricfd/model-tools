@@ -5,17 +5,18 @@
 // jev --tasks [file|-]        -> route a checklist (one task per line, [x] = finished), print table + fable verdict
 // jev --run file [--fresh] [claude args...] -> same table, then run each task in order in one conversation, switching model per task; --fresh = a new claude process per task, no carried history
 // jev --selftest
-// picker order: jev -> sonnet (when jev can't answer)
+// picker order: jev -> higher of its two likeliest tiers (when jev is unsure) -> sonnet (when jev can't answer)
 // Claude Code only runs Anthropic models. For the prompts Claude drops outright, send them through council
 // instead: it falls through to the open-weight tier (neon, kimi, ergo), which answers that class.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
 import { CLAUDE } from './claude-bin.mjs';
+import { emitRoute } from './usage.mjs';
 
 const MODELS = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', fable: 'claude-fable-5-2' };
 // effort rises with the tier; a trailing --effort of your own overrides it
@@ -27,6 +28,9 @@ const TIERS = {
   // fable costs 2.5x opus, so the description is deliberately narrow
   fable: 'extreme only: very large computational or long-horizon work that opus would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
 };
+// haiku and sonnet sessions get an opus advisor (claude code 2.1.260+): it reads the whole conversation at decision
+// points, which jev cannot. A no-op where the advisor is switched off (feature-flag fetching disabled)
+const ADVISOR = { haiku: 'opus', sonnet: 'opus' };
 const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
 const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [claude args...] | jev --tasks [file|-] | jev --run file [--fresh] [claude args...]';
 // standing is prepended to every task, so the work arrives with its permission question already answered;
@@ -52,20 +56,31 @@ function ask(batch) {
 }
 
 const args = (task) => ({ question: QUESTION, options: TIERS, context: task });
-const modelArgs = (t) => ['--model', MODELS[t], '--effort', EFFORT[t]];
+const modelArgs = (t) => ['--model', MODELS[t], '--effort', EFFORT[t], ...(ADVISOR[t] ? ['--advisor', ADVISOR[t]] : [])];
 
 function settle(r) {
   if (r.status === 'ok' && Object.hasOwn(MODELS, r.choice)) return { tier: r.choice, via: 'jev' };
+  // an unsure pick takes the higher of its two likeliest tiers: a redo costs more than one tier step.
+  // never bumped into fable, which is 2.5x opus
+  if (r.status === 'low_confidence' && Object.hasOwn(MODELS, r.choice)) {
+    const p = r.probabilities ?? {};
+    const top2 = Object.keys(MODELS).filter((t) => t !== 'fable' || t === r.choice).sort((x, y) => (p[y] ?? 0) - (p[x] ?? 0)).slice(0, 2);
+    const tier = r.choice === 'fable' ? 'fable' : Object.keys(MODELS).findLast((t) => top2.includes(t) && (p[t] ?? 0) > 0) ?? r.choice;
+    return { tier, via: tier === r.choice ? 'jev' : 'jev-unsure' };
+  }
   console.error(`[jev] jev skipped: ${r.reason || `unknown choice ${r.choice}`}`);
   return { tier: 'sonnet', via: 'default' };
 }
 
 function route(task, picker = (a) => ask([a])[0]) {
+  let r;
   try {
-    return settle(picker(args(task)));
+    r = settle(picker(args(task)));
   } catch (e) {
-    return settle({ reason: e.message.split('\n')[0] });
+    r = settle({ reason: e.message.split('\n')[0] });
   }
+  emitRoute({ kind: 'tier', phase: 'done', tier: r.tier, model: MODELS[r.tier], effort: EFFORT[r.tier], via: r.via, task: String(task).slice(0, 100) });
+  return r;
 }
 
 function routeSet(tasks, picker = ask) {
@@ -76,7 +91,11 @@ function routeSet(tasks, picker = ask) {
   } catch (e) {
     rs = tasks.map(() => ({ reason: e.message.split('\n')[0] }));
   }
-  return tasks.map((task, i) => ({ task, ...settle(rs[i] ?? {}), probabilities: rs[i]?.probabilities }));
+  return tasks.map((task, i) => {
+    const r = { task, ...settle(rs[i] ?? {}), probabilities: rs[i]?.probabilities };
+    emitRoute({ kind: 'tier', phase: 'done', tier: r.tier, model: MODELS[r.tier], effort: EFFORT[r.tier], via: r.via, task: String(task).slice(0, 100) });
+    return r;
+  });
 }
 
 // one task per line; strips bullets, numbers and "[ ]"; drops comments, blanks and finished "[x]" lines
@@ -123,11 +142,22 @@ function runSet(rows, rest, spawn = spawnSync, fresh = false) {
 }
 
 function selftest() {
+  const tmpLog = join(tmpdir(), `jev-routing-selftest-${process.pid}.jsonl`);
+  process.env.JEV_ROUTING_LOG = tmpLog;
+  try {
   const ok = (choice) => ({ status: 'ok', choice });
   const un = { status: 'unavailable', reason: 'test' };
   assert.deepEqual(route('t', () => ok('haiku')), { tier: 'haiku', via: 'jev' });
   assert.deepEqual(route('t', () => ({ status: 'unavailable', reason: 'test' })), { tier: 'sonnet', via: 'default' });
   assert.deepEqual(route('t', () => ok('gpt')), { tier: 'sonnet', via: 'default' });
+  // unsure pick: higher of the two likeliest tiers, never into fable, and a lone likely tier stays
+  const low = (choice, probabilities) => ({ status: 'low_confidence', choice, probabilities });
+  assert.deepEqual(route('t', () => low('haiku', { haiku: 0.48, sonnet: 0.42, opus: 0.06, fable: 0.04 })), { tier: 'sonnet', via: 'jev-unsure' });
+  assert.deepEqual(route('t', () => low('sonnet', { haiku: 0.45, sonnet: 0.46, opus: 0.09, fable: 0 })), { tier: 'sonnet', via: 'jev' });
+  assert.deepEqual(route('t', () => low('opus', { haiku: 0, sonnet: 0.1, opus: 0.5, fable: 0.4 })), { tier: 'opus', via: 'jev' });
+  assert.deepEqual(route('t', () => low('haiku', { haiku: 1, sonnet: 0, opus: 0, fable: 0 })), { tier: 'haiku', via: 'jev' });
+  assert.deepEqual(route('t', () => low('haiku')), { tier: 'haiku', via: 'jev' });
+  assert.deepEqual([modelArgs('sonnet').slice(-2), modelArgs('haiku').slice(-2), modelArgs('opus').length], [['--advisor', 'opus'], ['--advisor', 'opus'], 4]);
   assert.deepEqual(route('t', () => { throw new Error('test'); }), { tier: 'sonnet', via: 'default' });
   // fake picker: first word of the task is the tier it "chooses"
   let seen;
@@ -186,7 +216,7 @@ function selftest() {
   // decider.mjs in a child with fetch mocked (offline): mock = body of async fetch()
   const line = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
   const decide = (mock, input) => execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'],
-    { input, encoding: 'utf8', env: { ...process.env, TYPESAFE_API_KEY: 'x', JEV_FETCH_STUB: mock }, stdio: 'pipe' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    { input, encoding: 'utf8', env: { ...process.env, TYPESAFE_API_KEY: 'x', JEV_FETCH_STUB: mock, JEV_ROUTING_LOG: tmpLog }, stdio: 'pipe' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const bad = decide('', `{oops\nnull\n${line(7, 'ping')}`); // bad lines must not kill it
   assert.deepEqual(bad.map((m) => m.id), [null, 7]);
   assert.equal(bad[0].error.code, -32700);
@@ -199,7 +229,12 @@ function selftest() {
     assert.ok(!r.isError, mock);
   }
   assert.deepEqual(res('return new Response(\'{"answers":{"d":{"choice":"opus"}}}\')'), { isError: undefined, status: 'ok', source: 'jev', choice: 'opus' });
+  assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"opus","confidence":0.3}}}\')').status, 'low_confidence');
+  assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"opus","confidence":0.6}}}\')').status, 'ok');
+  const evs = readFileSync(tmpLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(evs.some((e) => e.kind === 'decide' && e.choice === 'opus') && evs.some((e) => e.kind === 'tier' && e.tier === 'haiku'));
   console.log('ok');
+  } finally { rmSync(tmpLog, { force: true }); delete process.env.JEV_ROUTING_LOG; }
 }
 
 const raw = process.argv.slice(2);

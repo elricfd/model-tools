@@ -16,7 +16,7 @@ import { parseEnv } from './jev-routing/providers.mjs';
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'update'];
+const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] [--auto-update] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -55,6 +55,15 @@ const BG_WEB = {
 const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity (Permission mode: Turbo) and OpenCode, order Claude Code, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
+// measured 2026-12-15: 79% of main-session cache reads came from turns above 200k context, so compaction starts at
+// 300k instead of the 1M window. The advisor needs feature-flag fetching, and fetching also syncs every claude.ai
+// plugin and skill into the terminal (36 MCP servers, 38.3k tokens before the first prompt against 26.2k with sync
+// off and the unused connectors denied), so sync is off and only the connectors CLAUDE.md names stay
+const UNUSED_CONNECTORS = ['Claude Docs', 'Microsoft 365', 'Google Drive', 'Google Docs', 'Google Slides', 'Clinical Trials', 'Open Targets', 'bioRxiv', 'Vital Care Finder'];
+const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncClaudeAiSkills: false, deniedMcpServers: UNUSED_CONNECTORS.map((n) => ({ serverName: `claude.ai ${n}` })),
+  // built-in skills that are only ever typed as commands list by name, without their descriptions (plugin skills ignore this key)
+  skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' } };
+const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
@@ -190,7 +199,7 @@ export function buildRules(claudeMd, ponytail, voice) {
   [claudeMd, ponytail] = [claudeMd, ponytail].map((t) => t.replace(/\r\n/g, '\n'));
   const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
-  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it; call it before a non-obvious or consequential choice, and skip it for trivial, obvious, single-step, or <= 3 tool-call tasks.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
+  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
   return [sec('Jev'), routing, sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`,
     ponytail && `${ponytail.replace(/\n\(Yes, this file[^\n]*\s*$/, '').trim()}\n\nPonytail rules from DietrichGebert/ponytail (MIT).`].filter(Boolean).join('\n\n');
 }
@@ -654,6 +663,15 @@ async function permissions() {
   ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
 }
 
+// Claude Code session defaults for routing; existing user choices stay
+async function routing() {
+  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
+    fill(d, CLAUDE_ROUTE);
+    // a privacy choice is the person's to undo, so it is reported and left in place
+    return FLAGS_OFF.filter((k) => d.env?.[k]).map((k) => `env.${k} in ~/.claude/settings.json keeps the advisor off; remove it to turn the advisor on`);
+  });
+}
+
 async function update() {
   if (!o.auto) return ['skipped', 'optional: node setup.mjs --auto-update runs node update.mjs --install (six-hourly verified update)'];
   if (DRY) return ['would', 'node update.mjs --install'];
@@ -800,6 +818,9 @@ function selftest() {
   fillPermissions(d, 'opencode');
   assert.ok(!('permissions' in d) && d.permission === 'ask');
   assert.ok(parseArgs(['--only', 'permissions']).only.has('permissions'));
+  // routing defaults: fill missing, keep the person's advisor and env
+  d = fill({ advisorModel: 'fable', syncClaudeAiSkills: true, env: { A: '1' } }, CLAUDE_ROUTE);
+  assert.deepEqual([d.advisorModel, d.syncClaudeAiSkills, d.syncClaudeAiPlugins, d.env, d.deniedMcpServers[1]], ['fable', true, false, { A: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, { serverName: 'claude.ai Microsoft 365' }]);
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
@@ -809,7 +830,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {

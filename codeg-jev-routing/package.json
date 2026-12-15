@@ -1,0 +1,19 @@
+{
+  "name": "jev-routing",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run",
+    "validate": "codeg-cli extension validate dist",
+    "dev": "codeg-cli extension dev dist",
+    "pack": "codeg-cli extension pack dist"
+  },
+  "devDependencies": {
+    "@spacering-net/codeg-extension": "^1.4.2",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

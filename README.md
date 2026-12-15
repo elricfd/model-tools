@@ -5,6 +5,7 @@ Routing, local inference and workstation setup for one operator on one machine. 
 | Path | What it is |
 |---|---|
 | `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs`, `decider.mjs` (`jev_decide`), relays and probes. See `ROUTING.md`. |
+| `codeg-jev-routing/` | Codeg extension (`model-tools.jev-routing`): status bar and panel showing live Jev routing, fallback hops, and decisions. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, three independent agents plus local skeptic, blind judge. |
 | `local-llm/` | Vulkan llama.cpp build, stock Qwen4-35B-A3B unit on 10560 and Max relay unit (swapped on one GPU, never co-resident). |
 | `sci-hub-mcp-server/` | Paper full-text MCP server gated by `jev_decide`: free legal copy via OpenAlex first, Sci-Hub only as fallback. |
@@ -33,6 +34,7 @@ Agent steps:
 - `agent-mcp`: registers `jev`, `council`, `pubmed` and `scihub` (when venv ready) in `~/.gemini/config/mcp_config.json` and OpenCode's config.
 - `opencode`: configures the OpenUncensored provider (`deepseek-v4.1-flash-1214-uncensored`, `kimi-k3.1-pro-uncensored`, `ergo-uncensored`) using `OPENUNCENSORED_API_KEY` or git-ignored `jev-routing/openuncensored.key`.
 - `permissions`: sets default auto-bypass permissions without overwriting existing choices (`--skip permissions` to opt out): `~/.claude/settings.json` (`bypassPermissions` + `skipDangerousModePermissionPrompt`), `~/.gemini/antigravity-cli/settings.json` (`toolPermission` and `artifactReviewPolicy`: `always-proceed`), and OpenCode's config (`[{"action":"*","resource":"*","effect":"allow"}]`).
+- `routing`: fills Claude Code session defaults where absent (`--skip routing` to opt out): `advisorModel: opus`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, claude.ai plugin and skill sync off, a `deniedMcpServers` list for the connectors `CLAUDE.md` does not name, and `skillOverrides` listing five command-only built-in skills by name only. The advisor needs feature-flag fetching, so the step reports `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_TELEMETRY` when it finds one and leaves it in place.
 
 Manual steps: API keys (`node keys.mjs import` or `.env`), `claude auth login`, Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants.
 
