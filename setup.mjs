@@ -59,7 +59,7 @@ const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDan
 const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
-  'deepseek-v4.1-flash-1017-uncensored': { name: 'DeepSeek V4.1 Flash 1017 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
+  'deepseek-v4.1-flash-1214-uncensored': { name: 'DeepSeek V4.1 Flash 1214 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
 const ASSET = { 'win32-x64': 'codeg_0.54.0_x64-setup.exe', 'win32-arm64': 'codeg_0.54.0_arm64-setup.exe', 'darwin-arm64': 'codeg_0.54.0_aarch64.dmg', 'darwin-x64': 'codeg_0.54.0_x64.dmg', 'linux-x64': 'codeg_0.54.0_amd64.AppImage' };
 
 // ---------- pure helpers (selftested) ----------
@@ -637,7 +637,11 @@ async function opencode() {
     if (!DRY) writeFileSync(kf, key, { mode: 0o600 });
     c = [DRY ? 'would' : 'done', 'copy the OpenUncensored key for OpenCode'];
   }
-  const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => (fill(d, OU), []));
+  const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => {
+    delete d.providers?.openuncensored?.models?.['deepseek-v4.1-flash-1017-uncensored'];
+    fill(d, OU);
+    return [];
+  });
   return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
 }
 

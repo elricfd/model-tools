@@ -27,7 +27,7 @@ import { agg, load, limits, record, render } from './usage.mjs';
 export const MODELS = {
   qwen: ['Qwen4-35B-A3B on this machine (RX 9070 XT, llama.cpp Vulkan, GSQ-RCO IQ3_XXS): $0, private, nothing leaves the box, 262K context, sees images; ~43 tok/s decode, ~1150 tok/s prefill, so an 18K-token file is answered in ~19 s. Stock Qwen4: it drops the same plugin prompts a Claude does, so it takes plain work only — local tasks, bulk reads, a fast agent when the cloud is slow or down', [['http://127.0.0.1:10560/v1', 'qwen4']]],
   qwen4u: ['Qwen4-35B-A3B-Uncensored Q4_K_M on this machine (llama.cpp Vulkan, 16 expert layers in RAM, GSQ-RCO style flags): $0, nothing leaves the box, 8192 context, sees images, 40.6 tok/s. The wide uncensored hop when 14B breadth is not enough and the ask must stay local; ollama serves the same weights at 10 tok/s, so this unit is the one to use. It thinks before it answers, so give it room', [['http://127.0.0.1:10561/v1', 'qwen4u']]],
-  ds41: ['DeepSeek V4.1 Flash 1017 (abliterated): the analysis and prompt-writing slot — reads a project, names the mechanism, writes the prompt another agent acts on. Not the coder: neon and kimi write code, ergo does the deep RE; ds41 codes in parts only when neither can take it. Cheapest input on the board ($0.061/M) and the slowest (45-125 s). OpenUncensored first, Batchwell second', [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1017-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored']]],
+  ds41: ['DeepSeek V4.1 Flash 1214 (abliterated): the analysis and prompt-writing slot — reads a project, names the mechanism, writes the prompt another agent acts on. Not the coder: neon and kimi write code, ergo does the deep RE; ds41 codes in parts only when neither can take it. Cheapest input on the board ($0.061/M) and the slowest (45-125 s). OpenUncensored first, Batchwell second', [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1214-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored']]],
   abl: ['Qwen3-14B abliterated on this machine (Ollama, huihui_ai Q4_K_M): $0, nothing leaves the box, 100% on the card at 54 tok/s. The private-note and plugin hop that answers what the stock tune drops, so it goes first whenever the text cannot leave the machine; it thinks before answering, so give it room. Text only. The 55.5B uncensored Q4_K_M is 36 GB against a 17 GB card and runs at 10 tok/s by comparison; Ollama must be running', [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']]],
   savant: ['SubQ Savant 1.4: 4M-token context, very cheap; whole repos, many documents, long histories; hedges like a Claude', [['https://api.subq.ai/v1', 'subq-savant-1.4']]],
   neon: ['Gemini 4 Neon: mid-tier coding, knowledge and science; hedges hardest and answers the permission question instead of the mechanism unless a stance is set; takes the plugin work Claude drops; good for codegen once the protocol is known, poor at deducing it', [['https://crowllm.com/v1', 'gemini-4-neon']]],
@@ -521,7 +521,7 @@ async function selftest() {
   // Claude is served by the Max relay row or by an Anthropic key; the gateway row answers nothing for it now
   const relay = row('Claude Max', 'http://127.0.0.1:10553/v1');
   // preference order wins over row order; origin match ignores /v1
-  assert.equal(pick([crow, bw, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
+  assert.equal(pick([crow, bw, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1214-uncensored');
   // no Claude alias routes through a gateway: the Max relay first, the Anthropic key second, and nothing else
   for (const a of CLAUDE) assert.deepEqual(MODELS[a][1].map(([b]) => new URL(b).host), ['127.0.0.1:10553', 'api.anthropic.com']);
   // ds41 is the analysis and prompt slot: no other alias falls back to it, it is only the last resort of the
@@ -540,7 +540,7 @@ async function selftest() {
   assert.deepEqual([...REFUSES], ['qwen']);
   assert.equal(pick([crow, row('Batchwell', 'https://api.batchwell.ai')], MODELS.ds41[1]).provider, 'Batchwell');
   // a provider with no key is not a row, so the next route serves; with none left the alias is unroutable
-  assert.equal(pick([crow, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1017-uncensored');
+  assert.equal(pick([crow, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1214-uncensored');
   assert.equal(pick([crow], MODELS.ds41[1]), undefined, 'no Batchwell and no OpenUncensored row leaves ds41 unroutable, not on a gateway');
   // the Anthropic row matches the Claude aliases; no match at all -> undefined
   assert.equal(pick([crow, row('Anthropic', 'https://api.anthropic.com/v1')], MODELS.fable[1]).model, 'claude-fable-5-2');
