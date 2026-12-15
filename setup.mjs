@@ -699,10 +699,14 @@ async function update() {
       if (!b.ok) return ['failed', `build codeg-jev-routing: ${b.err}`];
     }
   }
-  // codeg-cli installs into a running Codeg; --standalone would need a codeg-server binary it does not ship with
+  // codeg-cli installs into a running Codeg (--standalone would need a codeg-server binary it does not ship with), so open it first
+  if (!DRY) {
+    const op = run([cli, 'open', '--wait', '120s', '--quiet'], { timeout: 150000 });
+    if (!op.ok) rs.push(['needs', `could not open Codeg (${op.err || 'no answer'}); open it, then node setup.mjs --only update`]);
+  }
   const ls = run([cli, 'extension', 'list', '--json'], { timeout: 60000 });
   let have;
-  try { have = JSON.parse(ls.stdout).some((e) => e.instance === EXT.id); } catch { rs.push(['needs', `Codeg is not running (${ls.err || 'no answer'}): open it, then node setup.mjs --only update`]); }
+  try { have = JSON.parse(ls.stdout).some((e) => e.instance === EXT.id); } catch { if (DRY) rs.push(['would', 'open Codeg and install the extension']); else if (!rs.length) rs.push(['needs', `Codeg does not answer (${ls.err || 'no JSON'}): open it, then node setup.mjs --only update`]); }
   if (have === false || (have && stale)) {
     if (DRY) rs.push(['would', `install ${EXT.id} into Codeg`]);
     else {
