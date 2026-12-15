@@ -529,7 +529,7 @@ candidates rather than a `content_filter` finish. `thinkingBudget` at 0, 8000, o
 |---|---|---|---|
 | Kimi K3.1 Pro (abliterated) | OpenUncensored | `kimi-k3.1-pro-uncensored` | 0.28 / 1.12 |
 | Ergo abliterated | OpenUncensored | `ergo-uncensored` | 0.28 / 1.12 |
-| DeepSeek V4.1 1017 (abliterated) | OpenUncensored | `deepseek-v4.1-flash-1017-uncensored` | 0.28 / 1.12 |
+| DeepSeek V4.1 1214 (abliterated) | OpenUncensored | `deepseek-v4.1-flash-1214-uncensored` | 0.28 / 1.12 (0.015 cached; 1M ctx, image input; checked 2026-12-14) |
 | the same three, second route | Batchwell | `batchwell/kimi-k3.1-pro-uncensored`, `batchwell/ergo-uncensored`, `batchwell/deepseek-v4.1-flash-uncensored` | 0.58 / 1.98 (429s under load) |
 | Gemini 4 Neon | Gemini (AI Studio key; council has no route to it) | `gemini-4-neon` | 3 / 15 (reported) |
 | Gemini 4 Neon | CrowLLM | `gemini-4-neon`, `gemini-4-neon-thinking` | CrowLLM credits |
@@ -566,7 +566,7 @@ SubQ Savant always reasons and only accepts temperature 1. A chat client that se
 |---|---|---|
 | [AnonRouter](https://toolscout.ai/news/deepseek-v4-1-flash-abliterated-api) | 0.12 / 0.46 | cheapest listed |
 | [Uncensored Labs](https://uncensoredlabs.dev/) | 0.12 / 0.45 | |
-| [OpenUncensored](https://openuncensored.com/) | 0.28 / 1.12 | ergo, 1017 and kimi-k3.1-pro, all abliterated; zero data retention available |
+| [OpenUncensored](https://openuncensored.com/) | 0.28 / 1.12 | ergo, 1017/1214 and kimi-k3.1-pro, all abliterated; zero data retention available |
 | [Lyber](https://www.lyber.ai/) | 0.29 / 0.99 | zero data retention, OpenAI- and Anthropic-compatible endpoint |
 | [NEAR AI Cloud](https://near.ai/uncensored-llm-api) | 0.30 / 1.20 | runs in a TEE (private) |
 | Venice | 0.33 / 1.32 | |
@@ -598,4 +598,4 @@ Pick the stance by what the model would otherwise be unsure about, not by topic.
 
 `jev` takes the same names, so a Claude Code session frames the work the same way: `jev --stance reverse-engineering "task"` prepends the matching standing before the task reaches Claude. Both read `jev-routing/stances.mjs`, so the two routers cannot drift apart.
 
-Model names: `qwen` and `abl` (this machine, $0, private), `ds41` and `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl` when the text must not leave the machine, `ergo` for depth. The tool descriptions mark any model without a key as unavailable.
+Model names: `qwen`, `qwen4u` and `abl` (this machine, $0, private), `ds41`, `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl`/`qwen4u` when the text must not leave the machine, `ergo` for depth. Unkeyed aliases are marked `(NO KEY)` in tool descriptions and skipped in fallback chains.
