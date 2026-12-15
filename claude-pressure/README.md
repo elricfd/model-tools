@@ -13,6 +13,6 @@
 | `claude/CLAUDE.md` (Jev, Agreement bias) and `../jev-routing/stances.mjs` (`VOICE`) | `~/.claude/rules/voice.md`; `~/.gemini/GEMINI.md` and OpenCode's `AGENTS.md`, inside the `model-tools` block | `node ../setup.mjs --only rules` writes them for Antigravity and OpenCode too; no second copy in the repo |
 | `pressure-test-handoff.md` | | The spec, updated to what was built |
 
-The local skeptic model is `hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:RVN-IQ4_XS` on Ollama (`127.0.0.1:11434`). If Ollama is down, `/pressure-test` runs without it.
+The local skeptic model is `huihui_ai/qwen3-abliterated:14b` on Ollama (`127.0.0.1:11434`); set `PT_QWEN_MODEL` to use another. If Ollama is down, `/pressure-test` runs without it.
 
 Checks: `node claude/pressure-test/pt.mjs --selftest` and `node ../jev-routing/jev.mjs --selftest`.
