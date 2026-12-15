@@ -62,7 +62,10 @@ const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
 const UNUSED_CONNECTORS = ['Claude Docs', 'Microsoft 365', 'Google Drive', 'Google Docs', 'Google Slides', 'Clinical Trials', 'Open Targets', 'bioRxiv', 'Vital Care Finder'];
 const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncClaudeAiSkills: false, deniedMcpServers: UNUSED_CONNECTORS.map((n) => ({ serverName: `claude.ai ${n}` })),
   // built-in skills that are only ever typed as commands list by name, without their descriptions (plugin skills ignore this key)
-  skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' } };
+  skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' },
+  // no Claude co-author line on commits and no Claude line on PRs: empty strings drop the harness instructions, the hook refuses a commit that adds one anyway
+  attribution: { commit: '', pr: '' },
+  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${join(HOME, '.claude/hooks/no-coauthor.mjs').replace(/\\/g, '/')}"` }] }] } };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
@@ -591,7 +594,7 @@ function committed(rel, text) {
 // the repo copy is the source: an older home copy is replaced, and one with local edits is kept beside the new one first
 async function claudeFiles() {
   const src = join(REPO, 'claude-pressure/claude');
-  return merge(['CLAUDE.md', 'commands/pressure-test.md', 'pressure-test/pt.mjs'].map((f) => {
+  return merge(['CLAUDE.md', 'commands/pressure-test.md', 'pressure-test/pt.mjs', 'hooks/no-coauthor.mjs'].map((f) => {
     const to = join(HOME, '.claude', f), from = join(src, f);
     if (!existsSync(to)) {
       if (!DRY) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); }
@@ -673,7 +676,7 @@ async function permissions() {
 
 // Claude Code session defaults for routing; existing user choices stay
 async function routing() {
-  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
+  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
     fill(d, CLAUDE_ROUTE);
     // a privacy choice is the person's to undo, so it is reported and left in place
     return FLAGS_OFF.filter((k) => d.env?.[k]).map((k) => `env.${k} in ~/.claude/settings.json keeps the advisor off; remove it to turn the advisor on`);
@@ -967,6 +970,12 @@ function selftest() {
   // routing defaults: fill missing, keep the person's advisor and env
   d = fill({ advisorModel: 'fable', syncClaudeAiSkills: true, env: { A: '1' } }, CLAUDE_ROUTE);
   assert.deepEqual([d.advisorModel, d.syncClaudeAiSkills, d.syncClaudeAiPlugins, d.env, d.deniedMcpServers[1]], ['fable', true, false, { A: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, { serverName: 'claude.ai Microsoft 365' }]);
+  assert.deepEqual(d.attribution, { commit: '', pr: '' });
+  // co-author hook: refuses a Claude co-author on a commit, passes everything else
+  const hook = (command) => spawnSync(process.execPath, [join(REPO, 'claude-pressure/claude/hooks/no-coauthor.mjs')], { input: JSON.stringify({ tool_input: { command } }) }).status;
+  assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'), 2);
+  assert.equal(hook('git commit -m "x\n\nCo-authored-by: Ana <ana@example.com>"'), 0);
+  assert.equal(hook('git log --grep claude'), 0);
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
