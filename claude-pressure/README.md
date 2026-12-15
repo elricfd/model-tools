@@ -1,6 +1,6 @@
 # claude-pressure
 
-`/pressure-test` for Claude Code, plus the Jev model router it relies on. These are copies; the live files are where the table says.
+`/pressure-test` for Claude Code, plus the Jev model router it relies on. These are the source; the live files are where the table says, and `node ../setup.mjs --only claude-files` refreshes the three under `~/.claude/` (a live copy with local edits is kept beside the new one as a dated `.bak`).
 
 | Repo path | Live location | What it is |
 |---|---|---|

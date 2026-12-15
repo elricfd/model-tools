@@ -158,7 +158,7 @@ export function update(o = {}) {
     for (const w of LIVE.filter((x) => files.includes(x))) {
       const live = join(home, '.claude', w.slice(LIVE_PREFIX.length));
       try {
-        if (existsSync(live) && crless(readFileSync(join(repo, w), 'utf8')) !== crless(readFileSync(live, 'utf8'))) log(`live copy differs: ${w}; review and copy by hand`);
+        if (existsSync(live) && crless(readFileSync(join(repo, w), 'utf8')) !== crless(readFileSync(live, 'utf8'))) log(`live copy differs: ${w}; run node setup.mjs --only claude-files`);
       } catch { /* unreadable: no notice */ }
     }
     log('running MCP servers keep the old code until restarted');
@@ -444,7 +444,7 @@ function selftest() {
     assert.ok(x.seen.indexOf('merge --ff-only origin/main') > x.seen.findIndex((c) => c.startsWith('worktree add')));
     assert.match(x.text, /updated aaaaaaa\.\.bbbbbbb \(3 commits\)/);
     assert.match(x.text, /requirements changed: run pip install -r sci-hub-mcp-server\/requirements.txt yourself/);
-    assert.ok(x.text.includes(`live copy differs: ${pt}; review and copy by hand`));
+    assert.ok(x.text.includes(`live copy differs: ${pt}; run node setup.mjs --only claude-files`));
     assert.match(x.text, /running MCP servers keep the old code until restarted/);
     assert.equal(snap(), before);
     // a live copy that matches apart from CRs gives no drift notice; no requirements change gives no pip notice

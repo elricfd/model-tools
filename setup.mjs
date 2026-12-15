@@ -583,6 +583,13 @@ async function screenlive() {
   return ['done', 'built and copied screenlive/ScreenLive'];
 }
 
+// true when text is a committed version of the repo file, so replacing it loses nothing; no git or no history counts as false
+function committed(rel, text) {
+  const blob = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+  return run(['git', '-C', REPO, 'log', '--format=', '--raw', '--no-abbrev', '--', rel]).stdout.includes(blob);
+}
+
+// the repo copy is the source: an older home copy is replaced, and one with local edits is kept beside the new one first
 async function claudeFiles() {
   const src = join(REPO, 'claude-pressure/claude');
   return merge(['CLAUDE.md', 'commands/pressure-test.md', 'pressure-test/pt.mjs'].map((f) => {
@@ -592,7 +599,10 @@ async function claudeFiles() {
       return [DRY ? 'would' : 'done', `copy ~/.claude/${f}`];
     }
     const t = (p) => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
-    return t(to) === t(from) ? ['ok', ''] : ['skipped', `~/.claude/${f} differs from the repo copy; left alone`];
+    if (t(to) === t(from)) return ['ok', ''];
+    const bak = committed(`claude-pressure/claude/${f}`, t(to)) ? '' : `${to}.${new Date().toISOString().slice(0, 10)}.bak`;
+    if (!DRY) { if (bak) copyFileSync(to, bak); copyFileSync(from, to); }
+    return [DRY ? 'would' : 'done', `update ~/.claude/${f}${bak ? ` (it had local edits, kept in ${basename(bak)})` : ''}`];
   }));
 }
 
@@ -603,8 +613,8 @@ async function rules() {
   const bin = findClaude();
   // the ponytail plugin gave way to the Code section of CLAUDE.md on 2026-12-15 (2.8k tokens a session, six skills never invoked); left installed it would load beside it
   if (json('installed_plugins.json').plugins?.['ponytail@ponytail']) {
-    // an older ~/.claude/CLAUDE.md has no Code section, and claude-files never overwrites it, so the plugin stays until the copy is refreshed
-    if (!/^## Code\r?$/m.test(read(join(cdir, 'CLAUDE.md')))) rs.push(['needs', 'ponytail plugin kept: copy claude-pressure/claude/CLAUDE.md to ~/.claude/CLAUDE.md (it carries the Code section that replaces the plugin), then rerun']);
+    // an older ~/.claude/CLAUDE.md has no Code section (claude-files refreshes it, and runs first in a full setup), so the plugin stays until then
+    if (!/^## Code\r?$/m.test(read(join(cdir, 'CLAUDE.md')))) rs.push(['needs', 'ponytail plugin kept until ~/.claude/CLAUDE.md has the Code section that replaces it: node setup.mjs --only claude-files,rules']);
     else {
       const r = DRY || !bin ? null : run([bin, 'plugin', 'uninstall', 'ponytail@ponytail'], { timeout: 180000 });
       if (r?.ok) run([bin, 'plugin', 'marketplace', 'remove', 'ponytail'], { timeout: 60000 });
@@ -753,6 +763,10 @@ function selftest() {
   assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
   // rules text from the sources
   const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Code\nWrite less.\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  // committed(): a past version of a repo file is recognised, other text is not; first half needs a git checkout
+  const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:claude-pressure/claude/CLAUDE.md'], { encoding: 'utf8' });
+  if (head.status === 0) assert.ok(committed('claude-pressure/claude/CLAUDE.md', head.stdout.replace(/\r\n/g, '\n')));
+  assert.ok(!committed('claude-pressure/claude/CLAUDE.md', 'no such version'));
   const rt = buildRules(md, 'VOICE TEXT');
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model'));
