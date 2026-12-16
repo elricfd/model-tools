@@ -1,10 +1,8 @@
 // zero-dep mcp stdio server
 // node decider.mjs jev -> jev_decide (typesafe jev, returns unavailable when jev can't answer; claude then decides itself)
 import { createInterface } from 'node:readline';
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { apiKey } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
 
 const schema = {
@@ -28,19 +26,6 @@ if (process.env.JEV_FETCH_STUB) {
 // and overrode it at 0.64, 17 of 48 overrides under 0.5, so a pick under MIN_CONF is flagged as no answer
 const MIN_CONF = 0.6;
 const TOOL = { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev, from the text you send only (it never sees the session). Returns {status:"ok", choice, probabilities, confidence}; {status:"low_confidence", ...} when confidence is under 0.6; or {status:"unavailable", reason} when Jev cannot answer (credits, key, network). On low_confidence or unavailable, decide yourself.', inputSchema: schema };
-
-// key from env, else .env beside this file (apps started from Dock or menu have no shell env), else user env in registry
-function apiKey() {
-  if (process.env.TYPESAFE_API_KEY) return process.env.TYPESAFE_API_KEY;
-  try {
-    const k = readFileSync(join(import.meta.dirname, '.env'), 'utf8').match(/^TYPESAFE_API_KEY=["']?([^\s"'#]+)/m)?.[1];
-    if (k) return k;
-  } catch {}
-  if (process.platform !== 'win32') return;
-  try {
-    return execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { encoding: 'utf8' }).match(/REG_\w+\s+(\S+)/)?.[1];
-  } catch {}
-}
 
 async function jev({ question, options, context }) {
   const id = randomBytes(4).toString('hex');

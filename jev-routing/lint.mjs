@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Claude Code PostToolUse hook on Edit|Write|MultiEdit: semantic lint through Jev
+// a change adding more than MIN_ADDED lines of code is judged against every rule in lint-rules.txt in one request;
+// rules Jev answers yes to above FLAG go back to Claude (exit 2, stderr), anything else lets the edit stand silently
+// node lint.mjs --selftest
+import assert from 'node:assert';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { apiKey } from './typesafe.mjs';
+import { emitRoute } from './usage.mjs';
+
+const MIN_ADDED = 15;
+// noul starting threshold from docs.typesafe.ai/primitives/noul; tune against the kind:'lint' events in the routing log
+const FLAG = 0.7;
+// shortcut: each side is cut at 40k chars to stay under Jev's 32k-token per-question context, so a huge rewrite is judged on its start
+const CAP = 40000;
+const PROSE = new Set(['.md', '.mdx', '.txt', '.rst', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.lock', '.csv', '.tsv', '.log', '.ini', '.env', '.xml', '.svg']);
+const NOTE = '`before` is the code the edit replaced (empty for a new file) and `after` is the code written in its place; "the added code" means what `after` adds over `before`.';
+
+export const rules = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+
+const lines = (s) => String(s ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+// non-blank lines in after that before does not have, counted as a multiset so moved lines are not new
+export function added(before, after) {
+  const left = new Map();
+  for (const l of lines(before)) left.set(l, (left.get(l) ?? 0) + 1);
+  return lines(after).filter((l) => { const n = left.get(l); if (n) { left.set(l, n - 1); return false; } return true; }).length;
+}
+
+// hook payload -> { file, before, after } for a code file, else null
+export function change({ tool_name: tool, tool_input: i = {}, tool_response: r = {}, cwd }) {
+  const path = i.file_path;
+  if (!path || PROSE.has(extname(path).toLowerCase())) return null;
+  const file = cwd ? relative(cwd, path) : path;
+  if (tool === 'Write') return { file, before: typeof r.originalFile === 'string' ? r.originalFile : '', after: i.content ?? '' };
+  if (tool === 'Edit') return { file, before: i.old_string ?? '', after: i.new_string ?? '' };
+  if (tool === 'MultiEdit') return { file, before: (i.edits ?? []).map((e) => e.old_string).join('\n\n'), after: (i.edits ?? []).map((e) => e.new_string).join('\n\n') };
+  return null;
+}
+
+export function request(c, rs) {
+  return {
+    model: 'jev-latest',
+    state: { note: NOTE, file: c.file, before: c.before.slice(0, CAP), after: c.after.slice(0, CAP) },
+    questions: Object.fromEntries(rs.map((q, n) => [`r${n}`, { type: 'noul', instructions: q }])),
+  };
+}
+
+// -> { status, flags: [{ rule, p }] }; any failure is status unavailable with no flags, so a Jev outage never blocks an edit
+export async function lint(c, rs, key = apiKey()) {
+  if (!key) return { status: 'unavailable', reason: 'TYPESAFE_API_KEY not set', flags: [] };
+  try {
+    const res = await fetch('https://api.typesafe.ai/v1/systemone', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(request(c, rs)),
+      signal: AbortSignal.timeout(25000),
+    });
+    const body = await res.text();
+    if (!res.ok) return { status: 'unavailable', reason: `http ${res.status}: ${body.slice(0, 200)}`, flags: [] };
+    const a = JSON.parse(body).answers;
+    return { status: 'ok', flags: rs.map((rule, n) => ({ rule, p: a[`r${n}`]?.noul })).filter((f) => f.p > FLAG) };
+  } catch (e) {
+    return { status: 'unavailable', reason: e.message, flags: [] };
+  }
+}
+
+export const message = (file, flags) => [
+  `Semantic lint (Jev) flagged the change to ${file}:`,
+  ...flags.map((f) => `- ${f.rule} (p=${f.p.toFixed(2)})`),
+  'Fix each flag that holds. Jev sees only this change, so where a flag is wrong for the code around it, leave the code and say why in one line.',
+].join('\n');
+
+async function selftest() {
+  assert.deepEqual(rules('# c\n\n a? \nb?\n'), ['a?', 'b?']);
+  assert.equal(added('a\nb\n', 'b\na\n\nc'), 1);
+  assert.equal(added('x\nx', 'x\nx\nx'), 1);
+  assert.equal(change({ tool_name: 'Edit', tool_input: { file_path: '/r/README.md', old_string: '', new_string: 'x' } }), null);
+  assert.equal(change({ tool_name: 'Read', tool_input: { file_path: '/r/a.js' } }), null);
+  assert.deepEqual(change({ tool_name: 'Write', cwd: '/r', tool_input: { file_path: '/r/src/a.js', content: 'n' }, tool_response: { originalFile: null } }), { file: join('src', 'a.js'), before: '', after: 'n' });
+  assert.equal(change({ tool_name: 'Write', tool_input: { file_path: '/a.py', content: 'n' }, tool_response: { originalFile: 'o' } }).before, 'o');
+  assert.deepEqual(change({ tool_name: 'MultiEdit', tool_input: { file_path: '/a.py', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] } }), { file: '/a.py', before: 'a\n\nc', after: 'b\n\nd' });
+  const rq = request({ file: 'a.js', before: '', after: 'x'.repeat(CAP + 5) }, ['q0?', 'q1?']);
+  assert.equal(rq.state.after.length, CAP);
+  assert.deepEqual(rq.questions.r1, { type: 'noul', instructions: 'q1?' });
+  // every rule in the shipped file is one question
+  assert.ok(rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8')).length >= 5);
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ answers: { r0: { type: 'noul', noul: 0.9 }, r1: { type: 'noul', noul: 0.4 } } }));
+    assert.deepEqual(await lint({ file: 'a', before: '', after: '' }, ['q0?', 'q1?'], 'k'), { status: 'ok', flags: [{ rule: 'q0?', p: 0.9 }] });
+    globalThis.fetch = async () => new Response('busy', { status: 429 });
+    assert.equal((await lint({ file: 'a', before: '', after: '' }, ['q0?'], 'k')).status, 'unavailable');
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    assert.deepEqual((await lint({ file: 'a', before: '', after: '' }, ['q0?'], 'k')).flags, []);
+  } finally { globalThis.fetch = real; }
+  assert.match(message('a.js', [{ rule: 'q?', p: 0.912 }]), /- q\? \(p=0\.91\)/);
+  console.log('lint selftest ok');
+}
+
+async function hook() {
+  let raw = '';
+  for await (const c of process.stdin) raw += c;
+  let c;
+  try { c = change(JSON.parse(raw)); } catch { return; }
+  const n = c ? added(c.before, c.after) : 0;
+  if (n <= MIN_ADDED) return;
+  const rs = rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8'));
+  const t0 = Date.now();
+  const out = await lint(c, rs);
+  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', phase: 'done', file: c.file, added: n, status: out.status, flags: out.flags.map((f) => [rs.indexOf(f.rule), +f.p.toFixed(2)]), ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
+  if (out.flags.length) { process.stderr.write(message(c.file, out.flags) + '\n'); process.exitCode = 2; }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await (process.argv[2] === '--selftest' ? selftest() : hook());

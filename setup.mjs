@@ -65,7 +65,9 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
   skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' },
   // no Claude co-author line on commits and no Claude line on PRs: empty strings drop the harness instructions, the hook refuses a commit that adds one anyway
   attribution: { commit: '', pr: '' },
-  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${join(HOME, '.claude/hooks/no-coauthor.mjs').replace(/\\/g, '/')}"` }] }] } };
+  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${join(HOME, '.claude/hooks/no-coauthor.mjs').replace(/\\/g, '/')}"` }] }],
+    // semantic lint: an edit adding more than 15 lines of code goes to Jev against jev-routing/lint-rules.txt; runs from the repo so update.mjs keeps rules current
+    PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: `node "${join(REPO, 'jev-routing/lint.mjs').replace(/\\/g, '/')}"`, timeout: 30 }] }] } };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
@@ -691,7 +693,7 @@ async function permissions() {
 
 // Claude Code session defaults for routing; existing user choices stay
 async function routing() {
-  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
+  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
     fill(d, CLAUDE_ROUTE);
     // a privacy choice is the person's to undo, so it is reported and left in place
     return FLAGS_OFF.filter((k) => d.env?.[k]).map((k) => `env.${k} in ~/.claude/settings.json keeps the advisor off; remove it to turn the advisor on`);
@@ -986,6 +988,7 @@ function selftest() {
   d = fill({ advisorModel: 'fable', syncClaudeAiSkills: true, env: { A: '1' } }, CLAUDE_ROUTE);
   assert.deepEqual([d.advisorModel, d.syncClaudeAiSkills, d.syncClaudeAiPlugins, d.env, d.deniedMcpServers[1]], ['fable', true, false, { A: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, { serverName: 'claude.ai Microsoft 365' }]);
   assert.deepEqual(d.attribution, { commit: '', pr: '' });
+  assert.match(d.hooks.PostToolUse[0].hooks[0].command, /jev-routing\/lint\.mjs"$/);
   // co-author hook: refuses a Claude co-author on a commit, passes everything else
   const hook = (command) => spawnSync(process.execPath, [join(REPO, 'claude-pressure/claude/hooks/no-coauthor.mjs')], { input: JSON.stringify({ tool_input: { command } }) }).status;
   assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'), 2);

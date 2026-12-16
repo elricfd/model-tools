@@ -4,7 +4,7 @@ Routing, local inference and workstation setup for one operator on one machine. 
 
 | Path | What it is |
 |---|---|
-| `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs`, `decider.mjs` (`jev_decide`), relays and probes. See `ROUTING.md`. |
+| `jev-routing/` | `jev` (CLI tier picker), `council` (MCP router), `stances.mjs`, `decider.mjs` (`jev_decide`), `lint.mjs` (semantic lint hook), relays and probes. See `ROUTING.md`. |
 | `codeg-jev-routing/` | Codeg extension (`model-tools.jev-routing`): status bar and panel showing live Jev routing, fallback hops, and decisions. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, three independent agents plus local skeptic, blind judge. |
 | `local-llm/` | Vulkan llama.cpp build, stock Qwen4-35B-A3B unit on 10560 and Max relay unit (swapped on one GPU, never co-resident). |
@@ -34,7 +34,7 @@ Agent steps:
 - `agent-mcp`: registers `jev`, `council`, `pubmed` and `scihub` (when venv ready) in `~/.gemini/config/mcp_config.json` and OpenCode's config.
 - `opencode`: configures the OpenUncensored provider (`deepseek-v4.1-flash-1214-uncensored`, `kimi-k3.1-pro-uncensored`, `ergo-uncensored`) using `OPENUNCENSORED_API_KEY` or git-ignored `jev-routing/openuncensored.key`.
 - `permissions`: sets default auto-bypass permissions without overwriting existing choices (`--skip permissions` to opt out): `~/.claude/settings.json` (`bypassPermissions` + `skipDangerousModePermissionPrompt`), `~/.gemini/antigravity-cli/settings.json` (`toolPermission` and `artifactReviewPolicy`: `always-proceed`), and OpenCode's config (`[{"action":"*","resource":"*","effect":"allow"}]`).
-- `routing`: fills Claude Code session defaults where absent (`--skip routing` to opt out): `advisorModel: opus`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, claude.ai plugin and skill sync off, a `deniedMcpServers` list for the connectors `CLAUDE.md` does not name, and `skillOverrides` listing five command-only built-in skills by name only. The advisor needs feature-flag fetching, so the step reports `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_TELEMETRY` when it finds one and leaves it in place.
+- `routing`: fills Claude Code session defaults where absent (`--skip routing` to opt out): `advisorModel: opus`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000`, claude.ai plugin and skill sync off, a `deniedMcpServers` list for the connectors `CLAUDE.md` does not name, and `skillOverrides` listing five command-only built-in skills by name only. It also adds the semantic lint hook: after an Edit or Write that adds more than 15 lines of code, `jev-routing/lint.mjs` asks Jev one yes/no question per line of `jev-routing/lint-rules.txt` and returns rules above 0.7 to Claude; a Jev failure lets the edit stand. Results go to `~/.local/state/jev/routing.jsonl` as `kind: "lint"`. The advisor needs feature-flag fetching, so the step reports `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_TELEMETRY` when it finds one and leaves it in place.
 - `codeg-hub`: one Codeg holds every chat. On the Fedora desktop (the hub) it sets Codeg's Web Service to `127.0.0.1:3080` with auto-start, publishes it on the tailnet with `tailscale serve`, starts Codeg at login, and makes `CODEG_HUB_API_KEY` in `jev-routing/.env`. On the other machines, after `node keys.mjs import`, it adds the hub as a remote workspace (status bar menu > Open remote workspace). The hub is offline while that PC runs Windows.
 - `update`: builds the `codeg-jev-routing` extension and installs it into Codeg, opening Codeg first if it is closed (`codeg-config` before it needs Codeg closed); each time Codeg opens, the extension starts one `update.mjs` check. Then removes the old six-hourly job if present. Without Codeg, `node update.mjs --install` schedules the check instead.
 
@@ -61,6 +61,7 @@ Claude 5.x drops some binary/mutation wording with `stop_reason: refusal` and 0 
 node jev-routing/council.mjs --selftest
 node jev-routing/doctor.mjs --selftest
 node jev-routing/jev.mjs --selftest
+node jev-routing/lint.mjs --selftest
 node claude-pressure/claude/pressure-test/pt.mjs --selftest
 node setup.mjs --selftest
 ```

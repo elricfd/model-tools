@@ -1,0 +1,12 @@
+# semantic lint rules for lint.mjs, one yes/no question per line; yes means the change breaks the rule
+# Jev judges each line against the change on its own, so a line must make sense without the others
+Does the added code write by hand something that the language's standard library, the platform, or a package the file already imports provides, such as parsing CSV, JSON, URLs, dates or command-line arguments, deep copy or merge, retry with backoff, path handling or escaping?
+Does the added code define an option, parameter, flag, config key, interface, base class, factory or wrapper that the change uses only one way, adding indirection with no second use?
+Does the added code catch an error and drop it, for example an empty catch or a catch that returns a default, where a failed write, save, network call or parse would then go unnoticed and lose or corrupt data, and no comment or fallback path shows that dropping it is intended?
+Does the change remove or weaken input validation, an authentication or permission check, escaping or a test assertion, or mark a test as skipped, so something that used to be rejected or fail now passes?
+Does the added code put a stub, placeholder, hardcoded return value or TODO in place of behaviour that the surrounding names and comments say it implements?
+Does the added code repeat the same block of logic two or more times within the change, where one helper or one loop would cover every copy?
+Does the added code contain comments that only restate what the adjacent code does, with no reason, measured fact or limit that the code cannot show?
+Does the added code contain commented-out code, functions or variables that nothing uses, or branches that can never run?
+Does the added code contain a secret written as a literal, such as an API key, access token, password or private key?
+Does the added code work around a symptom at one call site, for example by special-casing one input or adding a sleep or retry to hide a race, where the cause sits in code that other callers share?
