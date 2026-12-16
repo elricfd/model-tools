@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apiKey } from './typesafe.mjs';
-import { emitRoute } from './usage.mjs';
+import { emitRoute, ROUTING_LOG } from './usage.mjs';
 
 const MIN_ADDED = 15;
 // noul starting threshold from docs.typesafe.ai/primitives/noul; tune against the kind:'lint' events in the routing log
@@ -101,6 +101,23 @@ export async function lint(c, rs, key = apiKey()) {
   }
 }
 
+// a flag Claude has already answered for a file costs a turn each time it repeats, so each (file, rule) shows once per session
+const SEEN = join(dirname(ROUTING_LOG), 'lint-seen.json');
+// shortcut: parallel subagents can both read before either writes, so a flag may still show twice
+export function unseen(session, file, flags, path = SEEN, now = Date.now()) {
+  if (!session) return flags;
+  let seen = {};
+  try { seen = JSON.parse(readFileSync(path, 'utf8')); } catch {}
+  const s = (seen[session] ??= { t: now, keys: [] }), key = (f) => `${file}\t${f.rule}`;
+  const fresh = flags.filter((f) => !s.keys.includes(key(f)));
+  s.keys.push(...fresh.map(key));
+  s.t = now;
+  for (const [k, v] of Object.entries(seen)) if (now - v.t > 2 * 86400000) delete seen[k];
+  // a lost record only means a flag repeats
+  try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(seen)); } catch {}
+  return fresh;
+}
+
 export const message = (file, flags) => [
   `Semantic lint (Jev) flagged the change to ${file}:`,
   ...flags.map((f) => `- ${f.rule} (p=${f.p.toFixed(2)})`),
@@ -132,6 +149,14 @@ async function selftest() {
     rmSync(join(tmp, 'package.json'));
     rmSync(join(tmp, 'requirements.txt'));
     assert.deepEqual(packages(join(tmp, 'src')), []);
+    const sf = join(tmp, 'seen.json'), f0 = { rule: 'q0?', p: 0.9 }, f1 = { rule: 'q1?', p: 0.8 };
+    assert.deepEqual(unseen('s1', '/a.js', [f0], sf, 0), [f0]);
+    assert.deepEqual(unseen('s1', '/a.js', [f0, f1], sf, 1), [f1]);
+    assert.deepEqual(unseen('s1', '/b.js', [f0], sf, 2), [f0]);
+    assert.deepEqual(unseen('s2', '/a.js', [f0], sf, 3), [f0]);
+    assert.deepEqual(unseen(undefined, '/a.js', [f0], sf, 4), [f0]);
+    unseen('s3', '/c.js', [], sf, 3 * 86400000);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(sf, 'utf8'))), ['s3']);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   assert.deepEqual(rq.questions.r1, { type: 'noul', instructions: 'q1?' });
   // every rule in the shipped file is one question
@@ -160,8 +185,9 @@ async function hook() {
   const rs = rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8'));
   const t0 = Date.now();
   const out = await lint(c, rs);
-  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', phase: 'done', file: c.file, added: n, status: out.status, flags: out.flags.map((f) => [rs.indexOf(f.rule), +f.p.toFixed(2)]), ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
-  if (out.flags.length) { process.stderr.write(message(c.file, out.flags) + '\n'); process.exitCode = 2; }
+  const shown = unseen(input.session_id, input.tool_input.file_path, out.flags);
+  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', phase: 'done', file: c.file, added: n, status: out.status, flags: out.flags.map((f) => [rs.indexOf(f.rule), +f.p.toFixed(2)]), shown: shown.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
+  if (shown.length) { process.stderr.write(message(c.file, shown) + '\n'); process.exitCode = 2; }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await (process.argv[2] === '--selftest' ? selftest() : hook());
