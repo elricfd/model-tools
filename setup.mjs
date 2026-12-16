@@ -16,7 +16,7 @@ import { parseEnv } from './jev-routing/providers.mjs';
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
+const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -381,6 +381,21 @@ async function fetchChecked(a, file) {
   const h = createHash('sha256');
   for await (const c of createReadStream(file)) h.update(c);
   return h.digest('hex') === a.sha256 ? '' : `${a.name}: sha256 mismatch, deleted`;
+}
+
+// agents read the terminals I open through tmux (CLAUDE.md Terminals)
+async function tmux() {
+  const bins = ['/opt/homebrew/bin', '/usr/local/bin'];
+  if (which('tmux', bins)) return ['ok', 'installed'];
+  if (WIN) return ['skipped', 'tmux has no Windows build, so agents on Windows cannot read your terminal tabs'];
+  const brew = which('brew', bins);
+  const argv = process.platform === 'darwin' ? brew && [brew, 'install', 'tmux'] : which('dnf') && ['sudo', '-n', 'dnf', 'install', '-y', 'tmux'];
+  const by = process.platform === 'darwin' ? 'install Homebrew, then brew install tmux' : 'sudo dnf install tmux (asks for your password)';
+  if (!argv) return ['needs', `no ${process.platform === 'darwin' ? 'Homebrew' : 'dnf'}; by hand: ${by}`];
+  if (DRY) return ['would', argv.join(' ')];
+  // sudo -n fails instead of prompting when a password is needed
+  const r = run(argv, { timeout: 600000 });
+  return r.ok && which('tmux', bins) ? ['done', 'installed tmux'] : ['needs', `${r.err || 'tmux not found afterwards'}; by hand: ${by}`];
 }
 
 const codegInstalled = () => {
@@ -985,7 +1000,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {

@@ -26,7 +26,7 @@ node setup.mjs
 
 Safe to rerun. Flags: `--only a,b`, `--skip a,b`, `--only desktop` (adds `jev` and `council` to Claude Desktop).
 
-Core steps install Claude Code, `jev`, `.env` templates (if absent), `screenpipe` 0.4.60 + MCP (telemetry off), sci-hub venv, Codeg 0.54.0, ScreenLive, `/pressure-test` files in `~/.claude`, and Claude Code user MCPs (`jev`, `council`, `scihub`, `screenpipe`).
+Core steps install Claude Code, `jev`, `.env` templates (if absent), `screenpipe` 0.4.60 + MCP (telemetry off), sci-hub venv, Codeg 0.54.0, tmux (Homebrew on macOS, `sudo -n dnf` on Fedora, skipped on Windows), ScreenLive, `/pressure-test` files in `~/.claude`, and Claude Code user MCPs (`jev`, `council`, `scihub`, `screenpipe`).
 
 Agent steps:
 - `codeg-config`: runs checksum-verified `codeg-server` on Codeg's data dir (close Codeg first) to install/enable Claude Code, Antigravity (Turbo / `--dangerously-skip-permissions`) and OpenCode, order Claude Code/Antigravity/Gemini/OpenCode at the top, enable computer-use/screen sharing, built-in browser (read/drive + JS eval), automations, to-do tasks, multi-agent collaboration and workspace background (`codeg-background.jpg`), and switch off other agents on a fresh DB.
