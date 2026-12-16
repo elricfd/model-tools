@@ -1,6 +1,7 @@
 # semantic lint rules for lint.mjs, one yes/no question per line; yes means the change breaks the rule
 # Jev judges each line against the change on its own, so a line must make sense without the others
-Does the added code write by hand something that the language's standard library, the platform, or a package the file already imports provides, such as parsing CSV, JSON, URLs, dates or command-line arguments, deep copy or merge, retry with backoff, path handling or escaping?
+Does the added code write by hand something that the language's standard library or the platform already provides, such as parsing CSV, JSON, URLs, dates or command-line arguments, deep copy or equality, retry with backoff, path handling or escaping?
+Does the added code write by hand a helper that a package listed in `packages` or a package the file imports already ships, counting every export of a general utility package such as lodash, ramda, itertools or boltons?
 Does the added code define an option, parameter, flag, config key, interface, base class, factory or wrapper that the change uses only one way, adding indirection with no second use?
 Does the added code catch an error and drop it, for example an empty catch or a catch that returns a default, where a failed write, save, network call or parse would then go unnoticed and lose or corrupt data, and no comment or fallback path shows that dropping it is intended?
 Does the change remove or weaken input validation, an authentication or permission check, escaping or a test assertion, or mark a test as skipped, so something that used to be rejected or fail now passes?

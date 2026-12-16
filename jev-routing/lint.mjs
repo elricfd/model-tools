@@ -5,8 +5,9 @@
 // node lint.mjs --selftest
 import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apiKey } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
@@ -17,7 +18,7 @@ const FLAG = 0.7;
 // shortcut: each side is cut at 40k chars to stay under Jev's 32k-token per-question context, so a huge rewrite is judged on its start
 const CAP = 40000;
 const PROSE = new Set(['.md', '.mdx', '.txt', '.rst', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.lock', '.csv', '.tsv', '.log', '.ini', '.env', '.xml', '.svg']);
-const NOTE = '`before` is the code the edit replaced (empty for a new file) and `after` is the code written in its place; "the added code" means what `after` adds over `before`.';
+const NOTE = '`before` is the code the edit replaced (empty for a new file) and `after` is the code written in its place; "the added code" means what `after` adds over `before`. `packages` lists the dependencies the project declares in its nearest package.json, requirements.txt, pyproject.toml or Cargo.toml, so they are installed and available to import.';
 
 export const rules = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 
@@ -40,10 +41,43 @@ export function change({ tool_name: tool, tool_input: i = {}, tool_response: r =
   return null;
 }
 
+// shortcut: line-based toml reading takes keys of *dependencies sections and the strings of a dependencies = [...] array;
+// an inline table or array spread over several lines under a dependency key is missed
+export function tomlDeps(t) {
+  const out = [], name = (str) => str.match(/^[A-Za-z0-9][\w.-]*/)?.[0];
+  let sec = '', arr = false;
+  for (const raw of t.split('\n')) {
+    const l = raw.replace(/\s#.*$/, '').trim(), bare = l.replace(/"[^"]*"|'[^']*'/g, '');
+    const strs = () => [...l.matchAll(/["']([^"']+)["']/g)].map((m) => name(m[1])).filter(Boolean);
+    if (arr) { out.push(...strs()); arr = !bare.includes(']'); continue; }
+    const h = l.match(/^\[+(.+?)\]+$/);
+    if (h) { sec = h[1]; const sub = sec.match(/dependencies\.["']?([\w.-]+)["']?$/); if (sub) out.push(sub[1]); continue; }
+    if (/^dependencies\s*=\s*\[/.test(l)) { out.push(...strs()); arr = !bare.slice(bare.indexOf('[') + 1).includes(']'); continue; }
+    if (/dependencies$/.test(sec)) { const k = l.match(/^["']?([\w.-]+)["']?\s*=/)?.[1]; if (k) out.push(k); }
+  }
+  return out;
+}
+
+const MANIFESTS = {
+  'package.json': (t) => { const j = JSON.parse(t); return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((k) => Object.keys(j[k] ?? {})); },
+  'requirements.txt': (t) => t.split('\n').map((l) => l.trim().match(/^[A-Za-z0-9][\w.-]*/)?.[0]).filter(Boolean),
+  'pyproject.toml': tomlDeps,
+  'Cargo.toml': tomlDeps,
+};
+// declared dependencies from the manifests in the nearest folder that has one, searching up to the repo root
+// skipped: go.mod, Gemfile, composer.json, add when a project in one of those languages is linted
+export function packages(dir) {
+  for (let d = dir; ; d = dirname(d)) {
+    const found = Object.keys(MANIFESTS).filter((m) => existsSync(join(d, m)));
+    if (found.length) return [...new Set(found.flatMap((m) => { try { return MANIFESTS[m](readFileSync(join(d, m), 'utf8')); } catch { return []; } }))].slice(0, 400);
+    if (existsSync(join(d, '.git')) || dirname(d) === d) return [];
+  }
+}
+
 export function request(c, rs) {
   return {
     model: 'jev-latest',
-    state: { note: NOTE, file: c.file, before: c.before.slice(0, CAP), after: c.after.slice(0, CAP) },
+    state: { note: NOTE, file: c.file, packages: c.packages ?? [], before: c.before.slice(0, CAP), after: c.after.slice(0, CAP) },
     questions: Object.fromEntries(rs.map((q, n) => [`r${n}`, { type: 'noul', instructions: q }])),
   };
 }
@@ -84,6 +118,21 @@ async function selftest() {
   assert.deepEqual(change({ tool_name: 'MultiEdit', tool_input: { file_path: '/a.py', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] } }), { file: '/a.py', before: 'a\n\nc', after: 'b\n\nd' });
   const rq = request({ file: 'a.js', before: '', after: 'x'.repeat(CAP + 5) }, ['q0?', 'q1?']);
   assert.equal(rq.state.after.length, CAP);
+  assert.deepEqual(rq.state.packages, []);
+  assert.deepEqual(tomlDeps('[package]\nname = "x"\n[dependencies]\nserde = { version = "1", features = ["derive"] }\n"tokio" = "1" # rt\n[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n[dev-dependencies.insta]\nversion = "1"'), ['serde', 'tokio', 'libc', 'insta']);
+  assert.deepEqual(tomlDeps('[project]\nname = "y"\ndependencies = [\n  "httpx>=0.27",\n  "uvicorn[standard]",\n  \'rich\',\n]\nversion = "1"\n[tool.poetry.dependencies]\npython = "^3.11"'), ['httpx', 'uvicorn', 'rich', 'python']);
+  assert.deepEqual(tomlDeps('[project]\ndependencies = ["a==1", "b"]\nx = "c"'), ['a', 'b']);
+  const tmp = mkdtempSync(join(tmpdir(), 'lint-'));
+  try {
+    mkdirSync(join(tmp, '.git'));
+    mkdirSync(join(tmp, 'src/deep'), { recursive: true });
+    writeFileSync(join(tmp, 'package.json'), JSON.stringify({ dependencies: { 'csv-parse': '^5' }, devDependencies: { vitest: '^3' } }));
+    writeFileSync(join(tmp, 'requirements.txt'), '# c\n-r base.txt\nrequests>=2\n\ncsv-parse\n');
+    assert.deepEqual(packages(join(tmp, 'src/deep')), ['csv-parse', 'vitest', 'requests']);
+    rmSync(join(tmp, 'package.json'));
+    rmSync(join(tmp, 'requirements.txt'));
+    assert.deepEqual(packages(join(tmp, 'src')), []);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
   assert.deepEqual(rq.questions.r1, { type: 'noul', instructions: 'q1?' });
   // every rule in the shipped file is one question
   assert.ok(rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8')).length >= 5);
@@ -103,10 +152,11 @@ async function selftest() {
 async function hook() {
   let raw = '';
   for await (const c of process.stdin) raw += c;
-  let c;
-  try { c = change(JSON.parse(raw)); } catch { return; }
+  let input, c;
+  try { input = JSON.parse(raw); c = change(input); } catch { return; }
   const n = c ? added(c.before, c.after) : 0;
   if (n <= MIN_ADDED) return;
+  c.packages = packages(dirname(input.tool_input.file_path));
   const rs = rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8'));
   const t0 = Date.now();
   const out = await lint(c, rs);
