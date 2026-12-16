@@ -202,7 +202,7 @@ export function buildRules(claudeMd, voice) {
   const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
   const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
-  return [sec('Jev'), routing, sec('Code'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
+  return [sec('Jev'), routing, sec('Code'), sec('Terminals'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
 }
 const RANK = { failed: 0, needs: 1, done: 2, would: 2, skipped: 3, ok: 4 };
 const worst = (rs) => rs.reduce((a, r) => (RANK[r[0]] < RANK[a[0]] ? r : a));
@@ -891,7 +891,7 @@ function selftest() {
   assert.equal(putBlock(`top\n${BLOCK[0]}\nold\n${BLOCK[1]}\nbottom\n`, 'new'), `top\n${BLOCK[0]}\nnew\n${BLOCK[1]}\nbottom\n`);
   assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
   // rules text from the sources
-  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Code\nWrite less.\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Code\nWrite less.\n\n## Terminals\nUse tmux.\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
   // committed(): a past version of a repo file is recognised, other text is not; first half needs a git checkout
   const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:claude-pressure/claude/CLAUDE.md'], { encoding: 'utf8' });
   if (head.status === 0) assert.ok(committed('claude-pressure/claude/CLAUDE.md', head.stdout.replace(/\r\n/g, '\n')));
@@ -905,7 +905,7 @@ function selftest() {
   assert.deepEqual(hubHost(tsj, false, 'pi'), { host: 'pi.tail1.ts.net', online: false });
   assert.match(hubHost({ Peer: {} }, false).err, /no linux machine/);
   const rt = buildRules(md, 'VOICE TEXT');
-  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.'));
+  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model'));
   assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
   assert.ok(VOICE.startsWith('Voice rules'));

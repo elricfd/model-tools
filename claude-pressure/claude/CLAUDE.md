@@ -14,6 +14,9 @@ Sessions: never ask me to switch model mid-task. When a task is done and the nex
 ## Code
 Read the code a change touches before writing. Then write the least that does the task, stopping at the first that holds: no code is needed; this codebase already has it; the standard library or the platform has it; an installed dependency has it. Add no abstraction, option, scaffolding or dependency nobody asked for. Fix a bug at its root cause, where every caller passes through. Never cut input validation, error handling that prevents data loss, security or accessibility. Non-trivial logic leaves one runnable check behind. Mark a deliberate shortcut with a `shortcut:` comment naming its limit. When something was left out on purpose, say so in one line: skipped: X, add when Y.
 
+## Terminals
+Terminals I open run in tmux: `tmux ls` lists them, `tmux capture-pane -p -t NAME -S -300` reads one.
+
 ## Connectors
 Use only these: Gmail, Google Calendar, PubMed, and the user MCPs jev, council, screenpipe and scihub. The other claude.ai connectors are blocked by deniedMcpServers in ~/.claude/settings.json; to use one, remove its entry and start a new session. claude.ai connectors stay off by default: turn on only the ones a chat needs (set_session_connector_enabled), and turn them off again once the task is done. Find papers with PubMed. Full text: Sci-Hub (scihub), only when I need to read a specific paper and no free copy opens; ask jev_decide first with the options in the scihub server's instructions, and on open or none don't call it. Any other connector or plugin MCP: only when I ask for it by name.
 
