@@ -16,10 +16,10 @@ const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
-const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
+const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'install-gui.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
 // setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
 // (CLAUDE.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
-const SYNC = ['claude-files', 'rules', 'routing', 'codeg-hub'];
+const SYNC = ['claude-files', 'rules', 'permissions', 'routing', 'codeg-hub'];
 const REQ = 'sci-hub-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
@@ -456,7 +456,7 @@ function selftest() {
     // home sync: changed steps and a failing exit reach the log, unchanged steps do not; no requirements change gives no pip notice
     x = go({ diff: ['x.js'] }, { sync: () => ({ code: 1, out: 'ok      rules        \ndone    claude-files update ~/.claude/CLAUDE.md\n                     update ~/.claude/pressure-test/pt.mjs\nfailed  routing      boom\n' }) });
     assert.equal(x.r, 'updated'); assert.ok(!/requirements changed|setup: ok/.test(x.text));
-    assert.match(x.text, /setup: done claude-files update ~\/\.claude\/CLAUDE\.md\nsetup: update ~\/\.claude\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only claude-files,rules,routing,codeg-hub exited 1/);
+    assert.match(x.text, /setup: done claude-files update ~\/\.claude\/CLAUDE\.md\nsetup: update ~\/\.claude\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only claude-files,rules,permissions,routing,codeg-hub exited 1/);
     // file list is capped at 15
     x = go({ diff: Array.from({ length: 20 }, (_, i) => `f${i}.js`) });
     assert.match(x.text, /f14\.js, \.\.\. \+5 more/); assert.ok(!x.text.includes('f15.js'));

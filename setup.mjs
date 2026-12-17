@@ -16,7 +16,7 @@ import { parseEnv } from './jev-routing/providers.mjs';
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
+export const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -76,7 +76,7 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
     Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }] } };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
-const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
+const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true };
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
   'deepseek-v4.1-flash-1214-uncensored': { name: 'DeepSeek V4.1 Flash 1214 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
@@ -137,17 +137,17 @@ export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(en
   : plat === 'win32' ? join(env.APPDATA || join(home, 'AppData/Roaming'), 'app.codeg')
   : plat === 'darwin' ? join(home, 'Library/Application Support/app.codeg')
   : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
-// snap: null (no database) or { version, agents, order, ct, bt, ca, delegation, web, bgImg }.
+// snap: null (no database) or { version, agents, order, ct, bt, ca, delegation, delegationDefaults, web, bgImg }.
 // fresh = nothing stored and no agent switched off: only then are the other agents switched off. Nothing is ever switched off on a used one.
 // sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
 export function codegPlan(snap, sys = {}) {
-  const s = snap ?? { agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, web: {}, bgImg: false };
+  const s = snap ?? { agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, web: {}, bgImg: false };
   const fresh = !s.ct.length && !Object.values(s.agents).some((a) => !a.on);
   const bypass = !['1', 'true'].includes(String(s.agents.antigravity?.env?.AGY_DANGEROUSLY_SKIP_PERMISSIONS ?? '').trim().toLowerCase());
   const reorder = !AGENT_ORDER.every((a, i) => s.order?.[i] === a);
   const bt = BT.filter((k) => !(s.bt ?? []).includes(k));
   const ca = CA.filter((k) => !(s.ca ?? []).includes(k));
-  const delegation = !s.delegation;
+  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length;
   const web = Object.keys(BG_WEB).filter((k) => !(k in (s.web ?? {})));
   const bgImg = !s.bgImg && existsSync(BG_SRC);
   const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass, reorder, bt, ca, delegation, web, bgImg };
@@ -226,11 +226,12 @@ const merge = (rs) => [worst(rs)[0], rs.map((r) => r[1]).filter(Boolean).join('\
 
 // ---------- process helpers ----------
 
-const o = parseArgs(process.argv.slice(2));
+const direct = resolve(process.argv[1] || '').toLowerCase() === import.meta.filename.toLowerCase();
+const o = direct ? parseArgs(process.argv.slice(2)) : { dry: false, only: null, skip: new Set(), selftest: false };
 const DRY = !!o.dry;
 const exeName = (n) => (WIN ? `${n}.exe` : n);
 const pathDirs = () => (process.env.PATH ?? '').split(delimiter).filter(Boolean);
-const which = (n, extra = []) => [...pathDirs(), ...extra].map((d) => join(d, exeName(n))).find(existsSync);
+export const which = (n, extra = []) => [...pathDirs(), ...extra].map((d) => join(d, exeName(n))).find(existsSync);
 // spawn without a shell; env additions only; never logs env
 function run(argv, { env, cwd, timeout = 120000 } = {}) {
   const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', timeout, cwd, env: env ? { ...process.env, ...env } : process.env, windowsHide: true, maxBuffer: 64 << 20 });
@@ -247,7 +248,7 @@ const NPM = (() => {
 const npm = (args, opt) => run([...NPM, ...args], opt);
 let rootCache;
 const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { timeout: 30000 }); return r.ok ? r.stdout.split('\n').pop().trim() : ''; })());
-const findClaude = () => process.env.CLAUDE_BIN || which('claude', [...(WIN && npmRoot() ? [join(npmRoot(), '@anthropic-ai/claude-code/bin')] : []), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+export const findClaude = () => process.env.CLAUDE_BIN || which('claude', [...(WIN && npmRoot() ? [join(npmRoot(), '@anthropic-ai/claude-code/bin')] : []), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 const claudeJson = () => { try { return JSON.parse(readFileSync(join(HOME, '.claude.json'), 'utf8').replace(/^\uFEFF/, '')).mcpServers ?? {}; } catch { return {}; } };
 const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
 const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
@@ -271,7 +272,7 @@ function editJson(file, hint, fn) {
   }
   return notes.length ? merge([r, ['needs', notes.join('; ')]]) : r;
 }
-const npmVer = (pkg) => { try { return JSON.parse(readFileSync(join(npmRoot(), pkg, 'package.json'), 'utf8')).version; } catch {} };
+export const npmVer = (pkg) => { try { return JSON.parse(readFileSync(join(npmRoot(), pkg, 'package.json'), 'utf8')).version; } catch {} };
 
 // ---------- steps: each returns [status, message] ----------
 
@@ -414,7 +415,7 @@ async function tmux() {
   return r.ok && which('tmux', bins) ? ['done', 'installed tmux'] : ['needs', `${r.err || 'tmux not found afterwards'}; by hand: ${by}`];
 }
 
-const codegInstalled = () => {
+export const codegInstalled = () => {
   if (WIN) return existsSync(join(process.env.LOCALAPPDATA ?? '', 'codeg/codeg.exe'));
   if (process.platform === 'darwin') return ['/Applications', join(HOME, 'Applications')].some((d) => existsSync(d) && readdirSync(d).some((n) => /^codeg\.app$/i.test(n)));
   return existsSync(join(HOME, '.local/bin/codeg')) || !!which('codeg');
@@ -448,13 +449,13 @@ async function codeg() {
 }
 
 // what Codeg's database says (read only, one file): agents, order, tool/delegation/appearance flags, version
-async function codegSnap(dir) {
+export async function codegSnap(dir) {
   const file = join(dir, 'codeg.db');
   if (!existsSync(file)) return null;
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    const snap = { version: null, agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, web: {}, bgImg: existsSync(join(dir, 'backgrounds/background.img')) };
+    const snap = { version: null, agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, web: {}, bgImg: existsSync(join(dir, 'backgrounds/background.img')) };
     for (const r of db.prepare('select agent_type t, enabled e, installed_version v, env_json env from agent_setting order by sort_order, id').all()) {
       let env = {};
       try { const p = r.env && JSON.parse(r.env); if (isObj(p)) env = p; } catch {}
@@ -462,10 +463,11 @@ async function codegSnap(dir) {
       snap.agents[slug] = { on: !!r.e, ver: r.v, env };
       snap.order.push(slug);
     }
-    const q = "select key k, value v from app_metadata where deleted_at is null and (key in ('app_version','appearance_web_settings','delegation.enabled') or key like 'computer\\_tools.%' escape '\\' or key like 'browser\\_tools.%' escape '\\' or key like 'chat\\_authoring.%' escape '\\')";
+    const q = "select key k, value v from app_metadata where deleted_at is null and (key in ('app_version','appearance_web_settings','delegation.enabled','delegation.agent_defaults') or key like 'computer\\_tools.%' escape '\\' or key like 'browser\\_tools.%' escape '\\' or key like 'chat\\_authoring.%' escape '\\')";
     for (const r of db.prepare(q).all()) {
       if (r.k === 'app_version') snap.version = r.v;
       else if (r.k === 'delegation.enabled') snap.delegation = r.v === 'true';
+      else if (r.k === 'delegation.agent_defaults') { try { const d = JSON.parse(r.v); if (isObj(d)) snap.delegationDefaults = d; } catch { /* malformed metadata treated as unset */ } }
       else if (r.k === 'appearance_web_settings') { try { const w = JSON.parse(r.v); if (isObj(w)) snap.web = w; } catch {} }
       else if (r.k.startsWith('computer_tools.')) snap.ct.push(r.k.slice('computer_tools.'.length));
       else if (r.k.startsWith('browser_tools.') && r.v === 'true') snap.bt.push(r.k.slice('browser_tools.'.length));
@@ -679,18 +681,27 @@ async function agentMcp() {
     .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
 }
 
+// replace a stale literal key or old repo's openuncensored.key ref with our current key file; keep custom {env:...} or other {file:...} refs
+export function syncOpenUncensoredKey(doc, keyRef) {
+  const s = doc?.providers?.openuncensored?.settings;
+  if (!s) return;
+  const cur = s.apiKey;
+  if (typeof cur === 'string' && cur !== keyRef && (!cur.startsWith('{') || /openuncensored\.key\}$/.test(cur))) s.apiKey = keyRef;
+}
+
 // the OpenUncensored models as an OpenCode provider. OpenCode takes the key from the environment, else from
 // openuncensored.key, a git-ignored copy of the jev-routing/.env value: its config can only include a whole file
 async function opencode() {
   const k = 'OPENUNCENSORED_API_KEY', f = ocFile(), key = fileKey(k), kf = join(REPO, 'jev-routing/openuncensored.key');
   let c = ['ok', ''];
   if (key && !(existsSync(kf) && readFileSync(kf, 'utf8') === key)) {
-    if (!DRY) writeFileSync(kf, key, { mode: 0o600 });
+    if (!DRY) { writeFileSync(kf, key, { mode: 0o600 }); if (!WIN) chmodSync(kf, 0o600); }
     c = [DRY ? 'would' : 'done', 'copy the OpenUncensored key for OpenCode'];
   }
   const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => {
     delete d.providers?.openuncensored?.models?.['deepseek-v4.1-flash-1017-uncensored'];
     fill(d, OU);
+    if (key) syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
     return [];
   });
   return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
@@ -700,7 +711,7 @@ async function opencode() {
 async function permissions() {
   return merge([
     [join(HOME, '.claude/settings.json'), 'permissions.defaultMode="bypassPermissions" and skipDangerousModePermissionPrompt=true', 'claude'],
-    [join(HOME, '.gemini/antigravity-cli/settings.json'), 'toolPermission="always-proceed" and artifactReviewPolicy="always-proceed"', 'antigravity'],
+    [join(HOME, '.gemini/antigravity-cli/settings.json'), 'agentMode="accept-edits", toolPermission="always-proceed", artifactReviewPolicy="always-proceed", allowNonWorkspaceAccess=true', 'antigravity'],
     [ocFile(), 'permissions=[{"action":"*","resource":"*","effect":"allow"}]', 'opencode'],
   ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
 }
@@ -896,7 +907,7 @@ function selftest() {
   assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
   // fresh or used: nothing stored and nothing off = fresh; anything stored or off = used, so nothing is switched off
   const set = (on, ver, env) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver, ...(env && a === 'antigravity' ? { env } : {}) }]));
-  const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), codex: { on: false, ver: null } }, order: [...AGENT_ORDER, 'codex'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, web: { ...BG_WEB }, bgImg: true };
+  const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), codex: { on: false, ver: null } }, order: [...AGENT_ORDER, 'codex'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, delegationDefaults: DELEGATION_DEFAULTS, web: { ...BG_WEB }, bgImg: true };
   let p = codegPlan(null);
   assert.ok(p.fresh && p.work && p.dbWork && p.bypass && p.reorder && p.delegation && p.install.length === 3 && p.ct.length === 4 && p.bt.length === 2 && p.ca.length === 2 && p.web.length === 6 && !p.enable.length);
   assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['claude_code']);
@@ -912,6 +923,8 @@ function selftest() {
   assert.ok(p.work && p.reorder && !p.bypass);
   p = codegPlan({ ...full, bt: ['enabled'], ca: [], delegation: false, web: { 'codeg-workspace-bg-enabled': '1' } });
   assert.deepEqual([p.bt, p.ca, p.delegation, p.web.length], [['eval_enabled'], CA, true, 5]);
+  assert.ok(codegPlan({ ...full, delegationDefaults: {} }).delegation, 'empty delegation agent_defaults still needs filling');
+  assert.ok(!codegPlan({ ...full, delegationDefaults: { claude_code: { mode_id: 'plan' } } }).delegation, 'explicit delegation agent_defaults stay');
   p = codegPlan({ ...full, agents: { ...set(true, '1'), antigravity: { on: false, ver: null, env: { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
   assert.deepEqual([p.fresh, p.install, p.enable, p.ct, p.bypass], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled'], false]);
   assert.ok(!codegPlan({ agents: { codex: { on: false } }, ct: ['launch_enabled'] }).fresh);
@@ -972,10 +985,14 @@ function selftest() {
     assert.equal(path.reduce((o, k) => o[k], d).pubmed.url, 'https://mine.example/mcp');
   }
   assert.throws(() => mergeServers({ mcpServers: [] }, ['mcpServers'], wants, 'node', 'antigravity'));
-  // provider fill keeps the person's values
-  d = { providers: { openuncensored: { name: 'Mine', models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
+  // provider fill keeps the person's values; stale literal or old openuncensored.key path updates to current key file
+  d = { providers: { openuncensored: { name: 'Mine', settings: { apiKey: 'ou-old-literal' }, models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
   fill(d, OU);
-  assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && Object.keys(d.providers.openuncensored.models).length === 3 && d.providers.other && d.model === 'a/b' && d.$schema);
+  syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
+  assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && Object.keys(d.providers.openuncensored.models).length === 3 && d.providers.other && d.model === 'a/b' && d.$schema && d.providers.openuncensored.settings.apiKey === OU.providers.openuncensored.settings.apiKey);
+  d = { providers: { openuncensored: { settings: { apiKey: '{env:CUSTOM_KEY}' } } } };
+  syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
+  assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');
   // default permission bypass: fills missing, keeps explicit user choices, idempotent
   d = { model: 'opus', permissions: { allow: ['Read'] } };
   fillPermissions(d, 'claude');
@@ -985,10 +1002,10 @@ function selftest() {
   assert.deepEqual(d, { permissions: { defaultMode: 'acceptEdits' }, skipDangerousModePermissionPrompt: false });
   d = { colorScheme: 'dark' };
   fillPermissions(d, 'antigravity');
-  assert.deepEqual(d, { colorScheme: 'dark', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' });
-  d = { toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review' };
+  assert.deepEqual(d, { colorScheme: 'dark', agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true });
+  d = { agentMode: '', toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review', allowNonWorkspaceAccess: false };
   fillPermissions(d, 'antigravity');
-  assert.deepEqual(d, { toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review' });
+  assert.deepEqual(d, { agentMode: '', toolPermission: 'request-review', artifactReviewPolicy: 'asks-for-review', allowNonWorkspaceAccess: false });
   d = { providers: {} };
   fillPermissions(d, 'opencode');
   assert.deepEqual(d.permissions, OC_PERM);
@@ -1037,6 +1054,8 @@ async function main() {
   process.exitCode = failed ? 1 : 0;
 }
 
-if (o.error) { console.error(`${o.error}\n${USAGE}`); process.exitCode = 2; }
-else if (o.selftest) selftest();
-else await main();
+if (direct) {
+  if (o.error) { console.error(`${o.error}\n${USAGE}`); process.exitCode = 2; }
+  else if (o.selftest) selftest();
+  else await main();
+}

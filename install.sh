@@ -1,8 +1,8 @@
 #!/bin/sh
 # model-tools on macOS or Fedora in one line:  curl -fsSL <url>/install.sh | sh
 # installs whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, and on Fedora
-# the ScreenLive build packages), clones the repo, asks for the API keys, runs node setup.mjs, then signs in Claude Code.
-# Arguments go to setup.mjs:  curl -fsSL <url>/install.sh | sh -s -- --dry-run
+# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Codeg).
+# Pass --cli or setup.mjs args for terminal mode:  curl -fsSL <url>/install.sh | sh -s -- --dry-run
 # MODEL_TOOLS_DIR picks the folder (default ~/Documents/Github/model-tools)
 set -eu
 
@@ -37,6 +37,18 @@ main() {
     fi
   fi
   cd "$DIR"
+
+  use_gui=1
+  if [ "$#" -gt 0 ]; then use_gui=0; fi
+  if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then use_gui=0; fi
+  if [ "${1:-}" = "--cli" ]; then shift; use_gui=0; fi
+
+  if [ "$use_gui" = 1 ]; then
+    say "Opening GUI installer in your browser"
+    node install-gui.mjs </dev/tty
+    say "Done. Open a new terminal so the PATH changes apply."
+    return
+  fi
 
   say "API keys"
   node keys.mjs enter </dev/tty

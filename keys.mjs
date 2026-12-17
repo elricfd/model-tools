@@ -6,21 +6,21 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert';
 import { parseEnv } from './jev-routing/providers.mjs';
 
 const REPO = import.meta.dirname, WIN = process.platform === 'win32', MAC = process.platform === 'darwin';
-const DIRS = ['jev-routing', 'screenlive'];
+export const DIRS = ['jev-routing', 'screenlive'];
 const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
 // key name -> folder whose .env.example lists it; per-computer settings do not end in _API_KEY
-const homes = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => Object.keys(parseEnv(read(join(repo, d, '.env.example')))).filter((k) => k.endsWith('_API_KEY')).map((k) => [k, d])));
+export const homes = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => Object.keys(parseEnv(read(join(repo, d, '.env.example')))).filter((k) => k.endsWith('_API_KEY')).map((k) => [k, d])));
 
 // environment first, as the tools read it; registry covers a setx newer than this terminal
-const fromEnv = (n) => process.env[n] || (WIN && spawnSync('reg', ['query', 'HKCU\\Environment', '/v', n], { encoding: 'utf8', windowsHide: true }).stdout?.match(/REG_\w+\s+(\S+)/)?.[1]) || '';
+export const fromEnv = (n) => process.env[n] || (WIN && spawnSync('reg', ['query', 'HKCU\\Environment', '/v', n], { encoding: 'utf8', windowsHide: true }).stdout?.match(/REG_\w+\s+(\S+)/)?.[1]) || '';
 
 export function putKey(text, name, value) {
   const line = `${name}=${value}`, re = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=.*$`, 'm');
@@ -48,7 +48,7 @@ export function importKeys(text, { replace = false, repo = REPO } = {}) {
 }
 
 // key name -> the comment line above it in its .env.example, which says what uses it
-const hints = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => read(join(repo, d, '.env.example')).split(/\r?\n/)
+export const hints = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => read(join(repo, d, '.env.example')).split(/\r?\n/)
   .map((l, i, ls) => [l.match(/^([A-Z0-9_]+_API_KEY)=/)?.[1], ls[i - 1]?.startsWith('#') ? ls[i - 1].replace(/^#\s*/, '') : '']).filter(([k]) => k)));
 
 // one line from the terminal, a * per character; Enter ends it, Backspace and Ctrl-U delete, Ctrl-C quits
@@ -177,11 +177,14 @@ async function selftest() {
   console.log('keys selftest ok');
 }
 
-const [cmd, ...args] = process.argv.slice(2);
-try {
-  if (cmd === '--selftest') await selftest();
-  else if (cmd === 'enter') await doEnter();
-  else if (cmd === 'export') await doExport();
-  else if (cmd === 'import') doImport(args);
-  else { console.log('usage: node keys.mjs enter | export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
-} catch (e) { if (cmd === '--selftest') throw e; console.error(e.message); process.exitCode = 1; }
+const direct = resolve(process.argv[1] || '').toLowerCase() === import.meta.filename.toLowerCase();
+if (direct) {
+  const [cmd, ...args] = process.argv.slice(2);
+  try {
+    if (cmd === '--selftest') await selftest();
+    else if (cmd === 'enter') await doEnter();
+    else if (cmd === 'export') await doExport();
+    else if (cmd === 'import') doImport(args);
+    else { console.log('usage: node keys.mjs enter | export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
+  } catch (e) { if (cmd === '--selftest') throw e; console.error(e.message); process.exitCode = 1; }
+}

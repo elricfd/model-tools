@@ -1,7 +1,7 @@
 # model-tools on Windows in one line (PowerShell):  irm <url>/install.ps1 | iex
 # installs whatever is missing with winget (Git, Node LTS, GitHub CLI, Python, Rust and the C++ build tools it links with),
-# clones the repo, asks for the API keys, runs node setup.mjs, then signs in Claude Code.
-# Arguments go to setup.mjs:  & ([scriptblock]::Create((irm <url>/install.ps1))) --dry-run
+# clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Codeg).
+# Pass --cli or setup.mjs args for terminal mode:  & ([scriptblock]::Create((irm <url>/install.ps1))) --dry-run
 # $env:MODEL_TOOLS_DIR picks the folder (default ~\Documents\Github\model-tools)
 $ErrorActionPreference = 'Stop'
 $repo = 'https://github.com/elricfd/model-tools.git'
@@ -59,6 +59,15 @@ if (Test-Path (Join-Path $dir '.git')) {
   }
 }
 Set-Location $dir
+
+if ($setupArgs.Count -eq 0) {
+  Say 'Opening GUI installer in your browser'
+  node install-gui.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'install-gui.mjs failed' }
+  Say 'Done. Open a new terminal so the PATH changes apply.'
+  return
+}
+$setupArgs = @($setupArgs | Where-Object { $_ -ne '--cli' -and $_ -ne '-Cli' })
 
 Say 'API keys'
 node keys.mjs enter
