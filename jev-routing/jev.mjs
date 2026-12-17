@@ -231,8 +231,16 @@ function selftest() {
   assert.deepEqual(res('return new Response(\'{"answers":{"d":{"choice":"opus"}}}\')'), { isError: undefined, status: 'ok', source: 'jev', choice: 'opus' });
   assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"opus","confidence":0.3}}}\')').status, 'low_confidence');
   assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"opus","confidence":0.6}}}\')').status, 'ok');
+  // tools/list exposes both jev_decide and jev_check; jev_check works over MCP stdio
+  const listed = decide('', line(2, 'tools/list'))[0].result.tools.map((t) => t.name);
+  assert.deepEqual(listed, ['jev_decide', 'jev_check']);
+  const chk = JSON.parse(decide('return new Response(\'{"answers":{"r0":{"noul":0.95}}}\')',
+    line(3, 'tools/call', { name: 'jev_check', arguments: { domain: 'writing', text: "Here's the thing. Delve into this." } }))[0].result.content[0].text);
+  assert.deepEqual([chk.status, chk.domain, chk.clean, chk.flags.length], ['ok', 'writing', false, 1]);
+  const brf = JSON.parse(decide('', line(4, 'tools/call', { name: 'jev_check', arguments: { domain: 'writing', mode: 'brief' } }))[0].result.content[0].text);
+  assert.ok(brf.status === 'ok' && brf.brief.includes('no-ai-slop'));
   const evs = readFileSync(tmpLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.ok(evs.some((e) => e.kind === 'decide' && e.choice === 'opus') && evs.some((e) => e.kind === 'tier' && e.tier === 'haiku'));
+  assert.ok(evs.some((e) => e.kind === 'decide' && e.choice === 'opus') && evs.some((e) => e.kind === 'tier' && e.tier === 'haiku') && evs.some((e) => e.kind === 'lint' && e.domain === 'writing'));
   console.log('ok');
   } finally { rmSync(tmpLog, { force: true }); delete process.env.JEV_ROUTING_LOG; }
 }

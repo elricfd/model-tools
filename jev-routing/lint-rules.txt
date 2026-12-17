@@ -11,3 +11,4 @@ Does the added code contain comments that only restate what the adjacent code do
 Does the added code contain commented-out code, functions or variables that nothing uses, or branches that can never run?
 Does the added code contain a secret written as a literal, such as an API key, access token, password or private key?
 Does the added code work around a symptom at one call site, for example by special-casing one input or adding a sleep or retry to hide a race, where the cause sits in code that other callers share?
+Does the added code contain AI-slop comments such as decorative banner separators (===, ---, box drawing, ALL CAPS section headers), decorative emoji, step-by-step workflow narration ("Step 1:", "Step 2:"), empty labels ("Main logic", "Helper function"), block end markers ("end if"), or multi-line over-explanations padding a one-line constraint? | Remove decorative or narrating comments; keep real constraints to one or two plain lines.

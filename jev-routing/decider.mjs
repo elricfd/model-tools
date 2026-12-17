@@ -1,11 +1,12 @@
 // zero-dep mcp stdio server
-// node decider.mjs jev -> jev_decide (typesafe jev, returns unavailable when jev can't answer; claude then decides itself)
+// node decider.mjs jev -> jev_decide (typed choice) and jev_check (writing no-ai-slop, design anti-slop, code lint + WCAG contrast)
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { apiKey } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
+import { jevCheck } from './lint.mjs';
 
-const schema = {
+const decideSchema = {
   type: 'object',
   properties: {
     question: { type: 'string', description: 'decision to make' },
@@ -13,6 +14,22 @@ const schema = {
     context: { type: 'string', description: 'task, constraints, what was tried or failed' },
   },
   required: ['question', 'options'],
+};
+
+const checkSchema = {
+  type: 'object',
+  properties: {
+    domain: { type: 'string', enum: ['writing', 'design', 'code'], description: 'rule set; inferred from file extension or Jev if omitted' },
+    mode: { type: 'string', enum: ['check', 'brief'], description: 'check (default): audit text/file/contrast via Jev; brief: return compact pre-flight principles (Jev selects design modules from context)' },
+    text: { type: 'string', description: 'draft prose, UI code, or snippet to check' },
+    file: { type: 'string', description: 'path to a file to read and check when text is omitted, or for extension/package context' },
+    context: { type: 'string', description: 'task description, audience, or design brief (picks modules in brief mode; gives Jev context in check mode)' },
+    contrast: {
+      type: 'array',
+      items: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 },
+      description: 'optional [foreground, background] hex pairs checked for WCAG AA contrast (4.5:1 normal, 3:1 large)',
+    },
+  },
 };
 
 // offline tests cannot reach the Jev API, and bun ignores `--import data:` so a preload stub never lands.
@@ -25,7 +42,10 @@ if (process.env.JEV_FETCH_STUB) {
 // measured 2026-12-15 over 319 logged calls: jev agreed with the caller's first option at median confidence 0.96
 // and overrode it at 0.64, 17 of 48 overrides under 0.5, so a pick under MIN_CONF is flagged as no answer
 const MIN_CONF = 0.6;
-const TOOL = { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev, from the text you send only (it never sees the session). Returns {status:"ok", choice, probabilities, confidence}; {status:"low_confidence", ...} when confidence is under 0.6; or {status:"unavailable", reason} when Jev cannot answer (credits, key, network). On low_confidence or unavailable, decide yourself.', inputSchema: schema };
+const TOOLS = [
+  { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev, from the text you send only (it never sees the session). Returns {status:"ok", choice, probabilities, confidence}; {status:"low_confidence", ...} when confidence is under 0.6; or {status:"unavailable", reason} when Jev cannot answer (credits, key, network). On low_confidence or unavailable, decide yourself.', inputSchema: decideSchema },
+  { name: 'jev_check', description: 'Writing (no-ai-slop), UI design (anti-slop), and code review via TypeSafe Jev without keeping rulebooks in agent memory. Call mode:"brief" before starting writing or UI design to get compact task-specific principles (Jev selects relevant design modules from context). Call mode:"check" (default) on draft text, UI code, or a file path to run Jev noul checks and return only triggered flags with fixes; pass contrast:[["#fg","#bg"],...] for exact WCAG AA ratios.', inputSchema: checkSchema },
+];
 
 async function jev({ question, options, context }) {
   const id = randomBytes(4).toString('hex');
@@ -76,11 +96,19 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (msg?.id === undefined) return; // notifications, null, id-less
   const { id, method, params } = msg;
   try {
-    if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'jev', version: '1.1.0' } } });
-    if (method === 'tools/list') return send({ id, result: { tools: [TOOL] } });
+    if (method === 'initialize') return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'jev', version: '1.2.0' } } });
+    if (method === 'tools/list') return send({ id, result: { tools: TOOLS } });
     if (method === 'tools/call') {
-      const out = await jev(params.arguments);
-      return send({ id, result: { content: [{ type: 'text', text: JSON.stringify(out) }] } });
+      const name = params?.name;
+      if (!name || name === 'jev_decide') {
+        const out = await jev(params.arguments);
+        return send({ id, result: { content: [{ type: 'text', text: JSON.stringify(out) }] } });
+      }
+      if (name === 'jev_check') {
+        const out = await jevCheck(params.arguments);
+        return send({ id, result: { content: [{ type: 'text', text: JSON.stringify(out) }] } });
+      }
+      return send({ id, error: { code: -32602, message: `unknown tool ${name}` } });
     }
     if (method === 'ping') return send({ id, result: {} });
     send({ id, error: { code: -32601, message: `unknown method ${method}` } });

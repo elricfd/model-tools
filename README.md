@@ -8,7 +8,7 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup (Claude Code, Codeg + agents/MCPs/rules/hooks/permissions/hub, screenpipe, sci-hub, ScreenLive). |
 | `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
 | `update.mjs` | Verified self-update on Codeg launch (`--install` for headless 6-hourly checks). |
-| `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`), lint/guard/stop-gate hooks, probes. |
+| `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), code/writing/design lint + guard/stop-gate hooks, probes. |
 | `codeg-jev-routing/` | Codeg extension showing live Jev routing and triggering `update.mjs` on launch. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, independent agents, blind judge. |
 | `sci-hub-mcp-server/` | Paper full-text MCP server gated by `jev_decide` (OpenAlex first, Sci-Hub fallback). |

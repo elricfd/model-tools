@@ -69,7 +69,7 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
   hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(HOME, '.claude/hooks/no-coauthor.mjs') }] },
     // routing rules that must hold whatever the context has kept of CLAUDE.md: model and effort on every Agent call, no jev_decide inside a subagent
     { matcher: 'Agent|mcp__jev__jev_decide', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/agent-guard.mjs') }] }],
-    // semantic lint: an edit adding more than 15 lines of code goes to Jev against jev-routing/lint-rules.txt; runs from the repo so update.mjs keeps rules current
+    // semantic lint: substantial code, writing and UI edits go to Jev against jev-routing/lint*-rules.txt; runs from the repo so update.mjs keeps rules current
     PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/lint.mjs'), timeout: 30 }] },
       // stop gate: each edited file is noted here and checked when Claude stops (syntax, then its own --selftest), see jev-routing/gate.mjs
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs') }] }],
@@ -217,7 +217,7 @@ export function buildRules(claudeMd, voice) {
   claudeMd = claudeMd.replace(/\r\n/g, '\n');
   const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
-  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
+  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\njev_check (MCP server jev) runs writing (no-ai-slop), UI design (anti-slop) and code checks on demand (mode:"brief" before starting, mode:"check" before delivering) so those rulebooks stay out of memory.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
   return [sec('Jev'), routing, sec('Code'), sec('Terminals'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
 }
 const RANK = { failed: 0, needs: 1, done: 2, would: 2, skipped: 3, ok: 4 };
@@ -951,7 +951,7 @@ function selftest() {
   assert.match(hubHost({ Peer: {} }, false).err, /no linux machine/);
   const rt = buildRules(md, 'VOICE TEXT');
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
-  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model'));
+  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
   assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
   assert.ok(VOICE.startsWith('Voice rules'));
   // json merge (including custom cmd like python venv for scihub)
