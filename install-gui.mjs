@@ -594,10 +594,9 @@ function renderHtml(csrfToken) {
   .item-label { font-weight: 500; }
   .item-status { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .key-item {
-    display: grid; grid-template-columns: minmax(170px, 230px) 1fr; gap: 8px 14px;
-    align-items: center; padding: 8px 0; border-top: 1px solid var(--border);
+    display: grid; grid-template-columns: minmax(170px, 230px) 1fr; gap: 6px 14px;
+    align-items: center; padding: 6px 0;
   }
-  .key-item:first-child { border-top: none; }
   .key-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
   .key-tag { font-size: 12px; color: var(--muted); }
   .st-ok { color: var(--ok); }
