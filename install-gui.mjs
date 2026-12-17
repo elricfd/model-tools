@@ -615,7 +615,7 @@ function renderHtml(csrfToken) {
     --bg: #111214; --surface: #181a1f; --border: #262930; --border-strong: #363a44;
     --text: #eceef2; --muted: #9ca3af; --accent: #3b82f6; --accent-fg: #ffffff;
     --ok: #3fb950; --warn: #e3b341; --bad: #f87171;
-    --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font: Arial, Helvetica, sans-serif;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   @media (prefers-color-scheme: light) {
@@ -628,12 +628,11 @@ function renderHtml(csrfToken) {
   * { box-sizing: border-box; }
   body { margin: 0; font: 13.5px/1.45 var(--font); background: var(--bg); color: var(--text); }
   .wrap { max-width: 700px; margin: 0 auto; padding: 28px 20px 56px; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; padding-bottom: 16px; }
   h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
   h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
-  section { padding: 20px 0; border-bottom: 1px solid var(--border); }
-  section:last-of-type { border-bottom: none; }
-  .sec-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  section { padding: 14px 0; }
+  .sec-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 10px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, .btn {
     appearance: none; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none;
@@ -678,7 +677,7 @@ function renderHtml(csrfToken) {
   .banner { border-left: 3px solid var(--accent); padding: 10px 0 10px 14px; margin: 16px 0 4px; display: grid; gap: 8px; }
   .code-box { font: 600 18px/1.2 var(--mono); letter-spacing: .1em; padding: 3px 8px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); }
   .steps { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
-  .steps td { padding: 5px 8px 5px 0; border-top: 1px solid var(--border); vertical-align: top; }
+  .steps td { padding: 5px 8px 5px 0; vertical-align: top; }
   .steps td:first-child { width: 64px; font-weight: 500; }
   .steps td:nth-child(2) { width: 112px; font-weight: 500; }
   .steps td:last-child { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -842,7 +841,7 @@ function renderJob(job) {
   if (busy || job.authUrl || job.deviceCode || job.ok === false) {
     banner.style.display = '';
     const st = busy ? '<span class="st-warn">Running</span>' : job.ok ? '<span class="st-ok">Done</span>' : '<span class="st-bad">Failed</span>';
-    let html = '<div class="sec-head" style="margin:0"><div class="row"><strong>' + esc(job.label) + '</strong> ' + st + '</div>'
+    let html = '<div class="row" style="justify-content:space-between"><div class="row"><strong>' + esc(job.label) + '</strong> ' + st + '</div>'
       + (busy ? '<button type="button" class="ghost" id="btn-cancel-job">Cancel</button>' : '') + '</div>';
     if (job.deviceCode) {
       html += '<div class="row"><span class="code-box">' + esc(job.deviceCode) + '</span>'
