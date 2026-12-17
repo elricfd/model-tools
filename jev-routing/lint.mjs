@@ -34,7 +34,8 @@ export function added(before, after) {
 export function change({ tool_name: tool, tool_input: i = {}, tool_response: r = {}, cwd }) {
   const path = i.file_path;
   if (!path || PROSE.has(extname(path).toLowerCase())) return null;
-  const file = cwd ? relative(cwd, path) : path;
+  // a file outside cwd (Codeg runs chats from its own session folder) keeps its absolute path
+  const rel = cwd ? relative(cwd, path) : '', file = rel && !rel.startsWith('..') ? rel : path;
   if (tool === 'Write') return { file, before: typeof r.originalFile === 'string' ? r.originalFile : '', after: i.content ?? '' };
   if (tool === 'Edit') return { file, before: i.old_string ?? '', after: i.new_string ?? '' };
   if (tool === 'MultiEdit') return { file, before: (i.edits ?? []).map((e) => e.old_string).join('\n\n'), after: (i.edits ?? []).map((e) => e.new_string).join('\n\n') };
@@ -132,6 +133,7 @@ async function selftest() {
   assert.equal(change({ tool_name: 'Read', tool_input: { file_path: '/r/a.js' } }), null);
   assert.deepEqual(change({ tool_name: 'Write', cwd: '/r', tool_input: { file_path: '/r/src/a.js', content: 'n' }, tool_response: { originalFile: null } }), { file: join('src', 'a.js'), before: '', after: 'n' });
   assert.equal(change({ tool_name: 'Write', tool_input: { file_path: '/a.py', content: 'n' }, tool_response: { originalFile: 'o' } }).before, 'o');
+  assert.equal(change({ tool_name: 'Edit', cwd: '/s/chat', tool_input: { file_path: '/code/x/a.cs', old_string: '', new_string: 'n' } }).file, '/code/x/a.cs');
   assert.deepEqual(change({ tool_name: 'MultiEdit', tool_input: { file_path: '/a.py', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] } }), { file: '/a.py', before: 'a\n\nc', after: 'b\n\nd' });
   const rq = request({ file: 'a.js', before: '', after: 'x'.repeat(CAP + 5) }, ['q0?', 'q1?']);
   assert.equal(rq.state.after.length, CAP);
