@@ -379,7 +379,8 @@ function createJobManager(ctx, broadcast) {
   const snapshot = () => current ? {
     id: current.id, kind: current.kind, label: current.label, running: current.running,
     ok: current.ok, authUrl: current.authUrl, deviceCode: current.deviceCode,
-    needsInput: current.needsInput, steps: current.steps, log: current.log.slice(-120),
+    needsInput: current.needsInput, totalSteps: current.totalSteps,
+    steps: current.steps, log: current.log.slice(-120),
   } : null;
 
   const pushLog = (text) => {
@@ -467,11 +468,11 @@ function createJobManager(ctx, broadcast) {
     await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'codeg-hub,update']);
   };
 
-  const start = (kind, label, fn) => {
+  const start = (kind, label, fn, totalSteps = 0) => {
     if (current?.running) return { ok: false, error: `Already running: ${current.label}` };
     current = {
       id: ++seq, kind, label, running: true, ok: null, cancelled: false,
-      authUrl: '', deviceCode: '', needsInput: false, steps: [], log: [], child: null,
+      authUrl: '', deviceCode: '', needsInput: false, totalSteps, steps: [], log: [], child: null,
     };
     broadcast('job', snapshot());
     Promise.resolve().then(() => fn()).then(async (ok) => {
@@ -515,17 +516,18 @@ function createJobManager(ctx, broadcast) {
       const cleanSkip = skip.filter((s) => STEPS.includes(s));
       if (cleanOnly.length) args.push('--only', cleanOnly.join(','));
       else if (cleanSkip.length) args.push('--skip', cleanSkip.join(','));
-      return start('setup', dry ? 'Setup (dry run)' : 'Full setup', async () => {
+      const total = cleanOnly.length || STEPS.filter((s) => !cleanSkip.includes(s)).length;
+      return start('setup', dry ? 'Dry run' : 'Installing', async () => {
         const r = await spawnStep([process.execPath, ...args]);
         if (!dry && !current.cancelled) await reloadOpencode(codegDataDir(process.platform, process.env, ctx.home));
         return r.ok;
-      });
+      }, total);
     },
     runConnect() {
       return start('connect', 'Connect logins to Codeg', async () => {
         await connectCodegSteps();
         return true;
-      });
+      }, 10);
     },
     runLogin(agent) {
       const dataDir = codegDataDir(process.platform, process.env, ctx.home);
@@ -551,12 +553,11 @@ function createJobManager(ctx, broadcast) {
           }
           if (!argv) { pushLog('Claude Code still not found on PATH.'); return false; }
           const r = await spawnStep(argv);
-          if (r.ok && !current.cancelled) await connectCodegSteps();
           return r.ok;
         });
       }
       if (agent === 'antigravity') {
-        return start('login:antigravity', 'Google Antigravity sign-in', async () => {
+        return start('login:antigravity', 'Antigravity sign-in', async () => {
           let bin = findAgy(dataDir);
           if (!bin) {
             pushLog('Antigravity not found; installing through Codeg...');
@@ -566,9 +567,8 @@ function createJobManager(ctx, broadcast) {
             else await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'codeg,codeg-config']);
             bin = findAgy(dataDir);
           }
-          if (!bin) { pushLog('Antigravity binary still not found; close Codeg and run Setup first.'); return false; }
+          if (!bin) { pushLog('Antigravity binary still not found; close Codeg and run Install first.'); return false; }
           const r = await spawnStep([bin, 'login']);
-          if (r.ok && !current.cancelled) await connectCodegSteps();
           return r.ok;
         });
       }
@@ -626,68 +626,75 @@ function renderHtml(csrfToken) {
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 13.5px/1.45 var(--font); background: var(--bg); color: var(--text); }
-  .wrap { max-width: 700px; margin: 0 auto; padding: 28px 20px 56px; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; padding-bottom: 16px; }
-  h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-  h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
-  section { padding: 14px 0; }
-  .sec-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 10px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+  body { margin: 0; font: 14px/1.45 var(--font); background: var(--bg); color: var(--text); }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 28px 20px 56px; display: grid; gap: 18px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  h1 { margin: 0; font-size: 16px; font-weight: 700; }
+  h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .steps-nav { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .step-tab {
+    appearance: none; background: transparent; border: none; padding: 4px 0; cursor: pointer;
+    font: 13px/1.3 var(--font); color: var(--muted); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .step-tab:hover { color: var(--text); }
+  .step-tab.active { color: var(--text); font-weight: 700; }
+  .sec-head {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 9px 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+  }
+  .step-count { font-size: 13px; color: var(--muted); }
+  .stage { display: grid; gap: 16px; min-height: 150px; align-content: start; padding: 4px 2px; }
+  .status-line { font-size: 14px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .st-ok { color: var(--ok); }
+  .st-warn { color: var(--warn); }
+  .st-bad { color: var(--bad); }
   button, .btn {
-    appearance: none; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none;
-    padding: 5px 11px; border-radius: 4px; border: 1px solid var(--border-strong);
+    appearance: none; font: 13.5px/1.3 var(--font); font-weight: 600; cursor: pointer; text-decoration: none;
+    padding: 6px 13px; border-radius: 4px; border: 1px solid var(--border-strong);
     background: var(--surface); color: var(--text); display: inline-flex; align-items: center; gap: 6px;
   }
   button:hover:not(:disabled), .btn:hover { border-color: var(--muted); }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   button.primary:hover:not(:disabled) { filter: brightness(1.08); }
-  button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 5px 8px; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 8px; font-weight: 500; }
   button.ghost:hover:not(:disabled) { color: var(--text); }
   button:disabled { opacity: .45; cursor: not-allowed; }
   button:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px;
   }
-  .list { display: grid; }
-  .item {
-    display: grid; grid-template-columns: minmax(140px, 190px) 1fr auto; gap: 6px 14px;
-    align-items: center; padding: 6px 0;
-  }
-  .item-label { font-weight: 500; }
-  .item-status { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-  .key-item {
-    display: grid; grid-template-columns: minmax(170px, 230px) 1fr; gap: 6px 14px;
-    align-items: center; padding: 6px 0;
-  }
-  .key-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
-  .key-tag { font-size: 12px; color: var(--muted); }
-  .st-ok { color: var(--ok); }
-  .st-warn { color: var(--warn); }
-  .st-bad { color: var(--bad); }
   .field { display: flex; gap: 6px; align-items: center; }
   input[type=password], input[type=text], textarea {
-    width: 100%; font: 13px/1.4 var(--font); background: var(--bg); color: var(--text);
-    border: 1px solid var(--border-strong); border-radius: 4px; padding: 6px 9px;
+    width: 100%; font: 13.5px/1.4 var(--font); background: var(--bg); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 4px; padding: 7px 10px;
   }
   textarea { min-height: 84px; resize: vertical; font-family: var(--mono); font-size: 12px; }
-  details { margin-top: 10px; }
-  summary { cursor: pointer; font-size: 12.5px; color: var(--muted); user-select: none; padding: 4px 0; }
-  summary:hover { color: var(--text); }
-  .notice { margin-top: 10px; font-size: 12.5px; color: var(--warn); }
-  .banner { border-left: 3px solid var(--accent); padding: 10px 0 10px 14px; margin: 16px 0 4px; display: grid; gap: 8px; }
-  .code-box { font: 600 18px/1.2 var(--mono); letter-spacing: .1em; padding: 3px 8px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); }
-  .steps { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 4px; }
-  .steps td { padding: 5px 8px 5px 0; vertical-align: top; }
-  .steps td:first-child { width: 64px; font-weight: 500; }
-  .steps td:nth-child(2) { width: 112px; font-weight: 500; }
+  .opt-grid { display: grid; gap: 10px; margin-top: 10px; }
+  .opt-row { display: grid; grid-template-columns: 155px 1fr; gap: 6px 12px; align-items: center; }
+  .review-list { display: grid; gap: 7px; }
+  .review-row { display: grid; grid-template-columns: 175px 1fr; gap: 6px 12px; align-items: baseline; font-size: 13.5px; }
+  .review-k { font-weight: 600; }
+  .review-v { color: var(--muted); overflow-wrap: anywhere; }
+  .code-box { font: 700 18px/1.2 var(--mono); letter-spacing: .1em; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); }
+  .auth-box { border-left: 3px solid var(--accent); padding: 6px 0 6px 12px; display: grid; gap: 8px; }
+  .prog-track { width: 100%; height: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+  .prog-fill { height: 100%; background: var(--accent); transition: width .2s ease; }
+  .prog-summary { font-size: 13.5px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 12px; }
+  .steps { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .steps td { padding: 4px 10px 4px 0; vertical-align: top; }
+  .steps td:first-child { width: 88px; font-weight: 600; white-space: nowrap; }
+  .steps td:nth-child(2) { width: 112px; font-weight: 600; white-space: nowrap; }
   .steps td:last-child { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+  details { margin-top: 4px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--muted); user-select: none; padding: 4px 0; }
+  summary:hover { color: var(--text); }
   pre.log { margin: 8px 0 0; max-height: 220px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 10px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  footer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding-top: 8px; }
   .toast { position: fixed; right: 18px; bottom: 18px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 4px; padding: 8px 12px; font-size: 13px; max-width: 360px; display: none; }
   .toast.show { display: block; }
-  @media (max-width: 580px) {
-    .item { grid-template-columns: 1fr auto; }
-    .item-status { grid-column: 1 / -1; order: 3; }
-    .key-item { grid-template-columns: 1fr; }
+  @media (max-width: 560px) {
+    .opt-row, .review-row { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -696,86 +703,50 @@ function renderHtml(csrfToken) {
   <header>
     <h1>model-tools</h1>
     <div class="row">
-      <button id="btn-refresh" class="ghost" type="button">Refresh</button>
-      <button id="btn-open-codeg" type="button">Open Codeg</button>
+      <button id="btn-open-codeg" class="ghost" type="button">Open Codeg</button>
       <button id="btn-quit" class="ghost" type="button">Done</button>
     </div>
   </header>
 
-  <div class="banner" id="job-banner" style="display:none"></div>
+  <nav class="steps-nav" id="steps-nav" aria-label="Install steps"></nav>
 
-  <section>
-    <div class="sec-head">
-      <h2>Accounts &amp; Codeg</h2>
-      <button id="btn-connect" type="button">Connect to Codeg</button>
-    </div>
-    <div class="list" id="agent-list"></div>
-    <div class="notice" id="codeg-notice" style="display:none"></div>
-  </section>
+  <div class="sec-head">
+    <h2 id="step-title">Loading…</h2>
+    <span class="step-count" id="step-count"></span>
+  </div>
 
-  <section>
-    <div class="sec-head">
-      <h2>API keys</h2>
-      <button class="primary" id="btn-save-keys" type="button">Save Keys</button>
-    </div>
-    <div class="list" id="core-keys"></div>
-    <details>
-      <summary>More keys</summary>
-      <div class="list" id="opt-keys" style="margin-top:4px"></div>
-    </details>
-    <details>
-      <summary>Paste .env or Bitwarden note</summary>
-      <div style="display:grid;gap:8px;margin-top:8px">
-        <textarea id="bulk-keys" placeholder="TYPESAFE_API_KEY=...&#10;OPENUNCENSORED_API_KEY=..."></textarea>
-        <label class="row" style="font-size:12.5px;color:var(--muted)">
-          <input type="checkbox" id="bulk-replace"> Overwrite existing keys
-        </label>
-      </div>
-    </details>
-  </section>
+  <main class="stage" id="stage"></main>
 
-  <section>
-    <div class="sec-head">
-      <h2>Configuration</h2>
-    </div>
-    <div class="list" id="config-list"></div>
-    <details>
-      <summary>Inspect rules &amp; lint rules</summary>
-      <pre class="log" id="rules-preview"></pre>
-    </details>
-  </section>
-
-  <section>
-    <div class="sec-head">
-      <h2>Setup</h2>
-      <div class="row">
-        <button id="btn-dry" class="ghost" type="button">Dry run</button>
-        <button id="btn-setup" type="button">Run setup</button>
-      </div>
-    </div>
-    <div id="setup-steps-wrap" style="display:none">
-      <table class="steps"><tbody id="setup-steps"></tbody></table>
-    </div>
-    <details id="log-details" style="display:none">
-      <summary>Output</summary>
-      <pre class="log" id="job-log"></pre>
-    </details>
-  </section>
+  <footer id="wizard-footer"></footer>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const csrf = document.querySelector('meta[name="csrf"]').content;
 const $ = (id) => document.getElementById(id);
-const LABELS = {
-  TYPESAFE_API_KEY: 'TypeSafe',
-  OPENUNCENSORED_API_KEY: 'OpenUncensored',
+
+const WIZARD = [
+  { id: 'github', nav: 'GitHub', title: 'Connect GitHub' },
+  { id: 'claude', nav: 'Claude', title: 'Connect Claude' },
+  { id: 'antigravity', nav: 'Antigravity', title: 'Connect Antigravity' },
+  { id: 'opencode', nav: 'OpenCode', title: 'OpenCode (OpenUncensored)', key: 'OPENUNCENSORED_API_KEY' },
+  { id: 'typesafe', nav: 'TypeSafe', title: 'TypeSafe', key: 'TYPESAFE_API_KEY' },
+  { id: 'gemini', nav: 'Gemini', title: 'Gemini (ScreenLive)', key: 'GEMINI_API_KEY' },
+  { id: 'install', nav: 'Install', title: 'Install & connect' },
+];
+
+const OPT_LABELS = {
   OPENAI_API_KEY: 'OpenAI',
-  GEMINI_API_KEY: 'Gemini (ScreenLive)',
   ANTHROPIC_API_KEY: 'Anthropic',
   CODEG_HUB_API_KEY: 'Codeg Hub',
   ANTIGRAVITY_RELAY_KEY: 'Antigravity relay',
 };
+
+let state = null;
+let stepIdx = 0;
+let drafts = {};
+let bulkDraft = '';
+let bulkReplace = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -801,174 +772,307 @@ async function api(path, body) {
   return data;
 }
 
-function renderKeyRows(container, list) {
-  const existing = {};
-  for (const inp of container.querySelectorAll('input[data-key]')) existing[inp.dataset.key] = inp.value;
-  container.innerHTML = list.map((k) => {
-    const label = LABELS[k.name] || k.name;
-    const tag = k.source === 'env' ? '<span class="key-tag st-ok">env</span>'
-      : k.source === 'file' ? '<span class="key-tag st-ok">set</span>'
-      : '<span class="key-tag">unset</span>';
-    const ph = k.set ? 'Paste to replace' : k.name;
-    return '<div class="key-item">'
-      + '<div class="key-meta" title="' + esc(k.name + (k.hint ? ' — ' + k.hint : '')) + '">'
-      + '<span class="item-label">' + esc(label) + '</span> ' + tag + '</div>'
-      + '<div class="field"><input type="password" autocomplete="off" spellcheck="false" data-key="' + esc(k.name) + '" placeholder="' + esc(ph) + '">'
-      + '<button type="button" class="ghost" data-toggle="' + esc(k.name) + '">Show</button></div></div>';
-  }).join('');
-  for (const inp of container.querySelectorAll('input[data-key]')) {
-    if (existing[inp.dataset.key]) inp.value = existing[inp.dataset.key];
-  }
+function keyInfo(name) {
+  return state?.keys?.find((k) => k.name === name) || { name, set: false, source: 'none' };
 }
 
-function renderJob(job) {
-  const banner = $('job-banner');
-  const busy = Boolean(job && job.running);
-  for (const id of ['btn-setup', 'btn-dry', 'btn-connect']) $(id).disabled = busy;
-  if (!job) { banner.style.display = 'none'; return; }
-  if (job.steps && job.steps.length) {
-    $('setup-steps-wrap').style.display = '';
-    const cls = { ok: 'st-ok', done: 'st-ok', needs: 'st-warn', failed: 'st-bad' };
-    $('setup-steps').innerHTML = job.steps.map((s) =>
-      '<tr><td class="' + (cls[s.status] || '') + '">' + esc(s.status) + '</td><td>' + esc(s.step) + '</td><td>' + esc(s.message) + '</td></tr>'
-    ).join('');
-  }
-  if (job.log && job.log.length) {
-    $('log-details').style.display = '';
-    $('job-log').textContent = job.log.join('\\n');
-    $('job-log').scrollTop = $('job-log').scrollHeight;
-  }
-  if (busy || job.authUrl || job.deviceCode || job.ok === false) {
-    banner.style.display = '';
-    const st = busy ? '<span class="st-warn">Running</span>' : job.ok ? '<span class="st-ok">Done</span>' : '<span class="st-bad">Failed</span>';
-    let html = '<div class="row" style="justify-content:space-between"><div class="row"><strong>' + esc(job.label) + '</strong> ' + st + '</div>'
-      + (busy ? '<button type="button" class="ghost" id="btn-cancel-job">Cancel</button>' : '') + '</div>';
-    if (job.deviceCode) {
-      html += '<div class="row"><span class="code-box">' + esc(job.deviceCode) + '</span>'
-        + '<button type="button" id="btn-copy-code">Copy code</button></div>';
-    }
-    if (job.authUrl) {
-      html += '<div class="row"><a class="btn" href="' + esc(job.authUrl) + '" target="_blank" rel="noopener noreferrer">Open sign-in page</a></div>';
-    }
-    if (busy && job.needsInput) {
-      html += '<div class="row"><input type="text" id="job-code-input" placeholder="Authorization code" style="max-width:300px">'
-        + '<button type="button" class="primary" id="btn-send-code">Submit</button></div>';
-    }
-    banner.innerHTML = html;
-    if ($('btn-cancel-job')) $('btn-cancel-job').onclick = () => api('/api/job/cancel', {}).catch((e) => toast(e.message));
-    if ($('btn-copy-code')) $('btn-copy-code').onclick = () => navigator.clipboard?.writeText(job.deviceCode).then(() => toast('Code copied'));
-    if ($('btn-send-code')) $('btn-send-code').onclick = () => {
-      const v = $('job-code-input').value.trim();
-      if (v) api('/api/job/input', { text: v }).then(() => { $('job-code-input').value = ''; }).catch((e) => toast(e.message));
-    };
-  } else {
-    banner.style.display = 'none';
-  }
+function stepDone(id) {
+  if (!state) return false;
+  const a = state.agents;
+  if (id === 'github') return a.github.loggedIn;
+  if (id === 'claude') return a.claude.loggedIn;
+  if (id === 'antigravity') return a.antigravity.loggedIn;
+  if (id === 'opencode') return keyInfo('OPENUNCENSORED_API_KEY').set;
+  if (id === 'typesafe') return keyInfo('TYPESAFE_API_KEY').set;
+  if (id === 'gemini') return keyInfo('GEMINI_API_KEY').set;
+  if (id === 'install') return Boolean(state.job?.kind === 'setup' && !state.job.running && state.job.ok);
+  return false;
 }
 
-function renderState(s) {
-  const busy = Boolean(s.job && s.job.running);
-  $('btn-open-codeg').disabled = !s.codeg.installed;
-  renderKeyRows($('core-keys'), s.keys.filter((k) => k.core));
-  renderKeyRows($('opt-keys'), s.keys.filter((k) => !k.core));
+function captureInputs() {
+  for (const inp of document.querySelectorAll('input[data-key]')) drafts[inp.dataset.key] = inp.value;
+  const bulk = $('bulk-keys');
+  if (bulk) bulkDraft = bulk.value;
+  const rep = $('bulk-replace');
+  if (rep) bulkReplace = rep.checked;
+}
 
-  const a = s.agents;
-  const rows = [
-    {
-      id: 'github', name: 'GitHub',
-      status: a.github.loggedIn ? ('@' + a.github.account) : (a.github.installed ? 'Not signed in' : 'gh not installed'),
-      cls: a.github.loggedIn ? 'st-ok' : (a.github.installed ? 'st-warn' : 'st-bad'),
-      btn: a.github.loggedIn ? 'Re-auth' : 'Sign in',
-      disabled: busy || !a.github.installed,
-    },
-    {
-      id: 'claude', name: 'Claude Code',
-      status: a.claude.apiKeyConflict ? 'ANTHROPIC_API_KEY overrides login in Codeg'
-        : a.claude.loggedIn ? ((a.claude.account || 'Signed in') + (a.claude.inCodeg ? ' · Codeg' : ' · pending Codeg'))
-        : (a.claude.installed ? 'Not signed in' : 'Not installed'),
-      cls: a.claude.apiKeyConflict ? 'st-bad' : (a.claude.loggedIn && a.claude.inCodeg) ? 'st-ok' : 'st-warn',
-      btn: a.claude.loggedIn ? 'Re-auth' : (a.claude.installed ? 'Sign in' : 'Install & sign in'),
-      disabled: busy,
-    },
-    {
-      id: 'antigravity', name: 'Antigravity',
-      status: a.antigravity.loggedIn
-        ? ((a.antigravity.account || 'Signed in') + (a.antigravity.inCodeg ? ' · Codeg' : ' · pending Codeg'))
-        : (a.antigravity.installed ? 'Not signed in' : 'Not installed'),
-      cls: (a.antigravity.loggedIn && a.antigravity.inCodeg) ? 'st-ok' : 'st-warn',
-      btn: a.antigravity.loggedIn ? 'Re-auth' : (a.antigravity.installed ? 'Sign in' : 'Install & sign in'),
-      disabled: busy,
-    },
-    {
-      id: 'opencode', name: 'OpenCode',
-      status: (a.opencode.ready && a.opencode.inCodeg)
-        ? ((a.opencode.models.length ? a.opencode.models.length + ' models' : 'OpenUncensored') + ' · Codeg')
-        : (a.opencode.keySet ? 'Key set · pending sync' : 'Needs OpenUncensored key'),
-      cls: (a.opencode.ready && a.opencode.inCodeg) ? 'st-ok' : 'st-warn',
-      btn: 'Sync',
-      disabled: busy || !a.opencode.keySet,
-    },
-  ];
-  $('agent-list').innerHTML = rows.map((r) =>
-    '<div class="item"><span class="item-label">' + esc(r.name) + '</span>'
-    + '<span class="item-status ' + r.cls + '">' + esc(r.status) + '</span>'
-    + '<button type="button" data-login="' + esc(r.id) + '"' + (r.disabled ? ' disabled' : '') + '>' + esc(r.btn) + '</button></div>'
-  ).join('');
+function renderAuthJob(job, matchKind) {
+  if (!job || job.kind !== matchKind) return '';
+  if (!job.running && !job.authUrl && !job.deviceCode && job.ok !== false) return '';
+  const st = job.running ? '<span class="st-warn">Waiting for sign-in…</span>'
+    : job.ok ? '<span class="st-ok">Signed in</span>'
+    : '<span class="st-bad">Sign-in failed</span>';
+  let h = '<div class="auth-box"><div class="row">' + st
+    + (job.running ? ' <button type="button" class="ghost" id="btn-cancel-job">Cancel</button>' : '') + '</div>';
+  if (job.deviceCode) {
+    h += '<div class="row"><span class="code-box">' + esc(job.deviceCode) + '</span>'
+      + '<button type="button" id="btn-copy-code">Copy code</button></div>';
+  }
+  if (job.authUrl) {
+    h += '<div class="row"><a class="btn" href="' + esc(job.authUrl) + '" target="_blank" rel="noopener noreferrer">Open sign-in page</a></div>';
+  }
+  if (job.running && job.needsInput) {
+    h += '<div class="row"><input type="text" id="job-code-input" placeholder="Paste authorization code" style="max-width:300px">'
+      + '<button type="button" class="primary" id="btn-send-code">Submit</button></div>';
+  }
+  if (!job.running && job.ok === false && job.log?.length) {
+    h += '<div class="st-bad" style="font-size:13px">' + esc(job.log[job.log.length - 1]) + '</div>';
+  }
+  return h + '</div>';
+}
 
-  const notice = $('codeg-notice');
-  if (s.codeg.needsDbWork && s.codeg.running) {
-    notice.style.display = '';
-    notice.textContent = 'Close Codeg once, then click Connect to Codeg to apply pending settings.';
+function renderKeyStep(step) {
+  const k = keyInfo(step.key);
+  const status = k.source === 'env' ? '<span class="st-ok">Set in environment</span>'
+    : k.source === 'file' ? '<span class="st-ok">Set</span>'
+    : '<span class="muted">Not set</span>';
+  const val = drafts[step.key] || '';
+  const ph = k.set ? 'Paste to replace' : step.key;
+  let h = '<div class="status-line">' + status + '</div>';
+  if (step.id === 'opencode') {
+    const models = state.agents.opencode.models || [];
+    h += '<div class="muted">' + (models.length ? ('OpenCode models: ' + esc(models.join(', '))) : 'OpenCode uses this key for OpenUncensored models in Codeg.') + '</div>';
+  }
+  h += '<div class="field"><input type="password" autocomplete="off" spellcheck="false" data-key="' + esc(step.key) + '" value="' + esc(val) + '" placeholder="' + esc(ph) + '">'
+    + '<button type="button" class="ghost" data-toggle="' + esc(step.key) + '">Show</button></div>';
+
+  if (step.id === 'gemini') {
+    const optKeys = state.keys.filter((x) => !['OPENUNCENSORED_API_KEY', 'TYPESAFE_API_KEY', 'GEMINI_API_KEY'].includes(x.name));
+    h += '<details><summary>Optional keys &amp; Bitwarden paste</summary><div class="opt-grid">';
+    for (const ok of optKeys) {
+      const tag = ok.source === 'env' ? '<span class="st-ok">env</span>' : ok.source === 'file' ? '<span class="st-ok">set</span>' : '<span class="muted">unset</span>';
+      h += '<div class="opt-row"><div>' + esc(OPT_LABELS[ok.name] || ok.name) + ' ' + tag + '</div>'
+        + '<div class="field"><input type="password" autocomplete="off" spellcheck="false" data-key="' + esc(ok.name) + '" value="' + esc(drafts[ok.name] || '') + '" placeholder="' + esc(ok.set ? 'Paste to replace' : ok.name) + '">'
+        + '<button type="button" class="ghost" data-toggle="' + esc(ok.name) + '">Show</button></div></div>';
+    }
+    h += '<textarea id="bulk-keys" placeholder="Paste Bitwarden note or KEY=value lines">' + esc(bulkDraft) + '</textarea>'
+      + '<label class="row muted"><input type="checkbox" id="bulk-replace"' + (bulkReplace ? ' checked' : '') + '> Overwrite existing keys</label>'
+      + '</div></details>';
+  }
+  return h;
+}
+
+function renderInstallStep() {
+  const a = state.agents, c = state.config, job = state.job;
+  const isSetupJob = job && (job.kind === 'setup' || job.kind === 'connect');
+  let h = '';
+
+  if (isSetupJob) {
+    const steps = job.steps || [];
+    const total = job.totalSteps || state.meta.steps.length || 18;
+    const pct = job.running ? Math.min(96, Math.round((steps.length / total) * 100)) : 100;
+    const okCount = steps.filter((x) => x.status === 'ok' || x.status === 'done' || x.status === 'would').length;
+    const needCount = steps.filter((x) => x.status === 'needs').length;
+    const failCount = steps.filter((x) => x.status === 'failed').length;
+    const skipCount = steps.filter((x) => x.status === 'skipped').length;
+
+    h += '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>';
+    if (job.running) {
+      const last = steps.length ? steps[steps.length - 1].step : 'starting';
+      h += '<div class="prog-summary"><span>' + esc(job.label) + '… ' + steps.length + ' / ' + total + '</span>'
+        + '<span class="muted">' + esc(last) + '</span></div>';
+    } else {
+      h += '<div class="prog-summary">'
+        + '<span class="st-ok">' + okCount + ' OK</span>'
+        + (needCount ? '<span class="st-warn">' + needCount + ' need attention</span>' : '')
+        + (failCount ? '<span class="st-bad">' + failCount + ' failed</span>' : '')
+        + (skipCount ? '<span class="muted">' + skipCount + ' skipped</span>' : '')
+        + '</div>';
+    }
+
+    if (steps.length) {
+      const rank = { failed: 0, needs: 1, done: 2, ok: 3, would: 3, skipped: 4 };
+      const shown = job.running ? steps : [...steps].sort((x, y) => (rank[x.status] ?? 5) - (rank[y.status] ?? 5));
+      const labelMap = { ok: 'OK', done: 'OK', would: 'Would run', skipped: 'Skipped', needs: 'Needs fix', failed: 'Failed' };
+      const clsMap = { ok: 'st-ok', done: 'st-ok', needs: 'st-warn', failed: 'st-bad', skipped: 'muted', would: 'muted' };
+      h += '<table class="steps"><tbody>' + shown.map((s) =>
+        '<tr><td class="' + (clsMap[s.status] || '') + '">' + esc(labelMap[s.status] || s.status) + '</td>'
+        + '<td>' + esc(s.step) + '</td><td>' + esc(s.message) + '</td></tr>'
+      ).join('') + '</tbody></table>';
+    }
+    if (job.log?.length) {
+      h += '<details><summary>Raw output</summary><pre class="log">' + esc(job.log.join('\\n')) + '</pre></details>';
+    }
   } else {
-    notice.style.display = 'none';
+    const mcpAll = [
+      c?.mcp?.claude?.length && ('Claude: ' + c.mcp.claude.join(', ')),
+      c?.mcp?.antigravity?.length && ('Antigravity: ' + c.mcp.antigravity.join(', ')),
+      c?.mcp?.opencode?.length && ('OpenCode: ' + c.mcp.opencode.join(', ')),
+    ].filter(Boolean).join(' · ') || 'Will register jev, council, pubmed, scihub, screenpipe';
+    const rulesCount = c ? [c.rules.claudeMd, c.rules.voice, c.rules.pressureTest, c.rules.geminiMd, c.rules.agentsMd].filter(Boolean).length : 0;
+    const rows = [
+      ['GitHub', a.github.loggedIn ? '@' + a.github.account : 'Not signed in', a.github.loggedIn ? 'st-ok' : 'st-warn'],
+      ['Claude', a.claude.loggedIn ? ((a.claude.account || 'Signed in') + (a.claude.inCodeg ? ' · Codeg' : '')) : 'Not signed in', a.claude.loggedIn ? 'st-ok' : 'st-warn'],
+      ['Antigravity', a.antigravity.loggedIn ? ((a.antigravity.account || 'Signed in') + (a.antigravity.inCodeg ? ' · Codeg' : '')) : 'Not signed in', a.antigravity.loggedIn ? 'st-ok' : 'st-warn'],
+      ['OpenCode', keyInfo('OPENUNCENSORED_API_KEY').set ? 'OpenUncensored key set' : 'No key', keyInfo('OPENUNCENSORED_API_KEY').set ? 'st-ok' : 'st-warn'],
+      ['TypeSafe', keyInfo('TYPESAFE_API_KEY').set ? 'Key set' : 'No key', keyInfo('TYPESAFE_API_KEY').set ? 'st-ok' : 'st-warn'],
+      ['Gemini (ScreenLive)', keyInfo('GEMINI_API_KEY').set ? 'Key set' : 'No key', keyInfo('GEMINI_API_KEY').set ? 'st-ok' : 'muted'],
+      ['MCP servers', mcpAll, c?.mcp?.claude?.includes('jev') ? 'st-ok' : ''],
+      ['Rules & hooks', rulesCount + '/5 rule files · ' + (c?.hooks?.active?.length || 0) + ' hooks · ' + (c?.hooks?.lintRules || 0) + ' lint rules', rulesCount === 5 ? 'st-ok' : ''],
+      ['Codeg features', c?.codegFeatures?.length ? c.codegFeatures.join(', ') : 'Will install & configure', c?.codegFeatures?.length >= 4 ? 'st-ok' : ''],
+    ];
+    h += '<div class="review-list">' + rows.map(([k, v, cls]) =>
+      '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v ' + cls + '">' + esc(v) + '</span></div>'
+    ).join('') + '</div>';
+    if (state.codeg.needsDbWork && state.codeg.running) {
+      h += '<div class="st-warn" style="font-size:13px">Close Codeg before clicking OK so pending Codeg settings can apply.</div>';
+    }
   }
 
-  const c = s.config;
-  if (c) {
-    const mcpParts = [
-      c.mcp.claude.length ? ('Claude: ' + c.mcp.claude.join(', ')) : 'Claude: none',
-      c.mcp.antigravity.length ? ('Antigravity: ' + c.mcp.antigravity.join(', ')) : 'Antigravity: none',
-      c.mcp.opencode.length ? ('OpenCode: ' + c.mcp.opencode.join(', ')) : 'OpenCode: none',
-    ];
-    const ruleHave = [
-      c.rules.claudeMd && 'CLAUDE.md',
-      c.rules.voice && 'voice.md',
-      c.rules.pressureTest && 'pressure-test',
-      c.rules.geminiMd && 'GEMINI.md',
-      c.rules.agentsMd && 'AGENTS.md',
-    ].filter(Boolean);
-    const hookParts = [
-      c.hooks.active.length ? c.hooks.active.join(', ') : 'no hooks',
-      c.hooks.advisor && ('advisor: ' + c.hooks.advisor),
-      c.hooks.lintRules && (c.hooks.lintRules + ' lint rules'),
-    ].filter(Boolean);
-    const permParts = [
-      'Claude: ' + (c.permissions.claude || 'default'),
-      'Antigravity: ' + (c.permissions.antigravity || 'default'),
-      'OpenCode: ' + (c.permissions.opencode || 'default'),
-    ];
-    const cfgRows = [
-      { name: 'MCP servers', text: mcpParts.join(' · '), ok: c.mcp.claude.includes('jev') && c.mcp.antigravity.includes('jev'), steps: 'mcp,agent-mcp' },
-      { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ok: ruleHave.length === 5, steps: 'claude-files,rules' },
-      { name: 'Hooks & routing', text: hookParts.join(' · '), ok: c.hooks.active.length >= 4, steps: 'routing' },
-      { name: 'Permissions', text: permParts.join(' · '), ok: c.permissions.claude === 'bypassPermissions' && c.permissions.antigravity === 'always-proceed' && c.permissions.opencode === 'allow', steps: 'permissions' },
-      { name: 'Codeg features', text: c.codegFeatures.length ? c.codegFeatures.join(', ') : 'None detected', ok: c.codegFeatures.length >= 4, steps: 'codeg-config,update' },
-    ];
-    $('config-list').innerHTML = cfgRows.map((r) =>
-      '<div class="item"><span class="item-label">' + esc(r.name) + '</span>'
-      + '<span class="item-status ' + (r.ok ? 'st-ok' : '') + '">' + esc(r.text) + '</span>'
-      + '<button type="button" class="ghost" data-sync="' + esc(r.steps) + '"' + (busy ? ' disabled' : '') + '>Sync</button></div>'
-    ).join('');
+  if (c && (!isSetupJob || !job.running)) {
     const chunks = [];
     if (c.previews.claudeMd) chunks.push('=== CLAUDE.md ===\\n' + c.previews.claudeMd);
     if (c.previews.voice) chunks.push('=== voice.md ===\\n' + c.previews.voice);
     if (c.previews.lintRules) chunks.push('=== lint-rules.txt ===\\n' + c.previews.lintRules);
-    $('rules-preview').textContent = chunks.join('\\n\\n') || 'No rule files found yet.';
+    if (chunks.length) {
+      h += '<details><summary>Inspect rules &amp; lint rules</summary><pre class="log">' + esc(chunks.join('\\n\\n')) + '</pre></details>';
+    }
   }
-  renderJob(s.job);
+  return h;
 }
 
+function render() {
+  if (!state) return;
+  const step = WIZARD[stepIdx];
+  const busy = Boolean(state.job?.running);
+  $('btn-open-codeg').disabled = !state.codeg.installed;
+
+  $('steps-nav').innerHTML = WIZARD.map((w, i) => {
+    const ok = stepDone(w.id);
+    return '<button type="button" class="step-tab' + (i === stepIdx ? ' active' : '') + '" data-step="' + i + '">'
+      + (ok ? '<span class="st-ok">&#10003;</span>' : (i + 1) + '.') + ' ' + esc(w.nav) + '</button>';
+  }).join('');
+
+  $('step-title').textContent = step.title;
+  $('step-count').textContent = 'Step ' + (stepIdx + 1) + ' of ' + WIZARD.length;
+
+  let body = '';
+  const a = state.agents;
+  if (step.id === 'github') {
+    body = '<div class="status-line ' + (a.github.loggedIn ? 'st-ok' : (a.github.installed ? 'st-warn' : 'st-bad')) + '">'
+      + esc(a.github.loggedIn ? ('Signed in as @' + a.github.account) : (a.github.installed ? 'Not signed in' : 'GitHub CLI (gh) not installed'))
+      + '</div><div class="row"><button type="button" class="' + (a.github.loggedIn ? '' : 'primary') + '" data-login="github"' + (busy || !a.github.installed ? ' disabled' : '') + '>'
+      + (a.github.loggedIn ? 'Re-authenticate' : 'Sign in to GitHub') + '</button></div>'
+      + renderAuthJob(state.job, 'login:github');
+  } else if (step.id === 'claude') {
+    const label = a.claude.apiKeyConflict ? 'ANTHROPIC_API_KEY in Codeg env overrides Claude login'
+      : a.claude.loggedIn ? ((a.claude.account || 'Signed in') + (a.claude.plan ? ' (' + a.claude.plan + ')' : ''))
+      : (a.claude.installed ? 'Not signed in' : 'Claude Code not installed yet');
+    body = '<div class="status-line ' + (a.claude.apiKeyConflict ? 'st-bad' : a.claude.loggedIn ? 'st-ok' : 'st-warn') + '">' + esc(label) + '</div>'
+      + '<div class="row"><button type="button" class="' + (a.claude.loggedIn ? '' : 'primary') + '" data-login="claude"' + (busy ? ' disabled' : '') + '>'
+      + (a.claude.loggedIn ? 'Re-authenticate' : (a.claude.installed ? 'Sign in to Claude' : 'Install & sign in')) + '</button></div>'
+      + renderAuthJob(state.job, 'login:claude');
+  } else if (step.id === 'antigravity') {
+    const label = a.antigravity.loggedIn ? (a.antigravity.account || 'Signed in')
+      : (a.antigravity.installed ? 'Not signed in' : 'Antigravity not installed yet');
+    body = '<div class="status-line ' + (a.antigravity.loggedIn ? 'st-ok' : 'st-warn') + '">' + esc(label) + '</div>'
+      + '<div class="row"><button type="button" class="' + (a.antigravity.loggedIn ? '' : 'primary') + '" data-login="antigravity"' + (busy ? ' disabled' : '') + '>'
+      + (a.antigravity.loggedIn ? 'Re-authenticate' : (a.antigravity.installed ? 'Sign in to Antigravity' : 'Install & sign in')) + '</button></div>'
+      + renderAuthJob(state.job, 'login:antigravity');
+  } else if (step.key) {
+    body = renderKeyStep(step);
+  } else {
+    body = renderInstallStep();
+  }
+  $('stage').innerHTML = body;
+
+  // wizard footer
+  let left = stepIdx > 0 ? '<button type="button" id="btn-back"' + (busy ? ' disabled' : '') + '>Back</button>' : '<span></span>';
+  let right = '';
+  if (step.id === 'install') {
+    const ran = state.job && (state.job.kind === 'setup' || state.job.kind === 'connect');
+    if (busy) {
+      right = '<button type="button" id="btn-cancel-job">Cancel</button>';
+    } else {
+      right = '<button type="button" class="ghost" id="btn-dry">Dry run</button>'
+        + '<button type="button" class="primary" id="btn-ok">' + (ran ? 'Run again' : 'OK') + '</button>';
+    }
+  } else if (step.key) {
+    const hasDraft = Boolean((drafts[step.key] || '').trim() || (step.id === 'gemini' && (bulkDraft.trim() || Object.keys(OPT_LABELS).some((k) => (drafts[k] || '').trim()))));
+    const done = stepDone(step.id);
+    right = (!done && !hasDraft ? '<button type="button" class="ghost" id="btn-skip">Skip</button>' : '')
+      + '<button type="button" class="primary" id="btn-next"' + (busy ? ' disabled' : '') + '>' + (hasDraft ? 'Save &amp; Next' : 'Next') + '</button>';
+  } else {
+    const done = stepDone(step.id);
+    right = (!done ? '<button type="button" class="ghost" id="btn-skip"' + (busy ? ' disabled' : '') + '>Skip</button>' : '')
+      + '<button type="button" class="' + (done ? 'primary' : '') + '" id="btn-next"' + (busy ? ' disabled' : '') + '>Next</button>';
+  }
+  $('wizard-footer').innerHTML = left + '<div class="row">' + right + '</div>';
+  bindDynamic();
+}
+
+async function saveCurrentKeys() {
+  captureInputs();
+  const keys = {};
+  for (const [k, v] of Object.entries(drafts)) {
+    if (v && v.trim()) keys[k] = v.trim();
+  }
+  const bulk = bulkDraft.trim();
+  if (!Object.keys(keys).length && !bulk) return true;
+  const r = await api('/api/keys', { keys, bulk, replace: bulkReplace });
+  drafts = {};
+  bulkDraft = '';
+  state = r.state;
+  const bits = [];
+  if (r.added.length) bits.push('Saved: ' + r.added.join(', '));
+  if (r.bad.length) bits.push('Invalid: ' + r.bad.join(', '));
+  if (r.opencodeSynced) bits.push('OpenCode synced');
+  if (bits.length) toast(bits.join(' · '));
+  if (r.bad.length) return false;
+  return true;
+}
+
+function bindDynamic() {
+  if ($('btn-back')) $('btn-back').onclick = () => { captureInputs(); stepIdx = Math.max(0, stepIdx - 1); render(); };
+  if ($('btn-skip')) $('btn-skip').onclick = () => { captureInputs(); stepIdx = Math.min(WIZARD.length - 1, stepIdx + 1); render(); };
+  if ($('btn-next')) $('btn-next').onclick = async () => {
+    try {
+      if (WIZARD[stepIdx].key) {
+        const ok = await saveCurrentKeys();
+        if (!ok) { render(); return; }
+      }
+      stepIdx = Math.min(WIZARD.length - 1, stepIdx + 1);
+      render();
+    } catch (e) { toast(e.message); }
+  };
+  if ($('btn-ok')) $('btn-ok').onclick = () => api('/api/setup', { dry: false }).catch((e) => toast(e.message));
+  if ($('btn-dry')) $('btn-dry').onclick = () => api('/api/setup', { dry: true }).catch((e) => toast(e.message));
+  if ($('btn-cancel-job')) $('btn-cancel-job').onclick = () => api('/api/job/cancel', {}).catch((e) => toast(e.message));
+  if ($('btn-copy-code')) $('btn-copy-code').onclick = () => navigator.clipboard?.writeText(state.job.deviceCode).then(() => toast('Code copied'));
+  if ($('btn-send-code')) $('btn-send-code').onclick = () => {
+    const v = $('job-code-input').value.trim();
+    if (v) api('/api/job/input', { text: v }).then(() => { $('job-code-input').value = ''; }).catch((e) => toast(e.message));
+  };
+}
+
+document.addEventListener('input', (e) => {
+  if (e.target.matches('input[data-key], #bulk-keys')) {
+    captureInputs();
+    const btn = $('btn-next');
+    const step = WIZARD[stepIdx];
+    if (btn && step.key) {
+      const hasDraft = Boolean((drafts[step.key] || '').trim() || (step.id === 'gemini' && (bulkDraft.trim() || Object.keys(OPT_LABELS).some((k) => (drafts[k] || '').trim()))));
+      btn.textContent = hasDraft ? 'Save & Next' : 'Next';
+    }
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('input[data-key]') && $('btn-next')) {
+    e.preventDefault();
+    $('btn-next').click();
+  }
+});
+
 document.addEventListener('click', (e) => {
+  const tab = e.target.closest('button[data-step]');
+  if (tab && !state?.job?.running) {
+    captureInputs();
+    stepIdx = Number(tab.dataset.step);
+    render();
+    return;
+  }
   const tog = e.target.closest('button[data-toggle]');
   if (tog) {
     const inp = document.querySelector('input[data-key="' + tog.dataset.toggle + '"]');
@@ -976,49 +1080,24 @@ document.addEventListener('click', (e) => {
     return;
   }
   const login = e.target.closest('button[data-login]');
-  if (login) { api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message)); return; }
-  const sync = e.target.closest('button[data-sync]');
-  if (sync) api('/api/setup', { dry: false, only: sync.dataset.sync.split(',') }).catch((err) => toast(err.message));
+  if (login) api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message));
 });
 
-$('btn-save-keys').onclick = async () => {
-  const keys = {};
-  for (const inp of document.querySelectorAll('input[data-key]')) {
-    const v = inp.value.trim();
-    if (v) keys[inp.dataset.key] = v;
-  }
-  const bulk = $('bulk-keys').value.trim();
-  const replace = $('bulk-replace').checked;
-  if (!Object.keys(keys).length && !bulk) return toast('Paste a key first.');
-  try {
-    const r = await api('/api/keys', { keys, bulk, replace });
-    for (const inp of document.querySelectorAll('input[data-key]')) inp.value = '';
-    $('bulk-keys').value = '';
-    const bits = [];
-    if (r.added.length) bits.push('Saved: ' + r.added.join(', '));
-    if (r.same.length) bits.push('Unchanged: ' + r.same.join(', '));
-    if (r.kept.length) bits.push('Kept: ' + r.kept.join(', '));
-    if (r.bad.length) bits.push('Invalid: ' + r.bad.join(', '));
-    if (r.opencodeSynced) bits.push('OpenCode synced');
-    toast(bits.join(' · ') || 'No matching keys');
-    renderState(r.state);
-  } catch (err) { toast(err.message); }
-};
-
-$('btn-setup').onclick = () => api('/api/setup', { dry: false }).catch((e) => toast(e.message));
-$('btn-dry').onclick = () => api('/api/setup', { dry: true }).catch((e) => toast(e.message));
-$('btn-connect').onclick = () => api('/api/connect', {}).catch((e) => toast(e.message));
-$('btn-refresh').onclick = () => api('/api/state').then(renderState).catch((e) => toast(e.message));
 $('btn-open-codeg').onclick = () => api('/api/open-codeg', {}).then(() => toast('Opening Codeg…')).catch((e) => toast(e.message));
 $('btn-quit').onclick = async () => {
   try { await api('/api/quit', {}); } catch {}
   document.body.innerHTML = '<div class="wrap"><p>Installer stopped.</p></div>';
 };
 
-api('/api/state').then(renderState).catch((e) => toast(e.message));
+api('/api/state').then((s) => { state = s; render(); }).catch((e) => toast(e.message));
 const es = new EventSource('/api/events');
-es.addEventListener('state', (ev) => renderState(JSON.parse(ev.data)));
-es.addEventListener('job', (ev) => renderJob(JSON.parse(ev.data)));
+es.addEventListener('state', (ev) => { captureInputs(); state = JSON.parse(ev.data); render(); });
+es.addEventListener('job', (ev) => {
+  if (!state) return;
+  captureInputs();
+  state.job = JSON.parse(ev.data);
+  render();
+});
 </script>
 </body>
 </html>`;
