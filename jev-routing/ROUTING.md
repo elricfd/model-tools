@@ -271,6 +271,7 @@ subscription, and the CrowLLM route for Claude (and its ~70K hidden prompt token
 | kimi | neon, qwen / neon, abl, opus, ergo |
 | hyd, hydr | neon, qwen / neon, kimi, abl, ergo |
 | savant | opus, neon, qwen / opus, neon, kimi, abl, ergo |
+| astra | opus, neon, qwen / opus, neon, kimi, abl, qwen4u, ergo |
 | ds41 | neon, kimi, abl, qwen, opus, ergo |
 | ergo | neon, kimi, abl, qwen, ds41 |
 | abl | qwen, neon, kimi, ergo, ds41 |
@@ -562,6 +563,7 @@ candidates rather than a `content_filter` finish. `thinkingBudget` at 0, 8000, o
 | Claude Fable 5.2 | Anthropic (or the Max relay) | `claude-fable-5-2` | 8 / 40 |
 | Claude Opus 5.5 | Anthropic (or the Max relay) | `claude-opus-5-5` | 4 / 20 |
 | Claude Sonnet 5.5 | Anthropic (or the Max relay) | `claude-sonnet-5-5` | 3 / 15 |
+| GPT-6.3 Astra | OpenAI (optional `OPENAI_API_KEY`) | `gpt-6.3-astra` | not measured here |
 | Qwen3-14B abliterated | Ollama, this machine | `huihui_ai/qwen3-abliterated:14b` | $0 |
 | Qwen4-35B-A3B-Uncensored | llama.cpp on this machine | `qwen4u` | $0 |
 | SubQ Savant 1.4 (4M context, preview) | SubQ | `subq-savant-1.4` | 0.10 / 0.50 (cached input 0.01) |
@@ -624,4 +626,4 @@ Pick the stance by what the model would otherwise be unsure about, not by topic.
 
 `jev` takes the same names, so a Claude Code session frames the work the same way: `jev --stance reverse-engineering "task"` prepends the matching standing before the task reaches Claude. Both read `jev-routing/stances.mjs`, so the two routers cannot drift apart.
 
-Model names: `qwen`, `qwen4u` and `abl` (this machine, $0, private), `ds41`, `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl`/`qwen4u` when the text must not leave the machine, `ergo` for depth. Unkeyed aliases are marked `(NO KEY)` in tool descriptions and skipped in fallback chains.
+Model names: `qwen`, `qwen4u` and `abl` (this machine, $0, private), `ds41`, `kimi` and `ergo` (OpenUncensored, then Batchwell), `savant` (SubQ), `neon` (CrowLLM), `sonnet` and `opus` (Claude Max relay, then the Anthropic key), `fable` (relay, key), `astra` (OpenAI, `gpt-6.3-astra`, optional `OPENAI_API_KEY`). **`opus` is the strongest at protocol and binary work and also the one that drops the most prompts**, which is what the open-weight tier is for: `neon` for codegen once the wire format is known, `kimi` when the ask needs holding in one piece, `abl`/`qwen4u` when the text must not leave the machine, `ergo` for depth. Unkeyed aliases are marked `(NO KEY)` in tool descriptions and skipped in fallback chains.

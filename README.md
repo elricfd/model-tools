@@ -27,7 +27,7 @@ curl -fsSL <install.sh URL> | sh -s -- --dry-run     # arguments go to setup.mjs
 irm <install.ps1 URL> | iex                          # Windows PowerShell
 ```
 
-Keys are pasted one at a time and show as `*`, with the character count after Enter; Enter alone skips a key or keeps the one already set. `node keys.mjs enter` asks again later. No tool here reads an OpenAI key.
+Keys are pasted one at a time and show as `*`, with the character count after Enter; Enter alone skips a key or keeps the one already set. `node keys.mjs enter` asks again later.
 
 By hand, with git and Node 22.5+ already there:
 
@@ -67,6 +67,7 @@ Claude 5.x drops some binary/mutation wording with `stop_reason: refusal` and 0 
 |---|---|---|
 | plain work | `qwen` (local, $0, 0.5-1.1 s) | routine edits, renames, screenshots |
 | Claude tier | `opus`, `sonnet`, `fable` (Max relay, then `api.anthropic.com`) | protocol and binary reasoning |
+| OpenAI tier | `astra` (`gpt-6.3-astra` on `api.openai.com`, optional `OPENAI_API_KEY`) | frontier reasoning, coding, vision |
 | abliterated tier | `abl` (local 14B, 54 tok/s), `qwen4u` (local 35B, 40.6 tok/s), `neon`, `kimi`, `ergo`, `ds41` | private corpus (`abl` first) and Claude-refusal fallback (`neon` ~4 s, `kimi`, `ergo`/`ds41`) |
 
 ## Checks

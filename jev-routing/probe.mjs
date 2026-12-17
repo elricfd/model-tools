@@ -3,12 +3,13 @@
 // Sends the same prompt N times straight at the provider and prints finish_reason + length per run,
 // so a flaky route and a real refusal can be told apart. Reads keys the way council does.
 import { existsSync, readFileSync } from 'node:fs';
-import { pick as pickRoute, rows, send } from './providers.mjs';
+import { OPENAI_BASE, origin, pick as pickRoute, rows, send } from './providers.mjs';
 
 const MODELS = {
   opus: [['http://127.0.0.1:10553/v1', 'claude-opus-5-5'], ['https://api.anthropic.com/v1', 'claude-opus-5-5']],
   sonnet: [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5']],
   fable: [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2']],
+  astra: [[OPENAI_BASE, 'gpt-6.3-astra']],
   neon: [['https://crowllm.com/v1', 'gemini-4-neon']],
   abl: [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']],
   qwen4u: [['http://127.0.0.1:10561/v1', 'qwen4u']],
@@ -44,7 +45,7 @@ for (let i = 0; i < n; i++) {
   const res = await send(`${p.base}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: p.model, messages, ...(max ? { max_tokens: max } : {}), ...extra }),
+    body: JSON.stringify({ model: p.model, messages, ...(max ? (origin(p.base) === origin(OPENAI_BASE) ? { max_completion_tokens: max } : { max_tokens: max }) : {}), ...extra }),
     signal: AbortSignal.timeout(600000),
   });
   const body = await res.text();
@@ -53,7 +54,7 @@ for (let i = 0; i < n; i++) {
   const c = msg?.content;
   const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('') : '';
   const u = d?.usage || {};
-  console.log(`${i + 1}. http ${res.status} finish=${d?.choices?.[0]?.finish_reason ?? '?'} len=${text.length} out=${u.completion_tokens ?? '?'} ${Date.now() - t}ms ${JSON.stringify(text.slice(0, 120))}`);
+  console.log(`${i + 1}. http ${res.status} finish=${d?.choices?.[0]?.finish_reason ?? '?'} len=${text.length} out=${u.completion_tokens ?? '?'} ${Date.now() - t}ms ${JSON.stringify((text || msg?.refusal || '').slice(0, 120))}${msg?.refusal ? ' [refusal]' : ''}`);
   if (!d || process.env.RAW) console.log(`   raw: ${body.slice(0, 1200)}`);
   if (process.env.FULL && text) console.log(text);
 }

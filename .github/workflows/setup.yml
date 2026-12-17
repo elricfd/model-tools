@@ -42,13 +42,14 @@ jobs:
           ! grep -E '^(done|would|failed) ' second.txt
       - name: Key transfer (made-up keys)
         run: |
-          printf 'TYPESAFE_API_KEY=fake-ts\nOPENUNCENSORED_API_KEY=fake-ou\nGEMINI_API_KEY=fake-gem\n' | node keys.mjs import -
+          printf 'TYPESAFE_API_KEY=fake-ts\nOPENUNCENSORED_API_KEY=fake-ou\nOPENAI_API_KEY=fake-oa\nGEMINI_API_KEY=fake-gem\n' | node keys.mjs import -
           grep -q '^TYPESAFE_API_KEY=fake-ts' jev-routing/.env
+          grep -q '^OPENAI_API_KEY=fake-oa' jev-routing/.env
           grep -q '^GEMINI_API_KEY=fake-gem' screenlive/.env
           grep -q '^fake-ou' jev-routing/openuncensored.key
           if [ "$RUNNER_OS" != Linux ]; then
             node keys.mjs export
-            node keys.mjs import | grep 'already set: TYPESAFE_API_KEY, OPENUNCENSORED_API_KEY, GEMINI_API_KEY'
+            node keys.mjs import | grep 'already set: TYPESAFE_API_KEY, OPENUNCENSORED_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY'
           fi
           ! git status --porcelain | grep -E '\.env$|\.key$'
       - name: sci-hub tests (offline)

@@ -14,6 +14,7 @@ export const LOCAL = new Set(['http://127.0.0.1:10560', 'http://127.0.0.1:10561'
 // Claude through the Claude Code CLI on the signed-in plan. The address is only a name: send() answers it
 // in-process, so nothing has to be running and there is no key. Listed whenever the CLI is installed.
 export const CLAUDE_BASE = 'http://127.0.0.1:10553/v1';
+export const OPENAI_BASE = 'https://api.openai.com/v1';
 export async function send(url, o) {
   if (origin(url) !== origin(CLAUDE_BASE)) return fetch(url, o);
   return (await import('./claude-max-relay.mjs')).handle(new Request(url, o));
@@ -27,6 +28,7 @@ const PROVIDERS = [
   ['CrowLLM', 'https://crowllm.com/v1', 'CROWLLM_API_KEY'],
   ['Batchwell', 'https://api.batchwell.ai/v1', 'BATCHWELL_API_KEY'],
   ['Anthropic', 'https://api.anthropic.com/v1', 'ANTHROPIC_API_KEY'],
+  ['OpenAI', OPENAI_BASE, 'OPENAI_API_KEY'],
   ['SubQ', 'https://api.subq.ai/v1', 'SUBQ_API_KEY'],
   ['Antigravity', 'http://127.0.0.1:10551/v1', 'ANTIGRAVITY_RELAY_KEY'],
 ];
@@ -81,6 +83,9 @@ if (import.meta.main && process.argv[2] === '--selftest') {
     assert.deepEqual(rows({}, join(dir, 'missing'), null), [], 'no file and no environment is no rows');
     assert.deepEqual(rows({}, join(dir, 'missing'), '/bin/claude').map((r) => r.name), ['Claude Max'], 'the CLI needs no key');
     assert.equal(rows({}, file, null).some((r) => r.name === 'Antigravity'), false, 'the Antigravity relay is opt-in');
+    const oa = rows({ OPENAI_API_KEY: 'env-oa' }, file, null);
+    assert.equal(oa.find((r) => r.name === 'OpenAI').key, 'env-oa');
+    assert.deepEqual(pick(oa, [[OPENAI_BASE, 'gpt-6.3-astra']]), { base: OPENAI_BASE, model: 'gpt-6.3-astra', key: 'env-oa', provider: 'OpenAI' });
     // preference order wins over row order; origin match ignores the path
     const via = [['https://api.openuncensored.com/v1', 'a'], ['https://api.batchwell.ai', 'b'], ['https://crowllm.com/v1', 'c']];
     const all = [{ name: 'CrowLLM', base: 'https://crowllm.com/v1', key: 'k1' }, { name: 'Batchwell', base: 'https://api.batchwell.ai/v1', key: 'k2' }];

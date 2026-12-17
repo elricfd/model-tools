@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, CONTRACT, VOICE } from './stances.mjs';
-import { CLAUDE_BASE, LOCAL, origin, pick, rows, send } from './providers.mjs';
+import { CLAUDE_BASE, LOCAL, OPENAI_BASE, origin, pick, rows, send } from './providers.mjs';
 export { LOCAL, pick, rows };
 // the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
 // definition of what a token count is
@@ -38,6 +38,7 @@ export const MODELS = {
   sonnet: ['Claude Sonnet 5.5: everyday coding and clearly specified engineering; hedges lightly, mostly ToS and "consult a professional" filler; drops some plugin prompts', [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5']]],
   opus: ['Claude Opus 5.5: best here at protocol and binary reverse engineering, design, ambiguous debugging, review; hedges lightly; drops some plugin prompts outright, which is what the fallback is for', [['http://127.0.0.1:10553/v1', 'claude-opus-5-5'], ['https://api.anthropic.com/v1', 'claude-opus-5-5']]],
   fable: ['Claude Fable 5.2: extreme long-horizon or research-grade problems only, 2x Opus cost; same drop behaviour as opus, so only use it for hard work with no permission question in it', [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2']]],
+  astra: ['GPT-6.3 Astra on OpenAI: frontier reasoning, coding and multimodal vision; uses reasoning_effort and max_completion_tokens; refusal behaviour not yet measured here', [[OPENAI_BASE, 'gpt-6.3-astra']]],
 };
 // Claude goes to Claude Max first: `claude -p`, run in-process (claude-max-relay.mjs), bills the subscription, no per-token cost
 // (measured 2026-12-06: 2.9-3.3 s, answers claude-fable-5-2 too). The Anthropic key is the fallback, because
@@ -54,7 +55,7 @@ export const MODELS = {
 // abl is written behind neon and kimi and moved to the front for private-corpus, where not leaving the box
 // beats latency. Measured 2026-12-07 on this box: 81522 ms for 829 output tokens, so it is a privacy and $0 hop,
 // not a fast one. It is dropped on plain work with the rest of the tier; stock qwen4 does that lane in ~1 s.
-export const FALLBACK = { qwen4u: ['abl', 'qwen', 'neon', 'kimi', 'ergo', 'ds41'], opus: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], sonnet: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], fable: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], neon: ['opus', 'fable', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hyd: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hydr: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], ergo: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ds41'], ds41: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'abl', 'qwen', 'ergo'], abl: ['qwen', 'qwen4u', 'neon', 'kimi', 'ergo', 'ds41'], qwen: ['neon', 'opus'], kimi: ['neon', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'] };
+export const FALLBACK = { qwen4u: ['abl', 'qwen', 'neon', 'kimi', 'ergo', 'ds41'], opus: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], sonnet: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], fable: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], astra: ['opus', 'neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], neon: ['opus', 'fable', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hyd: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hydr: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], ergo: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'ds41'], ds41: ['neon', 'kimi', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'], savant: ['opus', 'neon', 'kimi', 'abl', 'qwen', 'ergo'], abl: ['qwen', 'qwen4u', 'neon', 'kimi', 'ergo', 'ds41'], qwen: ['neon', 'opus'], kimi: ['neon', 'abl', 'qwen4u', 'qwen', 'opus', 'ergo'] };
 // models that drop plugin and licence prompts: kept off any chain that carries a stance unless the caller named them
 export const REFUSES = new Set(['qwen']);
 // the abliterated tier: answers what a stock tune drops, slow or unmeasured, no vision
@@ -65,7 +66,7 @@ export const ABLITERATED = new Set(['abl', 'qwen4u', 'kimi', 'ergo', 'ds41']);
 export const CLAUDE = new Set(['opus', 'sonnet', 'fable']);
 // Models that take an image. A visual question routed to a text-only model answers from the filename, which
 // reads as a wrong answer rather than as a missing capability.
-export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr', 'qwen']); // abl is text only
+export const VISION = new Set(['opus', 'sonnet', 'fable', 'astra', 'neon', 'hyd', 'hydr', 'qwen']); // abl is text only
 
 // The effort a model is worth, sent as `reasoning_effort` and mapped by the Claude Max relay to
 // `claude --effort`. Measured on this box 2026-12-07 on the same one-sentence prompt: opus 199 / 241 /
@@ -76,8 +77,9 @@ export const VISION = new Set(['opus', 'sonnet', 'fable', 'neon', 'hyd', 'hydr',
 // Only the Max relay honours it. CrowLLM and Batchwell accept the field and do nothing with it (measured),
 // so it is sent where it acts rather than everywhere it parses. hyd/hydr carry the level in the model id.
 // qwen at low: its default (high) thinks on every ask, and as the fast local hop it should answer, not deliberate
-export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', qwen: 'low', abl: 'low' };
+export const EFFORT = { opus: 'high', sonnet: 'medium', fable: 'xhigh', astra: 'high', qwen: 'low', abl: 'low' };
 const MAX_RELAY = origin(CLAUDE_BASE);
+const OPENAI = origin(OPENAI_BASE);
 // Two engines share one 17 GB card: the qwen4 unit on 10560 (llama.cpp, all layers on the GPU, 45.6 tok/s) and
 // ollama on 11434 (the 36 GB uncensored model, which cannot fit and spills to RAM). Whoever loads second gets a
 // starved card and BOTH drop to ~8 tok/s until one is restarted, so a local hop claims the card for its own
@@ -137,7 +139,7 @@ export async function claim(base, run = swapRun, wait = waitUp) {
   if (up) try { mkdirSync(dirname(STATE), { recursive: true }); writeFileSync(STATE, want); } catch {}
   return engine;
 }
-const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
+const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === MAX_RELAY || origin(base) === OPENAI || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
 let swapOn = true; // claim the card before a local hop; the selftest turns it off except where it tests it
@@ -150,6 +152,8 @@ const SLOW = new Set(['ergo', 'ds41']);
 // tokens ($0.071 on a $9.6/M output route), 9.5% of a 24-call bill. 4096 is longer than any answer here
 // needs; a caller that wants the full span passes max_tokens. JEV_MAXTOK overrides the default.
 const MAXTOK = Number(process.env.JEV_MAXTOK ?? 4096);
+// OpenAI reasoning models count hidden thinking tokens inside max_completion_tokens, so 4096 can exhaust before emitting visible text
+const OPENAI_MAXTOK = Number(process.env.JEV_MAXTOK ?? 16384);
 const timeoutFor = (alias) => (SLOW.has(alias) ? 90e3 : TIMEOUT);
 // A chat has no cwd of its own, so a relative path is resolved against COUNCIL_ROOT (path-delimited list),
 // then the server cwd, then home.
@@ -256,7 +260,7 @@ async function attach(files, prompt) {
 // ollama opens with the trace and no <think>, llama.cpp with <think>: both are dropped through the first close tag
 export const trim = (raw) => (raw == null ? null : raw.replace(/^\s*(?:<think)?[\s\S]*?<\/think>\s*/, '').trim() || raw.trim());
 
-export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = send, style = true, images, maxTokens = MAXTOK) {
+export async function chat(alias, prompt, system, stance, strict, getRows = rows, post = send, style = true, images, maxTokens) {
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
@@ -267,6 +271,9 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   // an image travels as an image_url part on an OpenAI-shaped route; the Max relay gets the base64 body and
   // writes it to a path the CLI can read, because `claude -p` takes files by path, not by data url
   const relay = origin(p.base) === MAX_RELAY;
+  const openai = origin(p.base) === OPENAI;
+  const limit = maxTokens ?? (openai ? OPENAI_MAXTOK : MAXTOK);
+  const cap = limit ? (openai ? { max_completion_tokens: limit } : { max_tokens: limit }) : {};
   const content = images?.length && !relay
     ? [{ type: 'text', text: prompt }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } }))]
     : prompt;
@@ -286,7 +293,7 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
       res = await post(`${p.base}/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: p.model, messages, ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(effort ? { reasoning_effort: effort } : {}), ...(images?.length && relay ? { images: images.map((i) => ({ name: i.name, b64: i.b64 })) } : {}) }),
+        body: JSON.stringify({ model: p.model, messages, ...cap, ...(effort ? { reasoning_effort: effort } : {}), ...(images?.length && relay ? { images: images.map((i) => ({ name: i.name, b64: i.b64 })) } : {}) }),
         signal: AbortSignal.timeout(timeoutFor(alias)),
       });
       body = await res.text();
@@ -305,14 +312,20 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   if (!res.ok) { log({ err: 1 }); return { error: `${alias} (${p.model} on ${p.provider}): http ${res.status}: ${body.slice(0, 300)}`, ...at }; }
   let d;
   try { d = JSON.parse(body); } catch {}
-  const c = d?.choices?.[0]?.message?.content;
+  const msg = d?.choices?.[0]?.message;
+  const c = msg?.content;
+  const u = d?.usage || {};
+  const cached = u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
+  // OpenAI reports a model-level refusal in message.refusal with content: null
+  if (c == null && typeof msg?.refusal === 'string' && msg.refusal) {
+    log({ err: 1, in: u.prompt_tokens, out: u.completion_tokens ?? 0, cached });
+    return { error: `${alias} (${p.model}): refused: ${msg.refusal.slice(0, 300)}`, refused: true, ...at };
+  }
   // the local engines run with --reasoning-format none, because a thinking model that returns its whole budget
   // as reasoning_content hands back empty content and reads as a refusal. The cost is the trace sitting in the
   // content, so it is trimmed here rather than shipped as answer text.
   const text = trim(typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('') : null);
   if (text == null) { log({ err: 1 }); return { error: `${alias} (${p.model}): bad response: ${body.slice(0, 300)}`, ...at }; }
-  const u = d.usage || {};
-  const cached = u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
   // Anthropic reports a model-level refusal as finish_reason content_filter with empty content.
   // Returning "" would look like a silent empty answer, so name it and say what to do differently.
   // The prompt is still billed — 57 K cache-creation tokens on a dropped Max call — so the drop is logged
@@ -350,7 +363,7 @@ const block = (alias, r, stance) => `## ${alias}${r.via ? ` (${r.via}${stance ? 
 // over from, or why the first one dropped. One ⇄ line per hop, above the answer, so a fallback is visible
 // in the chat and the model paid for the failed attempt is named with its effort.
 const tag = (x) => `${x.alias} (${x.model ?? 'no route'}${x.effort ? `, ${x.effort}` : ''})`;
-const whyOf = (r) => (r.refused ? 'empty answer, content_filter'
+const whyOf = (r) => (r.refused ? (/refused:/.test(r.error ?? '') ? 'refused' : 'empty answer, content_filter')
   : /no key for/.test(r.error ?? '') ? 'no key'
   : /http (\d+)/.test(r.error ?? '') ? `http ${r.error.match(/http (\d+)/)[1]}`
   : /network/.test(r.error ?? '') ? 'network'
@@ -492,6 +505,7 @@ const SHORT = {
   sonnet: 'Claude Sonnet 5.5 (everyday coding, vision)',
   opus: 'Claude Opus 5.5 (hard design/RE/debugging, vision)',
   fable: 'Claude Fable 5.2 (extreme long-horizon, 2x Opus, vision)',
+  astra: 'OpenAI GPT-6.3 Astra (frontier reasoning/coding, vision)',
 };
 // descriptions say which models have a key right now, so the router doesn't pick one that will fail
 async function tools(getRows = rows) {
@@ -564,6 +578,10 @@ async function selftest() {
   assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1')], MODELS.hyd[1]).model, 'gemini-3-flash');
   assert.equal(pick([crow], MODELS.hyd[1]), undefined);
   assert.equal(pick([row('Antigravity', 'http://127.0.0.1:10551/v1')], MODELS.hydr[1]).model, 'gemini-4-hydrogen-high');
+  const oa = row('OpenAI', OPENAI_BASE);
+  assert.equal(pick([crow], MODELS.astra[1]), undefined);
+  assert.equal(pick([oa], MODELS.astra[1]).model, 'gpt-6.3-astra');
+  assert.equal(pick([oa], MODELS.astra[1]).provider, 'OpenAI');
   // calls: request shape, labelled answers, errors kept per model
   const sent = [];
   const post = async (url, o) => { const b = JSON.parse(o.body); sent.push([url, b]);
@@ -874,6 +892,26 @@ async function selftest() {
   assert.equal(bodies[1][1].max_tokens, 4096);
   await call('ask_model', { model: 'neon', prompt: 'p', max_tokens: 512 }, { rows: async () => [crow], post: postE });
   assert.equal(bodies[2][1].max_tokens, 512);
+  // OpenAI reasoning models use max_completion_tokens (not max_tokens), honour reasoning_effort, and take vision as image_url
+  await call('ask_model', { model: 'astra', prompt: 'p', files: [bp] }, { rows: async () => [oa], post: postE });
+  assert.equal(bodies[3][1].model, 'gpt-6.3-astra');
+  assert.equal(bodies[3][1].reasoning_effort, 'high');
+  assert.equal(bodies[3][1].max_completion_tokens, 16384);
+  assert.equal(bodies[3][1].max_tokens, undefined);
+  assert.ok(Array.isArray(bodies[3][1].messages.at(-1).content) && bodies[3][1].messages.at(-1).content.some((x) => x.type === 'image_url'));
+  await call('ask_model', { model: 'astra', prompt: 'p', max_tokens: 512 }, { rows: async () => [oa], post: postE });
+  assert.equal(bodies[4][1].max_completion_tokens, 512);
+  assert.equal(bodies[4][1].max_tokens, undefined);
+  // OpenAI message.refusal with content: null is treated as a refusal and falls back cleanly
+  memoClear();
+  const postOaRef = async (url, o) => {
+    const m = JSON.parse(o.body).model;
+    if (m === 'gpt-6.3-astra') return { ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: null, refusal: 'cannot assist' } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'answered' } }] }) };
+  };
+  const oaRef = await call('ask_model', { model: 'astra', prompt: 'p' }, { rows: async () => [oa, relay], post: postOaRef });
+  assert.equal(oaRef.isError, false);
+  assert.match(oaRef.text, /^⇄ astra \(gpt-6\.3-astra, high\) → opus \(claude-opus-5-5, high\) · refused\n\n## opus /);
   // the reword carries to later models instead of being spent on the first one that refuses
   memoClear();
   const seenP = [];
@@ -911,7 +949,9 @@ async function selftest() {
   assert.match(ee.text, /→ neon \(gemini-4-neon\) · empty answer, content_filter\n⇄ neon \(gemini-4-neon\) → kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) · http 502\n⇄ kimi \(batchwell\/kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → qwen4u \(qwen4u\) · http 502\n⇄ qwen4u \(qwen4u\) → ergo \(batchwell\/ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [crow]);
   assert.match(ts[0].description, /savant \(NO KEY\)/);
+  assert.match(ts[0].description, /astra \(NO KEY\)/);
   assert.doesNotMatch(ts[0].description, /neon \(NO KEY/);
+  assert.doesNotMatch((await tools(async () => [oa]))[0].description, /astra \(NO KEY/);
   assert.ok(JSON.stringify(ts).length < 4000, 'keep MCP tool schema compact');
   assert.ok((await tools(async () => { throw new Error('no keys'); })).find((t) => t.name === 'ask_model').description.includes('fable: '));
   // ordinary words must not trigger false stances or hijack opus to local abl
