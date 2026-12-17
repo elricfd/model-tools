@@ -154,8 +154,8 @@ async function selftest() {
   try {
     for (const d of DIRS) { mkdirSync(join(repo, d)); copyFileSync(join(REPO, d, '.env.example'), join(repo, d, '.env.example')); }
     const env = (d) => parseEnv(read(join(repo, d, '.env')));
-    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nCROWLLM_API_KEY=two words\r\nPATH=/evil\r\n';
-    assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: ['CROWLLM_API_KEY'] });
+    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nANTHROPIC_API_KEY=two words\r\nPATH=/evil\r\n';
+    assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: ['ANTHROPIC_API_KEY'] });
     if (!WIN) assert.equal(statSync(join(repo, 'jev-routing/.env')).mode & 0o777, 0o600);
     assert.ok(env('jev-routing').TYPESAFE_API_KEY === 't1' && env('jev-routing').OPENAI_API_KEY === 'o1' && env('screenlive').GEMINI_API_KEY === 'g1' && !('PATH' in env('jev-routing')) && 'PROJECT_DIR' in env('screenlive'));
     assert.deepEqual(importKeys(note, { repo }).same, ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']);

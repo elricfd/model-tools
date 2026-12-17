@@ -46,7 +46,7 @@ Claude 5.x drops some binary/mutation wording with `stop_reason: refusal`; `coun
 | plain work | `qwen` (local, $0) | routine edits, renames, screenshots |
 | Claude tier | `opus`, `sonnet`, `fable` (Max relay, then Anthropic API) | protocol and binary reasoning |
 | OpenAI tier | `astra` (`gpt-6.3-astra`, optional `OPENAI_API_KEY`) | frontier reasoning, coding, vision |
-| abliterated tier | `abl`, `qwen4u`, `neon`, `kimi`, `ergo`, `ds41` | private corpus and refusal fallback |
+| abliterated tier | `abl`, `qwen4u`, `kimi`, `ergo`, `ds41` | private corpus and refusal fallback |
 
 ## Checks
 

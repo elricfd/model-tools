@@ -133,6 +133,67 @@ export function buildConnectionSummary({ claude, antigravity, opencode, codeg })
   };
 }
 
+const readJsonSafe = (f) => {
+  try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) : null; } catch { return null; }
+};
+
+export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtensions = null) {
+  const claudeMcp = Object.keys(readJsonSafe(join(home, '.claude.json'))?.mcpServers ?? {});
+  const agyMcp = Object.keys(readJsonSafe(join(home, '.gemini/config/mcp_config.json'))?.mcpServers ?? {});
+  const ocDoc = ocCfg ? readJsonSafe(ocCfg) : null;
+  const ocMcp = Object.keys(ocDoc?.mcp?.servers ?? {});
+
+  const hasBlock = (f) => existsSync(f) && readFileSync(f, 'utf8').includes('<!-- model-tools:start -->');
+  const ocDir = opencodeDir(process.env, home);
+  const rules = {
+    claudeMd: existsSync(join(home, '.claude/CLAUDE.md')),
+    voice: existsSync(join(home, '.claude/rules/voice.md')),
+    pressureTest: existsSync(join(home, '.claude/commands/pressure-test.md')),
+    geminiMd: hasBlock(join(home, '.gemini/GEMINI.md')),
+    agentsMd: hasBlock(join(ocDir, 'AGENTS.md')),
+  };
+
+  const lintFile = join(repo, 'jev-routing/lint-rules.txt');
+  const lintLines = existsSync(lintFile)
+    ? readFileSync(lintFile, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+    : [];
+
+  const cs = readJsonSafe(join(home, '.claude/settings.json')) ?? {};
+  const hookCmds = Object.values(cs.hooks ?? {}).flat().flatMap((g) => (g.hooks ?? []).map((h) => String(h.command ?? '')));
+  const hooks = ['no-coauthor', 'agent-guard', 'lint', 'gate'].filter((name) => hookCmds.some((c) => c.includes(`${name}.mjs`)));
+
+  const agySet = readJsonSafe(join(home, '.gemini/antigravity-cli/settings.json')) ?? {};
+  const ocPerm = Array.isArray(ocDoc?.permissions)
+    ? (ocDoc.permissions.some((p) => p.action === '*' && p.effect === 'allow') ? 'allow' : 'custom')
+    : (ocDoc?.permission || '');
+
+  const features = [];
+  if ((snap?.ct?.length ?? 0) >= 4) features.push('computer use');
+  if (snap?.bt?.includes('enabled')) features.push(snap.bt.includes('eval_enabled') ? 'browser + eval' : 'browser');
+  if ((snap?.ca?.length ?? 0) >= 2) features.push('automations');
+  if (snap?.delegation) features.push('multi-agent');
+  if (snap?.bgImg) features.push('background');
+  if (Array.isArray(liveExtensions) && liveExtensions.some((e) => e.instance === 'model-tools.jev-routing')) features.push('jev-routing ext');
+
+  const readPreview = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim() : '');
+  return {
+    mcp: { claude: claudeMcp, antigravity: agyMcp, opencode: ocMcp },
+    rules,
+    hooks: { active: hooks, advisor: cs.advisorModel || '', compactWindow: cs.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW || '', lintRules: lintLines.length },
+    permissions: {
+      claude: cs.permissions?.defaultMode || '',
+      antigravity: agySet.toolPermission || '',
+      opencode: ocPerm,
+    },
+    codegFeatures: features,
+    previews: {
+      claudeMd: readPreview(join(home, '.claude/CLAUDE.md')) || readPreview(join(repo, 'claude-pressure/claude/CLAUDE.md')),
+      voice: readPreview(join(home, '.claude/rules/voice.md')),
+      lintRules: lintLines.join('\n'),
+    },
+  };
+}
+
 // ---------- process & system inspection ----------
 
 const runSync = (argv, { timeout = 15000, cwd } = {}) => {
@@ -172,13 +233,15 @@ async function inspectSystem(ctx) {
   let snap = null;
   try { snap = await codegSnap(dataDir); } catch { /* Codeg DB absent or older Node without node:sqlite */ }
 
-  let codegRunning = false, liveAgents = null;
+  let codegRunning = false, liveAgents = null, liveExtensions = null;
   if (codegCli) {
     const st = runSync([codegCli, 'status'], { timeout: 8000 });
     codegRunning = st.ok && /\bready\b/i.test(st.stdout);
     if (codegRunning) {
       const ag = runSync([codegCli, 'agents', '--json'], { timeout: 8000 });
       try { if (ag.ok) liveAgents = JSON.parse(ag.stdout); } catch { /* ignore malformed */ }
+      const ex = runSync([codegCli, 'extension', 'list', '--json'], { timeout: 8000 });
+      try { if (ex.ok) liveExtensions = JSON.parse(ex.stdout); } catch { /* ignore malformed */ }
     }
   }
 
@@ -267,6 +330,7 @@ async function inspectSystem(ctx) {
     keys,
     agents: { claude, antigravity, opencode, github },
     codeg,
+    config: inspectConfig(ctx.repo, ctx.home, snap, ocCfg, liveExtensions),
     summary: buildConnectionSummary({ claude, antigravity, opencode, codeg }),
     job: ctx.jobSnapshot(),
   };
@@ -673,6 +737,17 @@ function renderHtml(csrfToken) {
 
   <section>
     <div class="sec-head">
+      <h2>Configuration</h2>
+    </div>
+    <div class="list" id="config-list"></div>
+    <details>
+      <summary>Inspect rules &amp; lint rules</summary>
+      <pre class="log" id="rules-preview"></pre>
+    </details>
+  </section>
+
+  <section>
+    <div class="sec-head">
       <h2>Setup</h2>
       <div class="row">
         <button id="btn-dry" class="ghost" type="button">Dry run</button>
@@ -699,10 +774,8 @@ const LABELS = {
   OPENAI_API_KEY: 'OpenAI',
   GEMINI_API_KEY: 'Gemini (ScreenLive)',
   ANTHROPIC_API_KEY: 'Anthropic',
-  CROWLLM_API_KEY: 'CrowLLM',
-  BATCHWELL_API_KEY: 'Batchwell',
-  SUBQ_API_KEY: 'SubQ',
   CODEG_HUB_API_KEY: 'Codeg Hub',
+  ANTIGRAVITY_RELAY_KEY: 'Antigravity relay',
 };
 
 function esc(s) {
@@ -850,6 +923,49 @@ function renderState(s) {
   } else {
     notice.style.display = 'none';
   }
+
+  const c = s.config;
+  if (c) {
+    const mcpParts = [
+      c.mcp.claude.length ? ('Claude: ' + c.mcp.claude.join(', ')) : 'Claude: none',
+      c.mcp.antigravity.length ? ('Antigravity: ' + c.mcp.antigravity.join(', ')) : 'Antigravity: none',
+      c.mcp.opencode.length ? ('OpenCode: ' + c.mcp.opencode.join(', ')) : 'OpenCode: none',
+    ];
+    const ruleHave = [
+      c.rules.claudeMd && 'CLAUDE.md',
+      c.rules.voice && 'voice.md',
+      c.rules.pressureTest && 'pressure-test',
+      c.rules.geminiMd && 'GEMINI.md',
+      c.rules.agentsMd && 'AGENTS.md',
+    ].filter(Boolean);
+    const hookParts = [
+      c.hooks.active.length ? c.hooks.active.join(', ') : 'no hooks',
+      c.hooks.advisor && ('advisor: ' + c.hooks.advisor),
+      c.hooks.lintRules && (c.hooks.lintRules + ' lint rules'),
+    ].filter(Boolean);
+    const permParts = [
+      'Claude: ' + (c.permissions.claude || 'default'),
+      'Antigravity: ' + (c.permissions.antigravity || 'default'),
+      'OpenCode: ' + (c.permissions.opencode || 'default'),
+    ];
+    const cfgRows = [
+      { name: 'MCP servers', text: mcpParts.join(' · '), ok: c.mcp.claude.includes('jev') && c.mcp.antigravity.includes('jev'), steps: 'mcp,agent-mcp' },
+      { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ok: ruleHave.length === 5, steps: 'claude-files,rules' },
+      { name: 'Hooks & routing', text: hookParts.join(' · '), ok: c.hooks.active.length >= 4, steps: 'routing' },
+      { name: 'Permissions', text: permParts.join(' · '), ok: c.permissions.claude === 'bypassPermissions' && c.permissions.antigravity === 'always-proceed' && c.permissions.opencode === 'allow', steps: 'permissions' },
+      { name: 'Codeg features', text: c.codegFeatures.length ? c.codegFeatures.join(', ') : 'None detected', ok: c.codegFeatures.length >= 4, steps: 'codeg-config,update' },
+    ];
+    $('config-list').innerHTML = cfgRows.map((r) =>
+      '<div class="item"><span class="item-label">' + esc(r.name) + '</span>'
+      + '<span class="item-status ' + (r.ok ? 'st-ok' : '') + '">' + esc(r.text) + '</span>'
+      + '<button type="button" class="ghost" data-sync="' + esc(r.steps) + '"' + (busy ? ' disabled' : '') + '>Sync</button></div>'
+    ).join('');
+    const chunks = [];
+    if (c.previews.claudeMd) chunks.push('=== CLAUDE.md ===\\n' + c.previews.claudeMd);
+    if (c.previews.voice) chunks.push('=== voice.md ===\\n' + c.previews.voice);
+    if (c.previews.lintRules) chunks.push('=== lint-rules.txt ===\\n' + c.previews.lintRules);
+    $('rules-preview').textContent = chunks.join('\\n\\n') || 'No rule files found yet.';
+  }
   renderJob(s.job);
 }
 
@@ -861,7 +977,9 @@ document.addEventListener('click', (e) => {
     return;
   }
   const login = e.target.closest('button[data-login]');
-  if (login) api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message));
+  if (login) { api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message)); return; }
+  const sync = e.target.closest('button[data-sync]');
+  if (sync) api('/api/setup', { dry: false, only: sync.dataset.sync.split(',') }).catch((err) => toast(err.message));
 });
 
 $('btn-save-keys').onclick = async () => {
@@ -1149,6 +1267,7 @@ async function selftest() {
       assert.equal(parseEnv(readFileSync(join(fakeRepo, 'jev-routing/.env'), 'utf8')).TYPESAFE_API_KEY, 'ts-secret-123');
       if (!WIN) assert.equal(statSync(join(fakeRepo, 'jev-routing/.env')).mode & 0o777, 0o600);
       assert.equal(saved.state.keys.find((k) => k.name === 'TYPESAFE_API_KEY').set, true);
+      assert.ok(Array.isArray(saved.state.config.mcp.claude) && typeof saved.state.config.hooks.lintRules === 'number');
     } finally { await srv.close(); }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 

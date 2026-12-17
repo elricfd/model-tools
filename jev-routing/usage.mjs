@@ -10,7 +10,7 @@
 //     with resets_at. The same token api.anthropic.com/v1/messages rejects with 429 rate_limit_error.
 //   daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota -> 11 buckets, one per Gemini model,
 //     remainingFraction 0.985 with a 12:00Z reset.
-// Batchwell, CrowLLM and SubQ publish no limit endpoint, so their rows are token counts with no ceiling.
+// OpenUncensored publishes no limit endpoint, so its rows are token counts with no ceiling.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -56,8 +56,7 @@ export function load(file) {
   return text.split('\n').filter((l) => l.trim()).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 }
 
-// per model, not per alias: ds41 answers from Batchwell or CrowLLM depending on the day, and the two are
-// different ceilings. Errors are kept so a model that fails 20 times is not mistaken for one that is cheap.
+// per model, not per alias: an alias can change model over time. Errors are kept so a model that fails 20 times is not mistaken for one that is cheap.
 export function agg(rows) {
   const by = new Map();
   for (const r of rows) {
@@ -152,8 +151,8 @@ export function render(rows, lim, { now = Date.now(), ledger = LEDGER } = {}) {
 
 async function selftest() {
   const tmp = join(process.env.TMPDIR ?? '/tmp', `usage-selftest-${process.pid}.jsonl`);
-  record({ t: Date.now(), alias: 'ds41', model: 'batchwell/deepseek-v4.1-flash-uncensored', provider: 'Batchwell', in: 100, out: 20 }, tmp);
-  record({ t: Date.now(), alias: 'ds41', model: 'batchwell/deepseek-v4.1-flash-uncensored', provider: 'Batchwell', in: 50, out: 10, err: 1 }, tmp);
+  record({ t: Date.now(), alias: 'ds41', model: 'deepseek-v4.1-flash-1214-uncensored', provider: 'OpenUncensored', in: 100, out: 20 }, tmp);
+  record({ t: Date.now(), alias: 'ds41', model: 'deepseek-v4.1-flash-1214-uncensored', provider: 'OpenUncensored', in: 50, out: 10, err: 1 }, tmp);
   record({ t: Date.now(), alias: 'opus', model: 'claude-opus-5-5', provider: 'Claude Max', in: 2, out: 400, cached: 40_000 }, tmp);
   appendFileSync(tmp, 'half a line, no json\n');
   const rows = agg(load(tmp));
@@ -161,7 +160,7 @@ async function selftest() {
   const ds = rows.find((r) => r.alias === 'ds41');
   // the errored call is counted, and the prompt it spent before failing is priced with the rest
   assert.deepEqual([ds.calls, ds.err, ds.in, ds.out], [2, 1, 150, 30]);
-  assert.deepEqual([ds.model, ds.provider], ['batchwell/deepseek-v4.1-flash-uncensored', 'Batchwell']);
+  assert.deepEqual([ds.model, ds.provider], ['deepseek-v4.1-flash-1214-uncensored', 'OpenUncensored']);
   assert.equal(rows.find((r) => r.alias === 'opus').cached, 40_000);
   assert.equal(load(join(process.env.TMPDIR ?? '/tmp', 'usage-selftest-nope.jsonl')).length, 0, 'a missing ledger is empty, not a throw');
   // sorted by spend, so the model that costs the most is the first row

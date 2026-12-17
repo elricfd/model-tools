@@ -10,15 +10,14 @@ const MODELS = {
   sonnet: [['http://127.0.0.1:10553/v1', 'claude-sonnet-5-5'], ['https://api.anthropic.com/v1', 'claude-sonnet-5-5']],
   fable: [['http://127.0.0.1:10553/v1', 'claude-fable-5-2'], ['https://api.anthropic.com/v1', 'claude-fable-5-2']],
   astra: [[OPENAI_BASE, 'gpt-6.3-astra']],
-  neon: [['https://crowllm.com/v1', 'gemini-4-neon']],
   abl: [['http://127.0.0.1:11434/v1', 'huihui_ai/qwen3-abliterated:14b']],
   qwen4u: [['http://127.0.0.1:10561/v1', 'qwen4u']],
   qwen: [['http://127.0.0.1:10560/v1', 'qwen4']],
-  kimi: [['https://api.openuncensored.com/v1', 'kimi-k3.1-pro-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/kimi-k3.1-pro-uncensored']],
-  ergo: [['https://api.openuncensored.com/v1', 'ergo-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/ergo-uncensored']],
+  kimi: [['https://api.openuncensored.com/v1', 'kimi-k3.1-pro-uncensored']],
+  ergo: [['https://api.openuncensored.com/v1', 'ergo-uncensored']],
   hyd: [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']],
   hydr: [['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']],
-  ds41: [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1214-uncensored'], ['https://api.batchwell.ai/v1', 'batchwell/deepseek-v4.1-flash-uncensored'], ['https://crowllm.com/v1', 'deepseek-v4.1-flash-1017']],
+  ds41: [['https://api.openuncensored.com/v1', 'deepseek-v4.1-flash-1214-uncensored']],
 };
 // a local server is this machine: no key. via narrows to the routes from the idx-th on
 const pick = (via, idx = 0) => pickRoute(rows(), idx ? via.slice(idx) : via);

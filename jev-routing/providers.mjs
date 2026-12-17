@@ -25,11 +25,8 @@ export async function send(url, o) {
 // It defaults to `--key local`, so ANTIGRAVITY_RELAY_KEY=local.
 const PROVIDERS = [
   ['OpenUncensored', 'https://api.openuncensored.com/v1', 'OPENUNCENSORED_API_KEY'],
-  ['CrowLLM', 'https://crowllm.com/v1', 'CROWLLM_API_KEY'],
-  ['Batchwell', 'https://api.batchwell.ai/v1', 'BATCHWELL_API_KEY'],
   ['Anthropic', 'https://api.anthropic.com/v1', 'ANTHROPIC_API_KEY'],
   ['OpenAI', OPENAI_BASE, 'OPENAI_API_KEY'],
-  ['SubQ', 'https://api.subq.ai/v1', 'SUBQ_API_KEY'],
   ['Antigravity', 'http://127.0.0.1:10551/v1', 'ANTIGRAVITY_RELAY_KEY'],
 ];
 
@@ -74,12 +71,12 @@ if (import.meta.main && process.argv[2] === '--selftest') {
     { A: '1', B: 'two words', C: 'q', D: '3', E: '', F: '6' });
   const dir = mkdtempSync(join(tmpdir(), 'providers-'));
   const file = join(dir, '.env');
-  writeFileSync(file, 'CROWLLM_API_KEY=from-file\nBATCHWELL_API_KEY=file-bw\nSUBQ_API_KEY=\n');
+  writeFileSync(file, 'OPENUNCENSORED_API_KEY=from-file\nANTHROPIC_API_KEY=file-ant\nOPENAI_API_KEY=\n');
   try {
-    const rs = rows({ BATCHWELL_API_KEY: 'env-bw' }, file, null);
-    assert.equal(rs.find((r) => r.name === 'Batchwell').key, 'env-bw', 'environment wins over the file');
-    assert.equal(rs.find((r) => r.name === 'CrowLLM').key, 'from-file');
-    assert.deepEqual(rs.map((r) => r.name), ['CrowLLM', 'Batchwell'], 'blank and absent keys are skipped');
+    const rs = rows({ ANTHROPIC_API_KEY: 'env-ant' }, file, null);
+    assert.equal(rs.find((r) => r.name === 'Anthropic').key, 'env-ant', 'environment wins over the file');
+    assert.equal(rs.find((r) => r.name === 'OpenUncensored').key, 'from-file');
+    assert.deepEqual(rs.map((r) => r.name), ['OpenUncensored', 'Anthropic'], 'blank and absent keys are skipped');
     assert.deepEqual(rows({}, join(dir, 'missing'), null), [], 'no file and no environment is no rows');
     assert.deepEqual(rows({}, join(dir, 'missing'), '/bin/claude').map((r) => r.name), ['Claude Max'], 'the CLI needs no key');
     assert.equal(rows({}, file, null).some((r) => r.name === 'Antigravity'), false, 'the Antigravity relay is opt-in');
@@ -87,9 +84,9 @@ if (import.meta.main && process.argv[2] === '--selftest') {
     assert.equal(oa.find((r) => r.name === 'OpenAI').key, 'env-oa');
     assert.deepEqual(pick(oa, [[OPENAI_BASE, 'gpt-6.3-astra']]), { base: OPENAI_BASE, model: 'gpt-6.3-astra', key: 'env-oa', provider: 'OpenAI' });
     // preference order wins over row order; origin match ignores the path
-    const via = [['https://api.openuncensored.com/v1', 'a'], ['https://api.batchwell.ai', 'b'], ['https://crowllm.com/v1', 'c']];
-    const all = [{ name: 'CrowLLM', base: 'https://crowllm.com/v1', key: 'k1' }, { name: 'Batchwell', base: 'https://api.batchwell.ai/v1', key: 'k2' }];
-    assert.deepEqual(pick(all, via), { base: 'https://api.batchwell.ai', model: 'b', key: 'k2', provider: 'Batchwell' });
+    const via = [['http://127.0.0.1:10553/v1', 'a'], ['https://api.anthropic.com', 'b'], ['https://api.openuncensored.com/v1', 'c']];
+    const all = [{ name: 'OpenUncensored', base: 'https://api.openuncensored.com/v1', key: 'k1' }, { name: 'Anthropic', base: 'https://api.anthropic.com/v1', key: 'k2' }];
+    assert.deepEqual(pick(all, via), { base: 'https://api.anthropic.com', model: 'b', key: 'k2', provider: 'Anthropic' });
     assert.equal(pick([], via), undefined);
     // a local origin is keyless, even with no rows
     assert.deepEqual(pick([], [['http://127.0.0.1:10561/v1', 'q']]), { base: 'http://127.0.0.1:10561/v1', model: 'q', key: 'local', provider: 'local' });
