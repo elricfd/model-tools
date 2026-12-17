@@ -16,10 +16,24 @@ Routing, local inference and workstation setup for one operator on one machine. 
 
 ## Setup
 
-Needs git and Node 20.11+ (22.5+ for `codeg-config`); Rust and Python 3 are optional.
+One line, run in a terminal on the new machine. `install.sh` (macOS, Fedora) and `install.ps1` (Windows) install whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, the ScreenLive build packages on Fedora, the C++ build tools on Windows), clone this repo into `~/Documents/Github/model-tools` (`MODEL_TOOLS_DIR` overrides; the repo is private, so the GitHub CLI signs in through the browser), ask for each API key, run `node setup.mjs`, then sign in Claude Code. sudo (macOS: only for a Homebrew install) and Windows' allow-changes prompts appear along the way.
+
+```sh
+curl -fsSL <install.sh URL> | sh                     # macOS, Fedora
+curl -fsSL <install.sh URL> | sh -s -- --dry-run     # arguments go to setup.mjs
+```
+
+```powershell
+irm <install.ps1 URL> | iex                          # Windows PowerShell
+```
+
+Keys are pasted one at a time and show as `*`, with the character count after Enter; Enter alone skips a key or keeps the one already set. `node keys.mjs enter` asks again later. No tool here reads an OpenAI key.
+
+By hand, with git and Node 22.5+ already there:
 
 ```sh
 git clone <this repo> && cd model-tools
+node keys.mjs enter
 node setup.mjs --dry-run
 node setup.mjs
 ```
@@ -38,7 +52,7 @@ Agent steps:
 - `codeg-hub`: one Codeg holds every chat. On the Fedora desktop (the hub) it sets Codeg's Web Service to `127.0.0.1:3080` with auto-start, publishes it on the tailnet with `tailscale serve`, starts Codeg at login, and makes `CODEG_HUB_API_KEY` in `jev-routing/.env`. On the other machines, after `node keys.mjs import`, it adds the hub as a remote workspace (status bar menu > Open remote workspace). The hub is offline while that PC runs Windows.
 - `update`: builds the `codeg-jev-routing` extension and installs it into Codeg, opening Codeg first if it is closed (`codeg-config` before it needs Codeg closed); each time Codeg opens, the extension starts one `update.mjs` check. Then removes the old six-hourly job if present. Without Codeg, `node update.mjs --install` schedules the check instead.
 
-Manual steps: API keys (`node keys.mjs import` or `.env`), `claude auth login`, Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants.
+Manual steps (the one-line install covers the first two): API keys (`node keys.mjs enter`, `node keys.mjs import` or `.env`), `claude auth login`, Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants.
 
 ### Moving API keys
 
