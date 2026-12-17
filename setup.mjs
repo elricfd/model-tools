@@ -59,15 +59,21 @@ const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
 // 300k instead of the 1M window. The advisor needs feature-flag fetching, and fetching also syncs every claude.ai
 // plugin and skill into the terminal (36 MCP servers, 38.3k tokens before the first prompt against 26.2k with sync
 // off and the unused connectors denied), so sync is off and only the connectors CLAUDE.md names stay
+const hookCmd = (...p) => `node "${join(...p).replace(/\\/g, '/')}"`;
 const UNUSED_CONNECTORS = ['Claude Docs', 'Microsoft 365', 'Google Drive', 'Google Docs', 'Google Slides', 'Clinical Trials', 'Open Targets', 'bioRxiv', 'Vital Care Finder'];
 const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncClaudeAiSkills: false, deniedMcpServers: UNUSED_CONNECTORS.map((n) => ({ serverName: `claude.ai ${n}` })),
   // built-in skills that are only ever typed as commands list by name, without their descriptions (plugin skills ignore this key)
   skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' },
   // no Claude co-author line on commits and no Claude line on PRs: empty strings drop the harness instructions, the hook refuses a commit that adds one anyway
   attribution: { commit: '', pr: '' },
-  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${join(HOME, '.claude/hooks/no-coauthor.mjs').replace(/\\/g, '/')}"` }] }],
+  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(HOME, '.claude/hooks/no-coauthor.mjs') }] },
+    // routing rules that must hold whatever the context has kept of CLAUDE.md: model and effort on every Agent call, no jev_decide inside a subagent
+    { matcher: 'Agent|mcp__jev__jev_decide', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/agent-guard.mjs') }] }],
     // semantic lint: an edit adding more than 15 lines of code goes to Jev against jev-routing/lint-rules.txt; runs from the repo so update.mjs keeps rules current
-    PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: `node "${join(REPO, 'jev-routing/lint.mjs').replace(/\\/g, '/')}"`, timeout: 30 }] }] } };
+    PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/lint.mjs'), timeout: 30 }] },
+      // stop gate: each edited file is noted here and checked when Claude stops (syntax, then its own --selftest), see jev-routing/gate.mjs
+      { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs') }] }],
+    Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }] } };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed' };
@@ -174,6 +180,14 @@ export function fill(to, from) {
     else if (isObj(to[k]) && isObj(v)) fill(to[k], v);
   }
   return to;
+}
+// fill leaves a hooks list that is already there alone, so a hook CLAUDE_ROUTE gains later is appended here, told apart by its command
+export function addHooks(doc, want) {
+  for (const [event, entries] of Object.entries(want)) {
+    const have = ((doc.hooks ??= {})[event] ??= []);
+    for (const e of entries) if (!have.some((h) => h.hooks?.some((x) => x.command === e.hooks[0].command))) have.push(structuredClone(e));
+  }
+  return doc;
 }
 // default auto-bypass permissions per agent, keeping explicit user choices intact
 export function fillPermissions(doc, agent) {
@@ -693,8 +707,9 @@ async function permissions() {
 
 // Claude Code session defaults for routing; existing user choices stay
 async function routing() {
-  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
+  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse, hooks.Stop and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
     fill(d, CLAUDE_ROUTE);
+    addHooks(d, CLAUDE_ROUTE.hooks);
     // a privacy choice is the person's to undo, so it is reported and left in place
     return FLAGS_OFF.filter((k) => d.env?.[k]).map((k) => `env.${k} in ~/.claude/settings.json keeps the advisor off; remove it to turn the advisor on`);
   });
@@ -989,6 +1004,12 @@ function selftest() {
   assert.deepEqual([d.advisorModel, d.syncClaudeAiSkills, d.syncClaudeAiPlugins, d.env, d.deniedMcpServers[1]], ['fable', true, false, { A: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, { serverName: 'claude.ai Microsoft 365' }]);
   assert.deepEqual(d.attribution, { commit: '', pr: '' });
   assert.match(d.hooks.PostToolUse[0].hooks[0].command, /jev-routing\/lint\.mjs"$/);
+  // a settings file from before a hook existed gains it once, beside the hooks it already has
+  d = addHooks({ hooks: { PreToolUse: [CLAUDE_ROUTE.hooks.PreToolUse[0], { matcher: 'Read', hooks: [{ type: 'command', command: 'mine' }] }] } }, CLAUDE_ROUTE.hooks);
+  assert.deepEqual([d.hooks.PreToolUse.length, d.hooks.PostToolUse.length, d.hooks.Stop.length], [3, 2, 1]);
+  assert.match(d.hooks.PreToolUse[2].hooks[0].command, /jev-routing\/agent-guard\.mjs"$/);
+  assert.match(d.hooks.Stop[0].hooks[0].command, /jev-routing\/gate\.mjs"$/);
+  assert.equal(JSON.stringify(addHooks(structuredClone(d), CLAUDE_ROUTE.hooks)), JSON.stringify(d));
   // co-author hook: refuses a Claude co-author on a commit, passes everything else
   const hook = (command) => spawnSync(process.execPath, [join(REPO, 'claude-pressure/claude/hooks/no-coauthor.mjs')], { input: JSON.stringify({ tool_input: { command } }) }).status;
   assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'), 2);

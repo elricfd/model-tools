@@ -2,7 +2,7 @@
 // Claude Code PostToolUse hook on Edit|Write|MultiEdit: semantic lint through Jev
 // a change adding more than MIN_ADDED lines of code is judged against every rule in lint-rules.txt in one request;
 // rules Jev answers yes to above FLAG go back to Claude (exit 2, stderr), anything else lets the edit stand silently
-// node lint.mjs --selftest
+// node lint.mjs --selftest   |   node lint.mjs --report (sums up the lint events in the routing log)
 import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -125,7 +125,22 @@ export const message = (file, flags) => [
   'Fix each flag that holds. Jev sees only this change, so where a flag is wrong for the code around it, leave the code and say why in one line.',
 ].join('\n');
 
+// routing-log text -> what the lint has judged, flagged and cost; whether a flag was right is not in the log
+// shortcut: a flag is logged by rule index, so events from before an edit to lint-rules.txt can carry the wrong rule text
+export function report(text, rs) {
+  const ev = text.split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e.kind === 'lint' ? [e] : []; } catch { return []; } });
+  const ok = ev.filter((e) => e.status === 'ok'), ms = ok.map((e) => e.ms).sort((a, b) => a - b), per = new Map();
+  for (const e of ok) for (const [n] of e.flags) per.set(n, (per.get(n) ?? 0) + 1);
+  return [
+    `${ev.length} edits judged, ${ev.length - ok.length} with Jev unavailable, median ${ms[ms.length >> 1] ?? 0} ms`,
+    `${ok.filter((e) => e.flags.length).length} flagged, ${ok.filter((e) => e.shown).length} shown to Claude`,
+    ...[...per].sort((a, b) => b[1] - a[1]).map(([n, c]) => `${c}x ${rs[n] ?? `rule ${n}`}`),
+  ].join('\n');
+}
+
 async function selftest() {
+  assert.equal(report([{ kind: 'lint', status: 'ok', flags: [[1, 0.8]], shown: 1, ms: 30 }, { kind: 'lint', status: 'ok', flags: [], shown: 0, ms: 10 }, { kind: 'lint', status: 'unavailable', flags: [], shown: 0, ms: 5 }, { kind: 'decide' }].map((e) => JSON.stringify(e)).join('\n') + '\nbroken', ['q0?', 'q1?']),
+    '3 edits judged, 1 with Jev unavailable, median 30 ms\n1 flagged, 1 shown to Claude\n1x q1?');
   assert.deepEqual(rules('# c\n\n a? \nb?\n'), ['a?', 'b?']);
   assert.equal(added('a\nb\n', 'b\na\n\nc'), 1);
   assert.equal(added('x\nx', 'x\nx\nx'), 1);
@@ -192,4 +207,7 @@ async function hook() {
   if (shown.length) { process.stderr.write(message(c.file, shown) + '\n'); process.exitCode = 2; }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await (process.argv[2] === '--selftest' ? selftest() : hook());
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--report') console.log(report(existsSync(ROUTING_LOG) ? readFileSync(ROUTING_LOG, 'utf8') : '', rules(readFileSync(join(import.meta.dirname, 'lint-rules.txt'), 'utf8'))));
+  else await (process.argv[2] === '--selftest' ? selftest() : hook());
+}

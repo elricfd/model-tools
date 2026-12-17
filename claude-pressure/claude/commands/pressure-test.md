@@ -12,7 +12,7 @@ Skip for factual lookups (check the code or docs instead) and trivial choices. F
 
 Run files go in `~/.claude/pressure-test/last/` (overwrite each run). Helper: `node "$HOME/.claude/pressure-test/pt.mjs"`.
 
-Models: use sonnet/medium for the three positions and opus/high for the judge by default (call jev_decide at most once on the neutral question only if the judge clearly needs fable). Never pass my wording to Jev.
+Models: sonnet/medium for the three positions. The judge runs opus/high, or fable/xhigh on a Fable session, so the verdict never comes from a weaker model than the one that framed the decision (on other sessions, call jev_decide at most once on the neutral question only if the judge clearly needs fable). Never pass my wording to Jev.
 
 1. **Neutralize.** Write my wording verbatim to `last/original.txt`. Rewrite the decision as a neutral question: no stated preference, no first person, no sign the code or plan is mine, statements turned into questions, every fact and constraint kept. Write it to `last/neutral.txt` and print it in one line. Don't wait.
 

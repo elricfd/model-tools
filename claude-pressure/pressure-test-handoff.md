@@ -21,7 +21,7 @@ pressure-test runs when I invoke `/pressure-test`, or when the Agreement bias ru
    - advocate: strongest case for
    - skeptic: strongest case against, likely failure mode, simplest alternative that works
    - gaps: missing info, untested assumptions, what would have to be true
-3. **Blind judge**: `pt.mjs judge` builds the judge's input from the neutral question and the positions, and fails if my wording or first person leaked. A fresh agent (opus, high effort) reads that file only. It returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
+3. **Blind judge**: `pt.mjs judge` builds the judge's input from the neutral question and the positions, and fails if my wording or first person leaked. A fresh agent (opus, high effort; fable, xhigh on a Fable session) reads that file only. It returns verdict, confidence %, strongest argument against its own verdict, stop criteria, smallest prototype that tests it.
 4. **No debate rounds.** More rounds make agents converge on each other.
 
 ## Files
@@ -45,6 +45,7 @@ For consequential coding decisions (weeks of commitment, architecture, hard-to-r
 - `jev_decide` returns status, choice, probabilities and confidence. No field marks a decision as consequential, so pressure-test does not hook into Jev.
 - No local model takes part. A Qwen 14B skeptic on Ollama was removed on 2026-12-15: it saw only the one-line question, never the code, and gave the judge two skeptics against one advocate.
 - Model and effort are set per agent call, so no subagent frontmatter is needed.
+- The judge is never weaker than the session model (changed 2026-12-17): a weaker reviewer lowered accuracy from 91.4% to 82.8% in Xiang et al., arXiv 2607.21656. The three positions stay. That study and the ones favouring a single reviewer (arXiv 2610.34577, 2611.23283) cover code review; none tests role-split positions that never see each other.
 - It is a command with one helper script.
 
 ## Skip when
