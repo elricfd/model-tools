@@ -566,7 +566,7 @@ function renderHtml(csrfToken) {
   .wrap { max-width: 700px; margin: 0 auto; padding: 28px 20px 56px; }
   header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
   h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-  h2 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
   section { padding: 20px 0; border-bottom: 1px solid var(--border); }
   section:last-of-type { border-bottom: none; }
   .sec-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
@@ -654,7 +654,7 @@ function renderHtml(csrfToken) {
 
   <section>
     <div class="sec-head">
-      <h2>API Keys</h2>
+      <h2>API keys</h2>
       <button class="primary" id="btn-save-keys" type="button">Save Keys</button>
     </div>
     <div class="list" id="core-keys"></div>
