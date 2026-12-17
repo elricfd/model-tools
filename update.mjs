@@ -16,7 +16,7 @@ const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
-const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'install-gui.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
+const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/design.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'install-gui.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
 // setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
 // (CLAUDE.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
 const SYNC = ['claude-files', 'rules', 'permissions', 'routing', 'opencode', 'codeg-hub'];

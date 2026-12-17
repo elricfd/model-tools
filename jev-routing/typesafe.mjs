@@ -1,4 +1,4 @@
-// TYPESAFE_API_KEY for decider.mjs and lint.mjs
+// TYPESAFE_API_KEY for decider.mjs, and one Jev request for lint.mjs and design.mjs
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,4 +14,23 @@ export function apiKey() {
   try {
     return execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'TYPESAFE_API_KEY'], { encoding: 'utf8' }).match(/REG_\w+\s+(\S+)/)?.[1];
   } catch {}
+}
+
+// one systemone request -> { answers }, or { reason } on any failure: a hook that asks Jev must never throw over an outage
+export async function systemone(body, ms, key = apiKey()) {
+  if (!key) return { reason: 'TYPESAFE_API_KEY not set' };
+  try {
+    const res = await fetch('https://api.typesafe.ai/v1/systemone', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(ms),
+    });
+    const text = await res.text();
+    if (!res.ok) return { reason: `http ${res.status}: ${text.slice(0, 200)}` };
+    const { answers } = JSON.parse(text);
+    return answers ? { answers } : { reason: `bad response: ${text.slice(0, 200)}` };
+  } catch (e) {
+    return { reason: e.message };
+  }
 }

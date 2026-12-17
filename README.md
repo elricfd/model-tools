@@ -8,7 +8,7 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup (Claude Code, Codeg + agents/MCPs/rules/hooks/permissions/hub, screenpipe, sci-hub, ScreenLive). |
 | `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
 | `update.mjs` | Verified self-update on Codeg launch (`--install` for headless 6-hourly checks). |
-| `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), code/writing/design lint + guard/stop-gate hooks, probes. |
+| `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), code/writing/design lint + guard/stop-gate hooks, `design.mjs` (design-skill hook), probes. |
 | `codeg-jev-routing/` | Codeg extension showing live Jev routing and triggering `update.mjs` on launch. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, independent agents, blind judge. |
 | `sci-hub-mcp-server/` | Paper full-text MCP server gated by `jev_decide` (OpenAlex first, Sci-Hub fallback). |
@@ -37,6 +37,8 @@ node keys.mjs enter | export | import [--replace] [-]
 
 Still manual: Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants. Close Codeg once when `codeg-config` needs DB updates.
 
+The `design` step fetches [anti-slop](https://github.com/miqdadbadjuber/anti-slop) and [taste-skill](https://github.com/Leonxlnx/taste-skill) at pinned commits, `skills/` only, into `~/.local/share/jev/design-skills`, a folder no agent scans. `jev-routing/design.mjs` runs on each prompt, asks Jev six yes/no questions about the prompt text and, for each yes above 0.7, names the `SKILL.md` files for the session to read; a Jev failure adds nothing. `update.mjs` does not download, so a machine gets the skills, or a moved pin, from `node setup.mjs --only design`. To move a pin, audit the new commit's `skills/`, change the hash in `DESIGN` in `setup.mjs` and rerun the step.
+
 ## Routing
 
 Claude 5.x drops some binary/mutation wording with `stop_reason: refusal`; `council` prepends a standing line from `stances.mjs` and falls back down the chain.
@@ -51,7 +53,7 @@ Claude 5.x drops some binary/mutation wording with `stop_reason: refusal`; `coun
 ## Checks
 
 ```sh
-for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs jev-routing/claude-max-relay.mjs claude-pressure/claude/pressure-test/pt.mjs setup.mjs keys.mjs install-gui.mjs update.mjs; do
+for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs jev-routing/claude-max-relay.mjs claude-pressure/claude/pressure-test/pt.mjs setup.mjs keys.mjs install-gui.mjs update.mjs; do
   node "$f" --selftest
 done
 ```

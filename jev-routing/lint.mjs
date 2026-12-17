@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiKey } from './typesafe.mjs';
+import { apiKey, systemone } from './typesafe.mjs';
 import { emitRoute, ROUTING_LOG } from './usage.mjs';
 import { CODE_BRIEF, DESIGN_MODULES, DESIGN_SELECT, WRITING_BRIEF } from './slop-briefs.mjs';
 
@@ -193,23 +193,10 @@ export function request(c, rs) {
   };
 }
 
+// one fetch for every Jev hook lives in typesafe.mjs; this keeps the { ok } shape the callers below read
 async function systemOne(payload, key, timeout = 25000) {
-  if (!key) return { ok: false, reason: 'TYPESAFE_API_KEY not set' };
-  try {
-    const res = await fetch('https://api.typesafe.ai/v1/systemone', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeout),
-    });
-    const body = await res.text();
-    if (!res.ok) return { ok: false, reason: `http ${res.status}: ${body.slice(0, 200)}` };
-    const answers = JSON.parse(body)?.answers;
-    if (!answers || typeof answers !== 'object') return { ok: false, reason: `bad response: ${body.slice(0, 200)}` };
-    return { ok: true, answers };
-  } catch (e) {
-    return { ok: false, reason: e.message };
-  }
+  const { answers, reason } = await systemone(payload, timeout, key);
+  return answers ? { ok: true, answers } : { ok: false, reason };
 }
 
 // -> { status, flags: [{ rule, fix, tier, domain, idx, p }] }; any failure is status unavailable with no flags, so a Jev outage never blocks an edit

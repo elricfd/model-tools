@@ -12,11 +12,12 @@ import { pipeline } from 'node:stream/promises';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
+import { SKILLS_DIR } from './jev-routing/design.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'routing', 'update'];
+export const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
@@ -73,7 +74,11 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
     PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/lint.mjs'), timeout: 30 }] },
       // stop gate: each edited file is noted here and checked when Claude stops (syntax, then its own --selftest), see jev-routing/gate.mjs
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs') }] }],
-    Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }] } };
+    Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }],
+    // design skills reach a session only when Jev reads its prompt as design work, see jev-routing/design.mjs
+    UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/design.mjs'), timeout: 10 }] }] } };
+// design skills for jev-routing/design.mjs, each at a commit whose skills/ was audited (scripts, hooks, instructions to the agent) before it was pinned here
+const DESIGN = { 'anti-slop': ['https://github.com/miqdadbadjuber/anti-slop', '823aa67efe896817bc6699769dd778f0dea04059'], 'taste-skill': ['https://github.com/Leonxlnx/taste-skill', '7de35f0ae302b709f3d3e402d637288bd0298632'] };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true };
@@ -754,9 +759,27 @@ async function permissions() {
   ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
 }
 
+// only skills/ of each pinned commit, in a folder no agent scans for skills, so the design.mjs hook is the one way a session reaches them
+async function design() {
+  const git = which('git');
+  if (!git) return ['needs', 'git not found; install it and rerun node setup.mjs --only design'];
+  return merge(Object.entries(DESIGN).map(([name, [url, sha]]) => {
+    const dir = join(SKILLS_DIR, name), g = (...a) => run([git, '-C', dir, ...a], { timeout: 600000 });
+    if (existsSync(join(dir, '.git')) && g('rev-parse', 'HEAD').stdout === sha) return ['ok', ''];
+    if (DRY) return ['would', `fetch ${name} ${sha.slice(0, 7)} into ${dir}`];
+    mkdirSync(dir, { recursive: true });
+    // every command can run again, so a fetch that broke off is picked up by the next run
+    for (const c of [['init', '-q'], ['config', 'remote.origin.url', url], ['sparse-checkout', 'set', 'skills'], ['fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', sha], ['checkout', '-q', '--detach', 'FETCH_HEAD']]) {
+      const r = g(...c);
+      if (!r.ok) return ['failed', `${name}: git ${c[0]}: ${r.err}`];
+    }
+    return ['done', `fetched ${name} ${sha.slice(0, 7)} into ${dir}`];
+  }));
+}
+
 // Claude Code session defaults for routing; existing user choices stay
 async function routing() {
-  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse, hooks.Stop and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
+  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse, hooks.Stop, hooks.UserPromptSubmit and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
     fill(d, CLAUDE_ROUTE);
     addHooks(d, CLAUDE_ROUTE.hooks);
     // a privacy choice is the person's to undo, so it is reported and left in place
@@ -1063,7 +1086,8 @@ function selftest() {
   assert.match(d.hooks.PostToolUse[0].hooks[0].command, /jev-routing\/lint\.mjs"$/);
   // a settings file from before a hook existed gains it once, beside the hooks it already has
   d = addHooks({ hooks: { PreToolUse: [CLAUDE_ROUTE.hooks.PreToolUse[0], { matcher: 'Read', hooks: [{ type: 'command', command: 'mine' }] }] } }, CLAUDE_ROUTE.hooks);
-  assert.deepEqual([d.hooks.PreToolUse.length, d.hooks.PostToolUse.length, d.hooks.Stop.length], [3, 2, 1]);
+  assert.deepEqual([d.hooks.PreToolUse.length, d.hooks.PostToolUse.length, d.hooks.Stop.length, d.hooks.UserPromptSubmit.length], [3, 2, 1, 1]);
+  assert.match(d.hooks.UserPromptSubmit[0].hooks[0].command, /jev-routing\/design\.mjs"$/);
   assert.match(d.hooks.PreToolUse[2].hooks[0].command, /jev-routing\/agent-guard\.mjs"$/);
   assert.match(d.hooks.Stop[0].hooks[0].command, /jev-routing\/gate\.mjs"$/);
   assert.equal(JSON.stringify(addHooks(structuredClone(d), CLAUDE_ROUTE.hooks)), JSON.stringify(d));
@@ -1081,7 +1105,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, routing, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {
