@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// node keys.mjs export | import [--replace] [-]   |   node keys.mjs --selftest
+// node keys.mjs enter | export | import [--replace] [-]   |   node keys.mjs --selftest
 // Moves the API keys between your computers through one Bitwarden note you unlock with your passkey.
 // export: keys -> clipboard -> paste into the note. import: note -> clipboard -> each key into its .env.
-// "-" makes import read stdin (ssh, no clipboard). Prints key names, never values.
+// "-" makes import read stdin (ssh, no clipboard). enter: type or paste each key, echoed as *. Prints key names, never values.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { EventEmitter } from 'node:events';
 import assert from 'node:assert';
 import { parseEnv } from './jev-routing/providers.mjs';
 
@@ -39,9 +40,55 @@ export function importKeys(text, { replace = false, repo = REPO } = {}) {
     if (have === v) { out.same.push(k); continue; }
     if (have && !replace) { out.kept.push(k); continue; }
     writeFileSync(f, putKey(t, k, v), { mode: 0o600 });
+    // mode only applies to a new file, and the copy above takes the example's 644
+    if (!WIN) chmodSync(f, 0o600);
     out.added.push(k);
   }
   return out;
+}
+
+// key name -> the comment line above it in its .env.example, which says what uses it
+const hints = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => read(join(repo, d, '.env.example')).split(/\r?\n/)
+  .map((l, i, ls) => [l.match(/^([A-Z0-9_]+_API_KEY)=/)?.[1], ls[i - 1]?.startsWith('#') ? ls[i - 1].replace(/^#\s*/, '') : '']).filter(([k]) => k)));
+
+// one line from the terminal, a * per character; Enter ends it, Backspace and Ctrl-U delete, Ctrl-C quits
+export function masked(label, input = process.stdin, output = process.stdout) {
+  return new Promise((done) => {
+    let v = '';
+    const on = (s) => {
+      // arrow keys and paste brackets arrive as escape sequences
+      for (const ch of String(s).replace(/\x1b\[[0-9;]*[~A-Za-z]/g, '')) {
+        if (ch === '\r' || ch === '\n') return end();
+        if (ch === '\x03') { input.setRawMode(false); output.write('\n'); process.exit(130); }
+        if (ch === '\x7f' || ch === '\b') { if (v) { v = v.slice(0, -1); output.write('\b \b'); } }
+        else if (ch === '\x15') { output.write('\b \b'.repeat(v.length)); v = ''; }
+        else if (ch >= ' ') { v += ch; output.write('*'); }
+      }
+    };
+    const end = () => {
+      input.off('data', on); input.setRawMode(false); input.pause();
+      output.write(v ? `  ${v.length} characters\n` : '\n');
+      done(v.trim());
+    };
+    output.write(label);
+    input.setRawMode(true); input.setEncoding?.('utf8'); input.on('data', on); input.resume();
+  });
+}
+
+async function doEnter() {
+  if (!process.stdin.isTTY) throw new Error('enter needs a terminal; to pipe keys in, use node keys.mjs import -');
+  const h = hints(), typed = [];
+  console.log('Paste or type each key and press Enter (shown as *). Enter on its own skips a key or keeps the one already set.');
+  for (const [k, d] of Object.entries(homes())) {
+    const have = fromEnv(k) || parseEnv(read(join(REPO, d, '.env')))[k];
+    const v = await masked(`${k}${h[k] ? ` (${h[k]})` : ''}${have ? ' [set]' : ''}: `);
+    if (v) typed.push(`${k}=${v}`);
+  }
+  if (!typed.length) return console.log('no keys entered');
+  const r = importKeys(typed.join('\n'), { replace: true });
+  if (r.added.length) console.log(`saved: ${r.added.join(', ')}`);
+  if (r.same.length) console.log(`unchanged: ${r.same.join(', ')}`);
+  if (r.bad.length) console.log(`not a valid key (spaces or non-ASCII), skipped: ${r.bad.join(', ')}`);
 }
 
 // ---------- clipboard ----------
@@ -98,7 +145,7 @@ function doImport(args) {
   process.exitCode = spawnSync(process.execPath, [join(REPO, 'setup.mjs'), '--only', 'opencode'], { stdio: 'inherit' }).status ?? 1;
 }
 
-function selftest() {
+async function selftest() {
   assert.equal(putKey('A=1\nB=\nC=3\n', 'B', 'x$&y'), 'A=1\nB=x$&y\nC=3\n');
   assert.equal(putKey('A_KEY=1\r\nB=2', 'KEY', 'z'), 'A_KEY=1\r\nB=2\nKEY=z\n');
   const h = homes();
@@ -109,6 +156,7 @@ function selftest() {
     const env = (d) => parseEnv(read(join(repo, d, '.env')));
     const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nGEMINI_API_KEY=g1\r\nCROWLLM_API_KEY=two words\r\nPATH=/evil\r\n';
     assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: ['CROWLLM_API_KEY'] });
+    if (!WIN) assert.equal(statSync(join(repo, 'jev-routing/.env')).mode & 0o777, 0o600);
     assert.ok(env('jev-routing').TYPESAFE_API_KEY === 't1' && env('screenlive').GEMINI_API_KEY === 'g1' && !('PATH' in env('jev-routing')) && 'PROJECT_DIR' in env('screenlive'));
     assert.deepEqual(importKeys(note, { repo }).same, ['TYPESAFE_API_KEY', 'GEMINI_API_KEY']);
     assert.deepEqual(importKeys('GEMINI_API_KEY=g2', { repo }).kept, ['GEMINI_API_KEY']);
@@ -117,13 +165,22 @@ function selftest() {
     assert.equal(env('screenlive').GEMINI_API_KEY, 'g2');
     assert.deepEqual(Object.values(importKeys('hello', { repo })).flat(), []);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+  assert.equal(hints().TYPESAFE_API_KEY, 'TypeSafe: jev');
+  // a fake terminal: typing, a paste with arrow keys in it, backspace, then Enter
+  const tty = Object.assign(new EventEmitter(), { setRawMode: (m) => { tty.raw = m; }, resume() {}, pause() {} }), shown = [];
+  const p = masked('K: ', tty, { write: (s) => shown.push(s) });
+  tty.emit('data', 'ab\x1b[Dc'); tty.emit('data', '\x7fd\r ignored');
+  assert.equal(await p, 'abd');
+  assert.equal(shown.join(''), 'K: ***\b \b*  3 characters\n');
+  assert.equal(tty.raw, false);
   console.log('keys selftest ok');
 }
 
 const [cmd, ...args] = process.argv.slice(2);
 try {
-  if (cmd === '--selftest') selftest();
+  if (cmd === '--selftest') await selftest();
+  else if (cmd === 'enter') await doEnter();
   else if (cmd === 'export') await doExport();
   else if (cmd === 'import') doImport(args);
-  else { console.log('usage: node keys.mjs export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
+  else { console.log('usage: node keys.mjs enter | export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
 } catch (e) { if (cmd === '--selftest') throw e; console.error(e.message); process.exitCode = 1; }
