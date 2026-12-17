@@ -681,6 +681,16 @@ async function agentMcp() {
     .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
 }
 
+// pick the newest dated deepseek-v4.1-flash-MMDD-uncensored id from OpenUncensored's /v1/models list; returns null if none match
+export function latestDeepSeek(ids, fallback = 'deepseek-v4.1-flash-1214-uncensored') {
+  const dated = (ids ?? []).map((id) => {
+    const m = String(id).match(/^deepseek-v4\.1-flash-(\d{4})-uncensored$/);
+    return m ? { id, code: Number(m[1]), label: m[1] } : null;
+  }).filter(Boolean).sort((a, b) => b.code - a.code);
+  const pick = dated[0] ?? { id: fallback, label: fallback.match(/(\d{4})/)?.[1] ?? '' };
+  return { id: pick.id, name: `DeepSeek V4.1 Flash ${pick.label} Uncensored` };
+}
+
 // replace a stale literal key or old repo's openuncensored.key ref with our current key file; keep custom {env:...} or other {file:...} refs
 export function syncOpenUncensoredKey(doc, keyRef) {
   const s = doc?.providers?.openuncensored?.settings;
@@ -689,18 +699,46 @@ export function syncOpenUncensoredKey(doc, keyRef) {
   if (typeof cur === 'string' && cur !== keyRef && (!cur.startsWith('{') || /openuncensored\.key\}$/.test(cur))) s.apiKey = keyRef;
 }
 
+// prune older dated deepseek-v4.1-flash-XXXX-uncensored entries and update default model if it pointed to one
+export function syncOpenUncensoredModels(doc, latest) {
+  const models = doc?.providers?.openuncensored?.models;
+  if (!isObj(models)) return;
+  for (const id of Object.keys(models)) {
+    if (/^deepseek-v4\.1-flash-\d{4}-uncensored$/.test(id) && id !== latest.id) {
+      delete models[id];
+      if (doc.model === `openuncensored/${id}`) doc.model = `openuncensored/${latest.id}`;
+    }
+  }
+  if (!(latest.id in models)) models[latest.id] = { name: latest.name };
+}
+
+async function fetchOpenUncensoredModels(key) {
+  if (!key || DRY) return null;
+  try {
+    const res = await fetch('https://api.openuncensored.com/v1/models', {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const d = await res.json();
+    return (d.data ?? d).map((m) => m?.id ?? m).filter((x) => typeof x === 'string');
+  } catch { return null; }
+}
+
 // the OpenUncensored models as an OpenCode provider. OpenCode takes the key from the environment, else from
 // openuncensored.key, a git-ignored copy of the jev-routing/.env value: its config can only include a whole file
 async function opencode() {
   const k = 'OPENUNCENSORED_API_KEY', f = ocFile(), key = fileKey(k), kf = join(REPO, 'jev-routing/openuncensored.key');
+  const activeKey = process.env[k] || key;
   let c = ['ok', ''];
   if (key && !(existsSync(kf) && readFileSync(kf, 'utf8') === key)) {
     if (!DRY) { writeFileSync(kf, key, { mode: 0o600 }); if (!WIN) chmodSync(kf, 0o600); }
     c = [DRY ? 'would' : 'done', 'copy the OpenUncensored key for OpenCode'];
   }
+  const latest = latestDeepSeek(await fetchOpenUncensoredModels(activeKey));
   const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => {
-    delete d.providers?.openuncensored?.models?.['deepseek-v4.1-flash-1017-uncensored'];
     fill(d, OU);
+    syncOpenUncensoredModels(d, latest);
     if (key) syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
     return [];
   });
@@ -986,10 +1024,12 @@ function selftest() {
   }
   assert.throws(() => mergeServers({ mcpServers: [] }, ['mcpServers'], wants, 'node', 'antigravity'));
   // provider fill keeps the person's values; stale literal or old openuncensored.key path updates to current key file
-  d = { providers: { openuncensored: { name: 'Mine', settings: { apiKey: 'ou-old-literal' }, models: { 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'a/b' };
+  d = { providers: { openuncensored: { name: 'Mine', settings: { apiKey: 'ou-old-literal' }, models: { 'deepseek-v4.1-flash-1017-uncensored': { name: 'Old' }, 'ergo-uncensored': { name: 'E' } } }, other: {} }, model: 'openuncensored/deepseek-v4.1-flash-1017-uncensored' };
   fill(d, OU);
+  syncOpenUncensoredModels(d, latestDeepSeek(['deepseek-v4.1-flash-1017-uncensored', 'deepseek-v4.1-flash-1217-uncensored']));
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
-  assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && Object.keys(d.providers.openuncensored.models).length === 3 && d.providers.other && d.model === 'a/b' && d.$schema && d.providers.openuncensored.settings.apiKey === OU.providers.openuncensored.settings.apiKey);
+  assert.ok(d.providers.openuncensored.name === 'Mine' && d.providers.openuncensored.models['ergo-uncensored'].name === 'E' && d.providers.openuncensored.models['deepseek-v4.1-flash-1217-uncensored'] && !d.providers.openuncensored.models['deepseek-v4.1-flash-1017-uncensored'] && !d.providers.openuncensored.models['deepseek-v4.1-flash-1214-uncensored'] && d.model === 'openuncensored/deepseek-v4.1-flash-1217-uncensored' && d.providers.other && d.$schema && d.providers.openuncensored.settings.apiKey === OU.providers.openuncensored.settings.apiKey);
+  assert.equal(latestDeepSeek(null).id, 'deepseek-v4.1-flash-1214-uncensored');
   d = { providers: { openuncensored: { settings: { apiKey: '{env:CUSTOM_KEY}' } } } };
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');

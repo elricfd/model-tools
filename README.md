@@ -56,4 +56,4 @@ for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/agent-guard.mjs je
 done
 ```
 
-`update.mjs` runs all selftests in a temp worktree before fast-forwarding, then refreshes `claude-files`, `rules`, `permissions`, `routing`, and `codeg-hub`.
+`update.mjs` runs all selftests in a temp worktree before fast-forwarding, then refreshes `claude-files`, `rules`, `permissions`, `routing`, `opencode` (live OpenUncensored models), and `codeg-hub`.
