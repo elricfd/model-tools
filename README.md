@@ -9,7 +9,7 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 | `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
 | `update.mjs` | Verified self-update on Codeg launch (`--install` for headless 6-hourly checks). |
 | `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), code/writing/design lint + guard/stop-gate hooks, `design.mjs` (design-skill hook), probes. |
-| `codeg-jev-routing/` | Codeg extension showing live Jev routing and triggering `update.mjs` on launch. |
+| `codeg-jev-routing/` | Codeg extension showing live Jev routing, triggering `update.mjs` on launch and giving Claude Code the installed Freefall's MCP server. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, independent agents, blind judge. |
 | `sci-hub-mcp-server/` | Paper full-text MCP server gated by `jev_decide` (OpenAlex first, Sci-Hub fallback). |
 | `screenlive/` | Small Rust app: Gemini watches the screen live, Claude Code runs approved tasks. |
@@ -31,13 +31,15 @@ In an existing checkout (requires Node 22.5+):
 
 ```sh
 node install-gui.mjs                                 # GUI: paste keys, run setup, sign in & connect Codeg
-node setup.mjs [--dry-run] [--only a,b] [--skip a,b] # CLI setup (--only desktop adds Claude Desktop MCPs)
+node setup.mjs [--dry-run] [--only a,b] [--skip a,b] # CLI setup (--only desktop adds Claude Desktop MCPs, --only freefall installs Freefall)
 node keys.mjs enter | export | import [--replace] [-]
 ```
 
 Still manual: Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants. Close Codeg once when `codeg-config` needs DB updates.
 
 The `design` step fetches [anti-slop](https://github.com/miqdadbadjuber/anti-slop) and [taste-skill](https://github.com/Leonxlnx/taste-skill) at pinned commits, `skills/` only, into `~/.local/share/jev/design-skills`, a folder no agent scans. `jev-routing/design.mjs` runs on each prompt, asks Jev six yes/no questions about the prompt text and, for each yes above 0.7, names the `SKILL.md` files for the session to read; a Jev failure adds nothing. `update.mjs` does not download, so a machine gets the skills, or a moved pin, from `node setup.mjs --only design`. To move a pin, audit the new commit's `skills/`, change the hash in `DESIGN` in `setup.mjs` and rerun the step.
+
+The `freefall` step runs only with `--only freefall`. It downloads [Freefall](https://github.com/walidboulanouar/freefall) v0.3.0 (voice and screen agent; unsigned preview build), checks the file against the SHA-256 pinned in `setup.mjs`, installs it (Windows asks to allow changes: the MSI installs for all users; macOS needs Apple silicon; Linux gets `~/.local/bin/freefall`) and, when `~/.config/freefall/config.toml` is absent, writes one with a Gemini or Anthropic planner and `decider = "jev"`. Each risk check then sends the current screen frame to api.typesafe.ai, and the planner receives screen frames even in dry-run. In Codeg, Claude Code sessions get the installed brain's MCP server (`freefall_observe`, `freefall_act`, ...) through `codeg-jev-routing`; Codeg asks for consent again after that extension update. Linux has no MCP entry point in the AppImage.
 
 ## Routing
 

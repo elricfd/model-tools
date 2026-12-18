@@ -18,7 +18,7 @@ const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
 export const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'update'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) runs only with --only desktop`;
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) and "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const CODEG = { tag: 'v0.54.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.54.0/', files: {
   'codeg_0.54.0_x64-setup.exe': '2e21ccd665b853660644ab85a946f757e0110f66f7f93d9912b2bb2727b77f9e',
@@ -79,6 +79,13 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
     UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/design.mjs'), timeout: 10 }] }] } };
 // design skills for jev-routing/design.mjs, each at a commit whose skills/ was audited (scripts, hooks, instructions to the agent) before it was pinned here
 const DESIGN = { 'anti-slop': ['https://github.com/miqdadbadjuber/anti-slop', '823aa67efe896817bc6699769dd778f0dea04059'], 'taste-skill': ['https://github.com/Leonxlnx/taste-skill', '7de35f0ae302b709f3d3e402d637288bd0298632'] };
+// freefall (voice and screen agent, github.com/walidboulanouar/freefall) at v0.3.0, source read at tag commit 8fc22dd
+// each sha256 is the release's SHA256SUMS line and the digest GitHub reports for the asset; binaries are unsigned
+const FREEFALL = { base: 'https://github.com/walidboulanouar/freefall/releases/download/v0.3.0/', files: {
+  'win32-x64': ['Freefall-windows-x64.msi', '3d8e58fe9de50db96f83176f8855cac56ed002b3a0c885660820832f03c96da9'],
+  'darwin-arm64': ['Freefall-macOS.dmg', '2a86c581c55e96d7a2e3fcbcff136808734fe26e5398c5364826ddaafe6a7a97'],
+  'linux-x64': ['Freefall-linux-x86_64.AppImage', '40750bd353c954faa61611cdf4afc6e819dec972d1028a6199eb9b20e6834327'],
+} };
 const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
 const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true };
@@ -101,7 +108,7 @@ export function parseArgs(argv) {
     else if (k === '--skip') o.skip = list(val());
     else return { error: `unknown argument ${argv[i]}` };
   }
-  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'desktop'].includes(n));
+  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'desktop', 'freefall'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -112,6 +119,13 @@ export const codegAsset = (plat, arch) => {
   const name = ASSET[`${plat}-${arch}`];
   return name ? { name, url: CODEG.base + name, sha256: CODEG.files[name] } : null;
 };
+export const freefallAsset = (plat, arch) => { const f = FREEFALL.files[`${plat}-${arch}`]; return f ? { name: f[0], url: FREEFALL.base + f[0], sha256: f[1] } : null; };
+// freefall reads keys from its environment only, so the planner is the one whose key this machine has
+export const freefallToml = (anthropic) => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
+provider = "${anthropic ? 'anthropic:claude-haiku-5-5' : 'gemini:gemini-3.1-flash-lite'}"
+# each risk check sends the current screen frame to api.typesafe.ai; "local" keeps the checks on this machine
+decider = "jev"
+`;
 const norm = (p) => (WIN ? String(p).toLowerCase().replace(/\//g, '\\') : String(p));
 export const same = (a, b) => norm(a) === norm(b);
 // want: { kind: 'node'|'any', args: [...], env: {K: V} }. entry: the server as in ~/.claude.json, or undefined.
@@ -604,6 +618,47 @@ function macInstall(dmg, tmp) {
   } finally { if (at.ok && !run(['hdiutil', 'detach', mnt], { timeout: 60000 }).ok) run(['hdiutil', 'detach', '-force', mnt], { timeout: 60000 }); }
 }
 
+const freefallInstalled = () => (WIN ? [join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Freefall/bin/freefall-windows.exe')]
+  : process.platform === 'darwin' ? ['/Applications', join(HOME, 'Applications')].map((d) => join(d, 'Freefall.app'))
+  : [join(HOME, '.local/bin/freefall')]).find(existsSync);
+
+// pinned release, checked by sha256 before anything runs; the config names Jev as decider so no default hosted one is used
+// skipped: upgrading an installed copy, add when the pin moves (Windows: the msi upgrades in place; elsewhere remove the old one first)
+async function freefall() {
+  const at = freefallInstalled(), a = freefallAsset(process.platform, process.arch);
+  if (!at && !a) return ['skipped', `no freefall build for ${process.platform}-${process.arch}`];
+  const file = join(HOME, '.config/freefall/config.toml'), text = freefallToml(keySet('ANTHROPIC_API_KEY'));
+  const cfg = () => {
+    if (existsSync(file)) return ['ok', ''];
+    if (!DRY) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { flag: 'wx' }); }
+    return [DRY ? 'would' : 'done', `write ${file} (${text.match(/provider = "(.*)"/)[1]}, decider jev)`];
+  };
+  if (at) return merge([['ok', `installed: ${at}`], cfg()]);
+  if (DRY) return merge([['would', `download ${a.name}, verify sha256, install${WIN ? ' for all users (Windows asks to allow changes)' : ''}`], cfg()]);
+  // the msi is kept when Windows refuses it, so the command in the message has a verified file to run
+  const tmp = WIN ? join(HOME, '.local/share/jev/freefall') : mkdtempSync(join(tmpdir(), 'freefall-'));
+  const pkg = join(tmp, a.name);
+  let keep = false;
+  try {
+    mkdirSync(tmp, { recursive: true });
+    const bad = await fetchChecked(a, pkg);
+    if (bad) return ['failed', bad];
+    if (WIN) {
+      // per-machine package: /passive lets Windows show its allow-changes prompt, /qn would fail without one
+      const r = run(['msiexec', '/i', pkg, '/passive', '/norestart'], { timeout: 15 * 60000 });
+      if (r.ok && freefallInstalled()) return merge([['done', 'installed freefall v0.3.0; Start menu > Freefall plans in dry-run, freefall-windows --text "..." in a new terminal'], cfg()]);
+      keep = true;
+      return ['needs', `the installer did not finish (${r.err || 'freefall-windows.exe not found afterwards'}); from an administrator terminal: msiexec /i "${pkg}" /passive`];
+    }
+    if (process.platform === 'darwin') return merge([macInstall(pkg, tmp), cfg()]);
+    const dest = join(HOME, '.local/bin/freefall');
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(pkg, dest); chmodSync(dest, 0o755);
+    return merge([['done', `installed ${dest} (needs FUSE and libpipewire-0.3)`], cfg()]);
+  } catch (e) { return ['failed', `freefall: ${e.message}`]; }
+  finally { if (!keep) rmSync(pkg, { force: true }); if (!WIN) rmSync(tmp, { recursive: true, force: true }); }
+}
+
 const newest = (p) => (statSync(p).isDirectory() ? Math.max(0, ...readdirSync(p).map((n) => newest(join(p, n)))) : statSync(p).mtimeMs);
 
 async function screenlive() {
@@ -931,7 +986,7 @@ async function desktop() {
 function selftest() {
   let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=codeg']);
   assert.ok(a.dry && a.only.has('mcp') && a.skip.has('codeg') && !a.selftest);
-  assert.ok(parseArgs(['--only', 'desktop']).only.has('desktop') && parseArgs(['--selftest']).selftest);
+  assert.ok(parseArgs(['--only', 'desktop,freefall']).only.has('freefall') && parseArgs(['--only', 'desktop']).only.has('desktop') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
   assert.equal(launcher('win32', 'C:\\my dir\\100%\\jev.mjs'), '@node "C:\\my dir\\100%%\\jev.mjs" %*\r\n');
@@ -940,6 +995,13 @@ function selftest() {
     const c = codegAsset(p, ar);
     assert.ok(c.name.endsWith(name) && c.url === CODEG.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `${p}-${ar}`);
   }
+  for (const [p, ar, name] of [['win32', 'x64', '.msi'], ['darwin', 'arm64', '.dmg'], ['linux', 'x64', '.AppImage']]) {
+    const c = freefallAsset(p, ar);
+    assert.ok(c.name.endsWith(name) && c.url === FREEFALL.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `freefall ${p}-${ar}`);
+  }
+  assert.ok(freefallAsset('darwin', 'x64') === null && freefallAsset('win32', 'arm64') === null);
+  assert.match(freefallToml(true), /^provider = "anthropic:claude-haiku-5-5"$/m);
+  assert.match(freefallToml(false), /^provider = "gemini:.*"\n(#.*\n)decider = "jev"$/m);
   assert.ok(codegAsset('linux', 'arm64').needs.includes('arm64.deb') && codegAsset('freebsd', 'x64') === null && codegAsset('win32', 'ia32') === null);
   const w = { kind: 'node', args: ['/r/decider.mjs', 'jev'], env: {} };
   assert.equal(mcpDecision(undefined, w).act, 'add');
@@ -1105,7 +1167,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update, desktop };
+  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update, desktop };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {
