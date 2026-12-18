@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { existsSync, watch, type FSWatcher } from "node:fs"
 import { dirname, join } from "node:path"
 import { defineExtension, type Codeg } from "@spacering-net/codeg-extension"
+import { registerHooks, runScript } from "./hooks.js"
 import {
   defaultRoutingLogPath,
   defaultUsageLogPath,
@@ -34,6 +35,8 @@ function startUpdate() {
 export default defineExtension({
   activate(codeg: Codeg) {
     startUpdate()
+    // unbuilt source under vitest has no checkout to run hook scripts from
+    if (typeof MODEL_TOOLS_REPO !== "undefined") registerHooks(codeg, runScript(MODEL_TOOLS_REPO))
     const routingPath = defaultRoutingLogPath()
     const usagePath = defaultUsageLogPath()
     let lastStamp = ""

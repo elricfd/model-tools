@@ -954,7 +954,7 @@ async function update() {
   const cli = codegCli();
   if (!cli) return ['needs', 'codeg-cli not found beside the Codeg app or on PATH; in Codeg: Settings > System > Command-line access > Install command-line tool, then rerun'];
   const rs = [], dist = join(EXT.dir, 'dist'), main = join(dist, 'dist/index.js');
-  // shortcut: freshness by mtime, so a dist rebuilt by hand and never installed is only picked up on the next source change
+  // shortcut: freshness by mtime and version, so a dist rebuilt by hand under the installed version waits for the next source change
   const srcs = ['src', 'panels', 'build.mjs', 'codeg-extension.json', 'package.json'].map((n) => join(EXT.dir, n)).filter(existsSync);
   const stale = !existsSync(main) || statSync(main).mtimeMs < Math.max(...srcs.map(newest));
   if (stale) {
@@ -971,9 +971,10 @@ async function update() {
     if (!op.ok) rs.push(['needs', `could not open Codeg (${op.err || 'no answer'}); open it, then node setup.mjs --only update`]);
   }
   const ls = run([cli, 'extension', 'list', '--json'], { timeout: 60000 });
-  let have;
-  try { have = JSON.parse(ls.stdout).some((e) => e.instance === EXT.id); } catch { if (DRY) rs.push(['would', 'open Codeg and install the extension']); else if (!rs.length) rs.push(['needs', `Codeg does not answer (${ls.err || 'no JSON'}): open it, then node setup.mjs --only update`]); }
-  if (have === false || (have && stale)) {
+  const ver = JSON.parse(readFileSync(join(EXT.dir, 'codeg-extension.json'), 'utf8')).version;
+  let have, old;
+  try { const e = JSON.parse(ls.stdout).find((x) => x.instance === EXT.id); have = !!e; old = have && e.version !== ver; } catch { if (DRY) rs.push(['would', 'open Codeg and install the extension']); else if (!rs.length) rs.push(['needs', `Codeg does not answer (${ls.err || 'no JSON'}): open it, then node setup.mjs --only update`]); }
+  if (have === false || (have && (stale || old))) {
     if (DRY) rs.push(['would', `install ${EXT.id} into Codeg`]);
     else {
       const r = run([cli, 'extension', 'install', dist, '-y'], { timeout: 300000 });

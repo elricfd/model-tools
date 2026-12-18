@@ -9,7 +9,7 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 | `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
 | `update.mjs` | Verified self-update on Codeg launch (`--install` for headless 6-hourly checks). |
 | `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), code/writing/design lint + guard/stop-gate hooks, `design.mjs` (design-skill hook), probes. |
-| `codeg-jev-routing/` | Codeg extension showing live Jev routing, triggering `update.mjs` on launch and giving Claude Code the installed Freefall's MCP server. |
+| `codeg-jev-routing/` | Codeg extension showing live Jev routing, triggering `update.mjs` on launch, giving Claude Code the installed Freefall's MCP server and running the design, lint and stop-gate hooks for Antigravity, OpenCode and Codeg's other agents. |
 | `claude-pressure/` | `/pressure-test` for Claude Code: neutralised decision, independent agents, blind judge. |
 | `sci-hub-mcp-server/` | Paper full-text MCP server gated by `jev_decide` (OpenAlex first, Sci-Hub fallback). |
 | `screenlive/` | Small Rust app: Gemini watches the screen live, Claude Code runs approved tasks. |

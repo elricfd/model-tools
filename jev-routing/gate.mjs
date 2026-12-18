@@ -105,6 +105,14 @@ function selftest() {
     record(dir, 's3', good);
     stop(dir, 's3', tmp, Date.now() + 3 * 86400000);
     assert.deepEqual(readdirSync(dir), []);
+    // as a hook: a stop that names its files checks them, for a host with no hook per edit
+    const hook = (files) => spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'h', cwd: tmp, files }), encoding: 'utf8', env: { ...process.env, JEV_ROUTING_LOG: join(tmp, 'log', 'routing.jsonl') } });
+    writeFileSync(bad, 'export const a = ;\n');
+    const sent = hook([good, bad]);
+    assert.equal(sent.status, 2);
+    assert.match(sent.stderr, /1 edited file fails its check \(round 1 of 3\):\n- .*bad\.mjs/);
+    writeFileSync(bad, 'export const a = 2;\n');
+    assert.deepEqual([hook([bad]).status, existsSync(join(tmp, 'log', 'gate', 'h.txt'))], [0, false]);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   console.log('gate selftest ok');
 }
@@ -117,6 +125,8 @@ async function hook() {
   if (!i?.session_id) return;
   if (i.hook_event_name === 'PostToolUse') { if (i.tool_input?.file_path) record(DIR, i.session_id, i.tool_input.file_path); return; }
   if (i.hook_event_name !== 'Stop') return;
+  // a host with no hook per edit (codeg, for agents other than Claude) names the turn's edited files with the stop
+  for (const f of Array.isArray(i.files) ? i.files : []) record(DIR, i.session_id, String(f));
   const r = stop(DIR, i.session_id, i.cwd);
   if (r.code) { process.stderr.write(r.text + '\n'); process.exitCode = r.code; }
   else if (r.text) process.stdout.write(JSON.stringify({ systemMessage: r.text }));
