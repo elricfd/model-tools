@@ -51,7 +51,6 @@ if (Test-Path (Join-Path $dir '.git')) {
   $cloned = Ok { git clone -q $repo $dir }
   Remove-Item Env:GIT_TERMINAL_PROMPT, Env:GCM_INTERACTIVE
   if (-not $cloned) {
-    # the repo is private: the GitHub CLI signs in through the browser and lends git its token
     if (-not (Ok { gh auth status })) { Say 'Sign in to GitHub in the browser'; gh auth login --hostname github.com --git-protocol https --web }
     gh auth setup-git
     git clone -q $repo $dir

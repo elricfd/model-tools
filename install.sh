@@ -27,7 +27,6 @@ main() {
   else
     mkdir -p "$(dirname "$DIR")"
     if ! GIT_TERMINAL_PROMPT=0 git clone -q "$REPO" "$DIR" 2>/dev/null; then
-      # the repo is private: the GitHub CLI signs in through the browser and lends git its token
       if ! gh auth status >/dev/null 2>&1; then
         say "Sign in to GitHub in the browser"
         gh auth login --hostname github.com --git-protocol https --web </dev/tty
