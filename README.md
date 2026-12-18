@@ -17,23 +17,31 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 
 ## Install
 
-On a new machine (installs missing prerequisites, clones into `~/Documents/Github/model-tools`, and opens the GUI installer):
+On a new machine, one command installs missing prerequisites, clones into `~/Documents/Github/model-tools` and opens the GUI installer. Each block holds the command alone, so it pastes cleanly into zsh, which by default does not treat `#` as a comment.
+
+macOS or Fedora:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh  # macOS, Fedora (--cli or setup.mjs args for terminal mode)
+curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 ```
 
+Terminal mode instead of the GUI (any `setup.mjs` arguments also select it):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --cli
+```
+
+Windows PowerShell:
+
 ```powershell
-irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex  # Windows PowerShell
+irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 ```
 
 In an existing checkout (requires Node 22.5+):
 
-```sh
-node install-gui.mjs                                 # GUI: paste keys, run setup, sign in & connect Codeg
-node setup.mjs [--dry-run] [--only a,b] [--skip a,b] # CLI setup (--only desktop adds Claude Desktop MCPs, --only freefall installs Freefall)
-node keys.mjs enter | export | import [--replace] [-]
-```
+- `node install-gui.mjs`: GUI, paste keys, run setup, sign in and connect Codeg.
+- `node setup.mjs [--dry-run] [--only a,b] [--skip a,b]`: CLI setup (`--only desktop` adds Claude Desktop MCPs, `--only freefall` installs Freefall).
+- `node keys.mjs enter | export | import [--replace] [-]`
 
 Still manual: Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants. Close Codeg once when `codeg-config` needs DB updates; it runs the `codeg-server` of the release that last opened Codeg's database, so after Codeg updates itself past the releases pinned in `CODEG` and `CODEG_OLD` in `setup.mjs`, pin the new one there. `codeg-config` copies the workspace background image, and Codeg shows it once you switch it on under Settings > Appearance (Codeg keeps appearance in its own window, out of setup's reach).
 
