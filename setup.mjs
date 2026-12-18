@@ -78,7 +78,7 @@ const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncCla
     // design skills reach a session only when Jev reads its prompt as design work, see jev-routing/design.mjs
     UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/design.mjs'), timeout: 10 }] }] } };
 // design skills for jev-routing/design.mjs, each at a commit whose skills/ was audited (scripts, hooks, instructions to the agent) before it was pinned here
-const DESIGN = { 'anti-slop': ['https://github.com/miqdadbadjuber/anti-slop', '823aa67efe896817bc6699769dd778f0dea04059'], 'taste-skill': ['https://github.com/Leonxlnx/taste-skill', '7de35f0ae302b709f3d3e402d637288bd0298632'] };
+const DESIGN = { 'taste-skill': ['https://github.com/Leonxlnx/taste-skill', '7de35f0ae302b709f3d3e402d637288bd0298632'] };
 // freefall (voice and screen agent, github.com/walidboulanouar/freefall) at v0.3.0, source read at tag commit 8fc22dd
 // each sha256 is the release's SHA256SUMS line and the digest GitHub reports for the asset; binaries are unsigned
 const FREEFALL = { base: 'https://github.com/walidboulanouar/freefall/releases/download/v0.3.0/', files: {
