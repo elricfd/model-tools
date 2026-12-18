@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import assert from 'node:assert';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { DIRS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { STEPS, codegDataDir, codegInstalled, codegPlan, codegSnap, findClaude, newer, npmVer, opencodeDir, which } from './setup.mjs';
+import { STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findClaude, newer, npmVer, opencodeDir, which } from './setup.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
@@ -160,7 +160,7 @@ export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtension
 
   const cs = readJsonSafe(join(home, '.claude/settings.json')) ?? {};
   const hookCmds = Object.values(cs.hooks ?? {}).flat().flatMap((g) => (g.hooks ?? []).map((h) => String(h.command ?? '')));
-  const hooks = ['no-coauthor', 'agent-guard', 'lint', 'gate'].filter((name) => hookCmds.some((c) => c.includes(`${name}.mjs`)));
+  const hooks = ['no-coauthor', 'agent-guard', 'lint', 'gate', 'design'].filter((name) => hookCmds.some((c) => c.includes(`${name}.mjs`)));
 
   const agySet = readJsonSafe(join(home, '.gemini/antigravity-cli/settings.json')) ?? {};
   const ocPerm = Array.isArray(ocDoc?.permissions)
@@ -207,12 +207,12 @@ const findGh = () => which('gh', [
 ]);
 
 const findAgy = (dataDir) => findCodegAcpBin(dataDir, 'antigravity-acp', 'antigravity')
-  || which('agy', [join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+  || which('agy', [join(HOME, '.local/bin'), join(HOME, 'AppData/Local/agy/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 
 const findOpenCode = (dataDir) => findCodegAcpBin(dataDir, 'opencode', 'opencode')
   || which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 
-const findCodegCli = (dataDir) => which('codeg-cli', [join(dataDir, 'cli/bin')]);
+const findCodegCli = (dataDir) => codegCli(dataDir);
 
 // claude.cmd on Windows cannot be spawned directly without cmd.exe when installed via npm
 function claudeArgv(args) {

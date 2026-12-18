@@ -35,7 +35,7 @@ node setup.mjs [--dry-run] [--only a,b] [--skip a,b] # CLI setup (--only desktop
 node keys.mjs enter | export | import [--replace] [-]
 ```
 
-Still manual: Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants. Close Codeg once when `codeg-config` needs DB updates.
+Still manual: Gmail/Calendar sign-in, starting `screenpipe record`, and macOS Accessibility / Screen Recording / Microphone grants. Close Codeg once when `codeg-config` needs DB updates; it runs the `codeg-server` of the release that last opened Codeg's database, so after Codeg updates itself past the releases pinned in `CODEG` and `CODEG_OLD` in `setup.mjs`, pin the new one there. `codeg-config` copies the workspace background image, and Codeg shows it once you switch it on under Settings > Appearance (Codeg keeps appearance in its own window, out of setup's reach).
 
 `jev-routing/design.mjs` runs on each prompt and asks Jev six yes/no questions about the prompt text. On a yes above 0.7 it tells the session to call `jev_check` for the [anti-slop](https://github.com/miqdadbadjuber/anti-slop) brief, and for whole-site or copy work it also names the [taste-skill](https://github.com/Leonxlnx/taste-skill) `SKILL.md` files to read; a Jev failure adds nothing. The `design` step fetches taste-skill at a pinned commit, `skills/` only, into `~/.local/share/jev/design-skills`, a folder no agent scans. `update.mjs` does not download, so a machine gets it, or a moved pin, from `node setup.mjs --only design`. To move the pin, audit the new commit's `skills/`, change the hash in `DESIGN` in `setup.mjs` and rerun the step.
 
