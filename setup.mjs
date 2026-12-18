@@ -4,7 +4,7 @@
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir, platform as osPlatform, arch as osArch } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -645,10 +645,12 @@ async function freefall() {
     if (bad) return ['failed', bad];
     if (WIN) {
       // per-machine package: /passive lets Windows show its allow-changes prompt, /qn would fail without one
-      const r = run(['msiexec', '/i', pkg, '/passive', '/norestart'], { timeout: 15 * 60000 });
+      // Windows Installer refuses a package reached through a junction a user made (~/.local is one under a dotfiles setup), so it gets the real path
+      const real = realpathSync(pkg);
+      const r = run(['msiexec', '/i', real, '/passive', '/norestart'], { timeout: 15 * 60000 });
       if (r.ok && freefallInstalled()) return merge([['done', 'installed freefall v0.3.0; Start menu > Freefall plans in dry-run, freefall-windows --text "..." in a new terminal'], cfg()]);
       keep = true;
-      return ['needs', `the installer did not finish (${r.err || 'freefall-windows.exe not found afterwards'}); from an administrator terminal: msiexec /i "${pkg}" /passive`];
+      return ['needs', `the installer did not finish (${r.err || 'freefall-windows.exe not found afterwards'}); from an administrator terminal: msiexec /i "${real}" /passive`];
     }
     if (process.platform === 'darwin') return merge([macInstall(pkg, tmp), cfg()]);
     const dest = join(HOME, '.local/bin/freefall');
