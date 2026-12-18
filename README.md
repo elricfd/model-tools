@@ -20,11 +20,11 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 On a new machine (installs missing prerequisites, clones into `~/Documents/Github/model-tools`, and opens the GUI installer):
 
 ```sh
-curl -fsSL <install.sh URL> | sh                     # macOS, Fedora (--cli or setup.mjs args for terminal mode)
+curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh  # macOS, Fedora (--cli or setup.mjs args for terminal mode)
 ```
 
 ```powershell
-irm <install.ps1 URL> | iex                          # Windows PowerShell
+irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex  # Windows PowerShell
 ```
 
 In an existing checkout (requires Node 22.5+):
