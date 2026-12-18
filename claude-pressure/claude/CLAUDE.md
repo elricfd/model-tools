@@ -1,7 +1,7 @@
 
 ## Jev
 jev_decide (mcp server jev) sees only the text you send it, never the session. Use it to classify a request that fits in a few lines: the Sci-Hub gate, or a tier when I ask for one. Decide approach questions yourself. Never call it from a subagent. Describe every option in neutral words. Status low_confidence or unavailable is no answer: decide yourself. Skip when I say "bypass jev".
-For writing/editing prose or designing/reviewing UI, keep style checklists out of memory: call jev_check (mcp server jev) with mode:"brief" before starting and mode:"check" on the draft or UI (plus contrast hex pairs for UI) before delivering; skip when I say "bypass jev".
+For writing/editing prose, keep style checklists out of memory: call jev_check (mcp server jev) with mode:"brief" before starting and mode:"check" on the draft before delivering; skip when I say "bypass jev".
 
 ## Model routing
 Tiers, picked without a jev call: haiku = mechanical or read-only work (search, lookup, summarise, rename, format); sonnet = ordinary engineering (clearly specified change, localised bug, tests); opus = hard or high-stakes work (design, ambiguous debugging, security); fable = extreme cases only (2.5x opus cost). When two tiers both fit, take the higher one, except into fable.
