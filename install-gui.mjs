@@ -347,6 +347,33 @@ function openBrowser(url) {
   } catch { /* terminal URL is printed */ }
 }
 
+// a chromium-family browser in --app mode shows the page as its own window, no tabs or address bar;
+// a separate profile makes it a separate process that exits when the window closes
+export function appWindowArgv(url, profile, plat = process.platform, env = process.env, find = which, exists = existsSync) {
+  const apps = plat === 'darwin' ? ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium', 'Vivaldi']
+    .flatMap((n) => ['/Applications', join(env.HOME || HOME, 'Applications')].map((d) => join(d, `${n}.app`, 'Contents', 'MacOS', n)))
+    : plat === 'win32' ? [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter(Boolean)
+      .flatMap((d) => [join(d, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), join(d, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        join(d, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')])
+    : [];
+  const bin = apps.find((p) => exists(p))
+    || (plat === 'linux' ? ['chromium-browser', 'chromium', 'google-chrome', 'google-chrome-stable', 'brave-browser', 'microsoft-edge'].map((n) => find(n)).find(Boolean) : undefined);
+  if (!bin) return null;
+  return [bin, [`--app=${url}`, `--user-data-dir=${profile}`, '--window-size=840,620', '--no-first-run', '--no-default-browser-check', '--disable-background-mode']];
+}
+
+// shortcut: without a chromium-family browser (stock macOS has only Safari, stock Fedora only Firefox) the page opens as a browser tab
+// skipped: native macOS webview window, add when a Mac without Chrome, Edge or Brave needs it
+function openAppWindow(url) {
+  const argv = appWindowArgv(`${url}&app=1`, join(tmpdir(), 'model-tools-installer-window'));
+  if (!argv) return null;
+  try {
+    const c = spawn(argv[0], argv[1], { stdio: 'ignore', windowsHide: false });
+    c.on('error', () => {});
+    return c;
+  } catch { return null; }
+}
+
 function launchCodegDesktop(dataDir) {
   const cli = findCodegCli(dataDir);
   if (cli) {
@@ -602,9 +629,9 @@ function readJson(req) {
   });
 }
 
-function renderHtml(csrfToken) {
+function renderHtml(csrfToken, app = false) {
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${app ? ' class="app"' : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -665,6 +692,11 @@ function renderHtml(csrfToken) {
 
   /* Guided wizard layout */
   .wizard { display: grid; grid-template-columns: 204px minmax(0, 1fr); min-height: 460px; }
+  /* app window: the installer is the whole window, no frame or margin around it */
+  .app .shell-wrap { display: block; padding: 0; }
+  .app .window { max-width: none; min-height: 100dvh; border: 0; border-radius: 0; display: flex; flex-direction: column; }
+  .app #app-body { flex: 1; display: flex; flex-direction: column; }
+  .app #app-body > * { flex: 1; }
   .rail { background: var(--rail); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
   .step-tab {
     appearance: none; width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
@@ -1244,6 +1276,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('click', (e) => {
+  // the app window has its own empty profile, so sign-in pages go to the default browser, where the person is signed in
+  const ext = e.target.closest('a[target="_blank"]');
+  if (ext) { e.preventDefault(); api('/api/open-url', { url: ext.href }).catch((err) => toast(err.message)); return; }
   const tab = e.target.closest('button[data-step]');
   if (tab && !state?.job?.running) {
     captureInputs();
@@ -1311,7 +1346,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
         if (!safeEq(url.searchParams.get('t'), bootToken)) return json(res, 401, { error: 'Invalid launch token' });
         res.writeHead(302, {
           'Set-Cookie': `mt_sess=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
-          Location: '/',
+          Location: url.searchParams.has('app') ? '/?app=1' : '/',
           'Cache-Control': 'no-store',
         });
         return res.end();
@@ -1330,7 +1365,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
         });
-        return res.end(renderHtml(csrfToken));
+        return res.end(renderHtml(csrfToken, url.searchParams.has('app')));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -1392,6 +1427,12 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           const r = jobs.runConnect();
           return json(res, r.ok ? 202 : 409, r);
         }
+        if (url.pathname === '/api/open-url') {
+          const target = String(body.url ?? '');
+          if (!/^https:\/\/[^\s"'<>]+$/.test(target)) return json(res, 400, { error: 'Only https links open' });
+          openBrowser(target);
+          return json(res, 200, { ok: true });
+        }
         if (url.pathname === '/api/open-codeg') {
           const r = launchCodegDesktop(codegDataDir(process.platform, process.env, ctx.home));
           return json(res, r.ok ? 200 : 400, r);
@@ -1426,6 +1467,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
 
   return {
     bootToken,
+    busy: () => Boolean(jobs.snapshot()?.running),
     async listen(wantPort = 0) {
       await new Promise((done, fail) => {
         server.once('error', fail);
@@ -1520,6 +1562,10 @@ async function selftest() {
       if (!WIN) assert.equal(statSync(join(fakeRepo, 'jev-routing/.env')).mode & 0o777, 0o600);
       assert.equal(saved.state.keys.find((k) => k.name === 'TYPESAFE_API_KEY').set, true);
       assert.ok(Array.isArray(saved.state.config.mcp.claude) && typeof saved.state.config.hooks.lintRules === 'number');
+      // only https links reach the default browser
+      for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'http://x.example']) {
+        assert.equal((await fetch(`${base}/api/open-url`, { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: bad }) })).status, 400);
+      }
     } finally { await srv.close(); }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 
@@ -1527,6 +1573,14 @@ async function selftest() {
     buildConnectionSummary({ claude: { loggedIn: true, inCodeg: true, apiKeyConflict: false }, antigravity: { loggedIn: true, inCodeg: true }, opencode: { ready: false, inCodeg: true }, codeg: { installed: true, needsConfig: false } }),
     { connected: 2, total: 3, codegReady: true },
   );
+  const has = (...ps) => (p) => ps.includes(p);
+  const edge = join('C:\\PF86', 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  assert.deepEqual(appWindowArgv('http://127.0.0.1:1/', '/prof', 'win32', { 'ProgramFiles(x86)': 'C:\\PF86' }, () => undefined, has(edge)).slice(0, 1), [edge]);
+  const brave = join('/Users/a', 'Applications', 'Brave Browser.app', 'Contents', 'MacOS', 'Brave Browser');
+  const mac = appWindowArgv('http://127.0.0.1:1/', '/prof', 'darwin', { HOME: '/Users/a' }, () => undefined, has(brave));
+  assert.deepEqual([mac[0], mac[1][0], mac[1][1]], [brave, '--app=http://127.0.0.1:1/', '--user-data-dir=/prof']);
+  assert.equal(appWindowArgv('u', '/p', 'linux', {}, (n) => (n === 'chromium' ? '/usr/bin/chromium' : undefined), () => false)[0], '/usr/bin/chromium');
+  assert.equal(appWindowArgv('u', '/p', 'darwin', {}, () => undefined, () => false), null);
   console.log('install-gui selftest ok');
 }
 
@@ -1548,9 +1602,19 @@ if (direct) {
     const srv = createInstallerServer();
     const { url } = await srv.listen(wantPort);
     console.log(`model-tools installer running at:\n  ${url}\nPress Ctrl-C or click Done in the page to stop.`);
-    if (!noOpen) openBrowser(url);
     const stop = () => srv.close().then(() => process.exit(0));
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    const win = noOpen ? null : openAppWindow(url);
+    if (win) {
+      const opened = Date.now();
+      win.on('exit', () => {
+        // a quick exit is a launch handed to a window already open with this profile, not a close
+        if (Date.now() - opened < 5000) return;
+        if (!srv.busy()) return stop();
+        console.log('Window closed; stopping once the running step ends.');
+        const wait = setInterval(() => { if (!srv.busy()) { clearInterval(wait); stop(); } }, 2000);
+      });
+    } else if (!noOpen) openBrowser(url);
   }
 }

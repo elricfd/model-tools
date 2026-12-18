@@ -60,7 +60,7 @@ if (Test-Path (Join-Path $dir '.git')) {
 Set-Location $dir
 
 if ($setupArgs.Count -eq 0) {
-  Say 'Opening GUI installer in your browser'
+  Say 'Opening the GUI installer window'
   node install-gui.mjs
   if ($LASTEXITCODE -ne 0) { throw 'install-gui.mjs failed' }
   Say 'Done. Open a new terminal so the PATH changes apply.'

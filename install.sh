@@ -43,7 +43,7 @@ main() {
   if [ "${1:-}" = "--cli" ]; then shift; use_gui=0; fi
 
   if [ "$use_gui" = 1 ]; then
-    say "Opening GUI installer in your browser"
+    say "Opening the GUI installer window"
     node install-gui.mjs </dev/tty
     say "Done. Open a new terminal so the PATH changes apply."
     return
