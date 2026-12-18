@@ -55,6 +55,8 @@ const BG_WEB = {
 };
 const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity (Permission mode: Turbo) and OpenCode, order Claude Code, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
+// Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
+const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
 // measured 2026-12-15: 79% of main-session cache reads came from turns above 200k context, so compaction starts at
 // 300k instead of the 1M window. The advisor needs feature-flag fetching, and fetching also syncs every claude.ai
@@ -221,7 +223,7 @@ export function mergeServers(doc, path, wants, node, shape) {
   for (const k of path) { if (at[k] === undefined) at[k] = {}; if (!isObj(at[k])) throw new Error(`${path.join('.')} is not an object`); at = at[k]; }
   const notes = [];
   for (const w of wants) {
-    if (w.url) { if (at[w.name] === undefined) at[w.name] = { antigravity: { serverUrl: w.url }, opencode: { type: 'remote', url: w.url } }[shape]; continue; } // remote: any existing entry stays
+    if (w.url) { if (at[w.name] === undefined) at[w.name] = { antigravity: { serverUrl: w.url, ...w.extra }, opencode: { type: 'remote', url: w.url } }[shape]; continue; } // remote: any existing entry stays
     const e = at[w.name], c = e?.command;
     const cmd = w.cmd ?? node;
     const d = mcpDecision(shape === 'opencode' && e ? { type: e.type === 'local' ? 'stdio' : e.type, command: c?.[0], args: c?.slice(1), env: e.environment } : e, w);
@@ -739,8 +741,11 @@ async function agentMcp() {
   const py = venvPy(), sci = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
   const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }, ...(existsSync(py) ? [{ name: 'scihub', kind: 'any', cmd: py, args: [sci], env: {} }] : [])];
   const hint = 'the jev, council, scihub and pubmed (' + PUBMED + ') servers under';
-  return merge([[join(HOME, '.gemini/config/mcp_config.json'), ['mcpServers'], 'antigravity'], [ocFile(), ['mcp', 'servers'], 'opencode']]
-    .map(([f, path, shape]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, wants, process.execPath, shape))));
+  // gmail goes to Antigravity only, signed in through the user's own Google Cloud OAuth client (README); the secret is never printed
+  const [clientId, clientSecret] = ['GMAIL_OAUTH_CLIENT_ID', 'GMAIL_OAUTH_CLIENT_SECRET'].map((n) => process.env[n] || fileKey(n));
+  const gmail = clientId && clientSecret ? [{ name: 'gmail', url: GMAIL, extra: { oauth: { clientId, clientSecret } } }] : [];
+  return merge([[join(HOME, '.gemini/config/mcp_config.json'), ['mcpServers'], 'antigravity', gmail], [ocFile(), ['mcp', 'servers'], 'opencode', []]]
+    .map(([f, path, shape, more]) => editJson(f, `${hint} ${path.join('.')}`, (d) => mergeServers(d, path, [...wants, ...more], process.execPath, shape))));
 }
 
 // pick the newest dated deepseek-v4.1-flash-MMDD-uncensored id from OpenUncensored's /v1/models list; returns null if none match
@@ -1105,6 +1110,8 @@ function selftest() {
     const b4 = JSON.stringify(d);
     mergeServers(d, path, pm, 'node', shape);
     assert.equal(JSON.stringify(d), b4);
+    mergeServers(d, path, [{ name: 'gmail', url: GMAIL, extra: { oauth: { clientId: 'i', clientSecret: 's' } } }], 'node', shape);
+    assert.deepEqual(path.reduce((o, k) => o[k], d).gmail, shape === 'antigravity' ? { serverUrl: GMAIL, oauth: { clientId: 'i', clientSecret: 's' } } : { type: 'remote', url: GMAIL });
     path.reduce((o, k) => o[k], d).pubmed = { url: 'https://mine.example/mcp' };
     assert.deepEqual(mergeServers(d, path, pm, 'node', shape), []);
     assert.equal(path.reduce((o, k) => o[k], d).pubmed.url, 'https://mine.example/mcp');
