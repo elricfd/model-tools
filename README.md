@@ -4,7 +4,7 @@ Routing, local inference, and cross-platform workstation setup for one operator.
 
 | Path | What it is |
 |---|---|
-| `install-gui.mjs` | Installer in its own window (Chrome, Edge or Brave app mode, else a browser tab): paste API keys, run setup, sign in to GitHub / Claude Code / Antigravity / OpenCode, and connect logins to Codeg. |
+| `install-gui.mjs` | Installer in a frameless window (`installer-window/`, Electron fetched on first run; else a Chrome, Edge or Brave app window, else a browser tab): paste API keys, run setup, sign in to GitHub / Claude Code / Antigravity / OpenCode, and connect logins to Codeg. |
 | `setup.mjs` | Idempotent Windows/macOS/Linux setup (Claude Code, Codeg + agents/MCPs/rules/hooks/permissions/hub, screenpipe, sci-hub, ScreenLive). |
 | `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
 | `update.mjs` | Verified self-update on Codeg launch (`--install` for headless 6-hourly checks). |

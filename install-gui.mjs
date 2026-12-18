@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import assert from 'node:assert';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { DIRS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findClaude, newer, npmVer, opencodeDir, which } from './setup.mjs';
+import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findClaude, newer, npmVer, opencodeDir, which } from './setup.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
@@ -374,6 +374,34 @@ function openAppWindow(url) {
   } catch { return null; }
 }
 
+// frameless electron window from installer-window/, fetched there by npm ci on first run and when its version changes
+async function electronBin(dir = join(REPO, 'installer-window')) {
+  const read = (p) => { try { return readFileSync(join(dir, p), 'utf8'); } catch { return ''; } };
+  const want = JSON.parse(read('package.json') || '{}').devDependencies?.electron;
+  const bin = () => { const p = read('node_modules/electron/path.txt') && join(dir, 'node_modules/electron/dist', read('node_modules/electron/path.txt')); return p && existsSync(p) ? p : null; };
+  if (!want) return null;
+  if (JSON.parse(read('node_modules/electron/package.json') || '{}').version === want && bin()) return bin();
+  console.log(`Fetching the installer window (Electron ${want}, about 120 MB, once)...`);
+  const ok = await new Promise((done) => {
+    const c = spawn(NPM[0], [...NPM.slice(1), 'ci', '--no-audit', '--no-fund'], { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+    c.on('error', () => done(false));
+    c.on('exit', (code) => done(code === 0));
+  });
+  return ok ? bin() : null;
+}
+
+async function openElectron(url) {
+  const bin = await electronBin().catch(() => null);
+  if (!bin) return null;
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE; // set in some editor terminals, makes electron run as plain node
+  try {
+    const c = spawn(bin, [join(REPO, 'installer-window'), `${url}&app=frameless`], { stdio: 'ignore', env });
+    c.on('error', () => {});
+    return c;
+  } catch { return null; }
+}
+
 function launchCodegDesktop(dataDir) {
   const cli = findCodegCli(dataDir);
   if (cli) {
@@ -629,9 +657,12 @@ function readJson(req) {
   });
 }
 
-function renderHtml(csrfToken, app = false) {
+// ?app= value -> class on <html>: 1 is a chromium app window, frameless the electron window that has no title bar
+export const appClass = (v) => ({ 1: 'app', frameless: 'app frameless' })[v] || '';
+
+function renderHtml(csrfToken, cls = '') {
   return `<!doctype html>
-<html lang="en"${app ? ' class="app"' : ''}>
+<html lang="en"${cls ? ` class="${cls}"` : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -697,6 +728,11 @@ function renderHtml(csrfToken, app = false) {
   .app .window { max-width: none; min-height: 100dvh; border: 0; border-radius: 0; display: flex; flex-direction: column; }
   .app #app-body { flex: 1; display: flex; flex-direction: column; }
   .app #app-body > * { flex: 1; }
+  /* frameless window: the top bar moves the window and holds its close button */
+  .frameless .topbar { -webkit-app-region: drag; user-select: none; }
+  .frameless .topbar button { -webkit-app-region: no-drag; }
+  #btn-close { display: none; font-size: 16px; line-height: 1; padding-inline: 10px; }
+  .frameless #btn-close { display: inline-flex; }
   .rail { background: var(--rail); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
   .step-tab {
     appearance: none; width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
@@ -803,6 +839,7 @@ function renderHtml(csrfToken, app = false) {
       <div class="row">
         <button id="btn-open-codeg" class="ghost" type="button">Open Codeg</button>
         <button id="btn-quit" class="ghost" type="button">Done</button>
+        <button id="btn-close" class="ghost" type="button" aria-label="Close window" title="Close">&#x2715;</button>
       </div>
     </header>
     <div id="app-body"></div>
@@ -1251,8 +1288,10 @@ function bindDynamic() {
 $('mode-guided').onclick = () => { captureInputs(); mode = 'guided'; render(); };
 $('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
 $('btn-open-codeg').onclick = () => api('/api/open-codeg', {}).then(() => toast('Opening Codeg...')).catch((e) => toast(e.message));
+$('btn-close').onclick = () => window.close();
 $('btn-quit').onclick = async () => {
   try { await api('/api/quit', {}); } catch {}
+  if (document.documentElement.classList.contains('frameless')) return window.close();
   document.body.innerHTML = '<div class="shell-wrap"><div class="window"><div class="adv"><p>Installer stopped.</p></div></div></div>';
 };
 
@@ -1346,7 +1385,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
         if (!safeEq(url.searchParams.get('t'), bootToken)) return json(res, 401, { error: 'Invalid launch token' });
         res.writeHead(302, {
           'Set-Cookie': `mt_sess=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
-          Location: url.searchParams.has('app') ? '/?app=1' : '/',
+          Location: appClass(url.searchParams.get('app')) ? `/?app=${url.searchParams.get('app')}` : '/',
           'Cache-Control': 'no-store',
         });
         return res.end();
@@ -1365,7 +1404,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
         });
-        return res.end(renderHtml(csrfToken, url.searchParams.has('app')));
+        return res.end(renderHtml(csrfToken, appClass(url.searchParams.get('app'))));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -1537,6 +1576,10 @@ async function selftest() {
       assert.ok(setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Strict'));
       const cookie = setCookie.split(';')[0];
 
+      assert.equal(appClass('frameless'), 'app frameless');
+      assert.equal(appClass('x"><script>'), '');
+      assert.ok((await (await fetch(`${base}/?app=frameless`, { headers: { Cookie: cookie } })).text()).includes('<html lang="en" class="app frameless">'));
+
       // HTML page contains CSRF token
       const html = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text();
       const csrf = html.match(/<meta name="csrf" content="([0-9a-f]+)">/)?.[1];
@@ -1605,16 +1648,22 @@ if (direct) {
     const stop = () => srv.close().then(() => process.exit(0));
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    const win = noOpen ? null : openAppWindow(url);
-    if (win) {
+    // electron window, else a chromium app window, else a browser tab
+    const tries = [() => openElectron(url), async () => openAppWindow(url)];
+    const openWindow = async () => {
+      while (tries.length) { const win = await tries.shift()(); if (win) return watch(win); }
+      openBrowser(url);
+    };
+    const watch = (win) => {
       const opened = Date.now();
-      win.on('exit', () => {
-        // a quick exit is a launch handed to a window already open with this profile, not a close
-        if (Date.now() - opened < 5000) return;
+      win.on('exit', (code) => {
+        // a quick exit is a failed start (try the next way) or a launch handed to a window already open with this profile
+        if (Date.now() - opened < 5000) return code ? openWindow() : undefined;
         if (!srv.busy()) return stop();
         console.log('Window closed; stopping once the running step ends.');
         const wait = setInterval(() => { if (!srv.busy()) { clearInterval(wait); stop(); } }, 2000);
       });
-    } else if (!noOpen) openBrowser(url);
+    };
+    if (!noOpen) openWindow();
   }
 }

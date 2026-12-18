@@ -265,7 +265,7 @@ function run(argv, { env, cwd, timeout = 120000 } = {}) {
 }
 const tail = (s) => String(s).trim().split('\n').slice(-3).join(' | ').slice(0, 400);
 // npm.cmd cannot be spawned without a shell, so run npm's own script with this node
-const NPM = (() => {
+export const NPM = (() => {
   const d = dirname(process.execPath);
   const cli = [join(d, 'node_modules/npm/bin/npm-cli.js'), join(d, '../lib/node_modules/npm/bin/npm-cli.js')].find(existsSync);
   return cli ? [process.execPath, cli] : [WIN ? 'npm.cmd' : 'npm'];
