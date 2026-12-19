@@ -55,12 +55,12 @@ Gmail in Antigravity: `agent-mcp` adds Google's Gmail MCP server (`https://gmail
 
 Run `codex login` once. Use `jev --pick "task"` to preview the model and effort, or `jev "task"` to start Codex. Jev uses Sol low for mechanical work, Sol medium for everyday engineering, Astra high for difficult work and Astra xhigh for extreme cases.
 
-Council uses the OpenAI API for `sol` and `astra`. Set `OPENAI_API_KEY` in `jev-routing/.env` to enable those aliases. See [routing and migration](jev-routing/ROUTING.md).
+Council uses your ChatGPT subscription through `codex login` for all four Sol and Astra aliases. See [routing and migration](jev-routing/ROUTING.md).
 
 | lane | models | role |
 |---|---|---|
 | plain work | `qwen` (local, $0) | routine edits, renames, screenshots |
-| OpenAI | `sol` (GPT-6.2 Sol, medium), `astra` (GPT-6.3 Astra, high) | coding, reasoning and vision |
+| ChatGPT via Codex | `sol-low`, `sol` (medium), `astra` (high), `astra-xhigh` | coding, reasoning and vision |
 | abliterated tier | `abl`, `qwen4u`, `kimi`, `ergo`, `ds41` | private corpus and refusal fallback |
 
 ## Checks

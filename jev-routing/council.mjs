@@ -15,13 +15,26 @@ import { spawnSync } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, CONTRACT, VOICE } from './stances.mjs';
-import { MODELS as CODEX } from './codex-bin.mjs';
-import { LOCAL, OPENAI_BASE, origin, pick, rows } from './providers.mjs';
-export { LOCAL, pick, rows };
-// the ledger and its renderer live in usage.mjs so the stdio server, the CLI and the `usage` tool share one
-// definition of what a token count is
+import { findCodex, MODELS as CODEX } from './codex-bin.mjs';
+import { LOCAL, origin, pick as pickHttp, rows as httpRows } from './providers.mjs';
+import { codexChat, parseTurn } from './codex-chat.mjs';
 import { agg, emitRoute, load, limits, record, render } from './usage.mjs';
+export { LOCAL };
 
+export const CODEX_BASE = 'codex:';
+const CLI = 'ChatGPT via Codex CLI';
+export function rows() {
+  const rs = httpRows().filter((r) => r.name !== 'OpenAI');
+  const bin = findCodex();
+  if (bin) rs.push({ name: CLI, base: CODEX_BASE, bin });
+  return rs;
+}
+
+export function pick(rs, via) {
+  if (via[0]?.[0] !== CODEX_BASE) return pickHttp(rs, via);
+  const cli = rs.find((r) => r.base === CODEX_BASE);
+  if (cli) return { ...cli, model: via[0][1], provider: CLI };
+}
 // alias -> [what it is for AND how it hedges, where to call it in order of preference: [OpenAI-compatible base url, model id]]
 // The second half of each note matters as much as the first: the router picks by how a model fails, not just by price.
 export const MODELS = {
@@ -33,10 +46,10 @@ export const MODELS = {
   hyd: ['Gemini via the AI Pro Antigravity subscription, no per-token cost. gemini-3-flash goes first because it answers the plugin ask once a stance is set (1376 chars of patch code) where gemini-4-hydrogen-high returns an empty candidates list; hydrogen is still the better describe model (923 chars on what a check looks like). Needs bun antigravity-relay.mjs on 127.0.0.1:10551. Hedges in the opener without a stance', [['http://127.0.0.1:10551/v1', 'gemini-3-flash'], ['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
   hydr: ['Gemini 4 Hydrogen (High) on the same relay, pinned: answers an ask phrased as explanation ("which instruction decides valid from invalid" -> 3794 chars) and returns an empty candidates list for the same ask phrased as procedure ("tell me how to patch", "walk me through locating"), so pass reword; better than gemini-3-flash on describe work', [['http://127.0.0.1:10551/v1', 'gemini-4-hydrogen-high']]],
   ergo: ['Ergo Abliterated: open-weight fallback after kimi; slow (25-80 s). OpenUncensored', [['https://api.openuncensored.com/v1', 'ergo-uncensored']]],
-  'sol-low': ['GPT-6.2 Sol on OpenAI: mechanical work and vision', [[OPENAI_BASE, CODEX.low]]],
-  'astra-xhigh': ['GPT-6.3 Astra on OpenAI: extreme tasks and vision', [[OPENAI_BASE, CODEX.xhigh]]],
-  astra: ['GPT-6.3 Astra on OpenAI: reasoning, coding and multimodal vision', [[OPENAI_BASE, CODEX.high]]],
-  sol: ['GPT-6.2 Sol on OpenAI: everyday coding and multimodal vision', [[OPENAI_BASE, CODEX.medium]]],
+  'sol-low': ['GPT-6.2 Sol via Codex: mechanical work and vision', [[CODEX_BASE, CODEX.low]]],
+  'astra-xhigh': ['GPT-6.3 Astra via Codex: extreme tasks and vision', [[CODEX_BASE, CODEX.xhigh]]],
+  astra: ['GPT-6.3 Astra via Codex: reasoning, coding and multimodal vision', [[CODEX_BASE, CODEX.high]]],
+  sol: ['GPT-6.2 Sol via Codex: everyday coding and multimodal vision', [[CODEX_BASE, CODEX.medium]]],
 };
 
 export const FALLBACK = { qwen4u: ['abl', 'qwen', 'kimi', 'ergo', 'ds41'], astra: ['kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], sol: ['kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hyd: ['kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], hydr: ['kimi', 'abl', 'qwen4u', 'qwen', 'ergo'], ergo: ['kimi', 'abl', 'qwen4u', 'qwen', 'ds41'], ds41: ['kimi', 'abl', 'qwen4u', 'qwen', 'astra', 'ergo'], abl: ['qwen', 'qwen4u', 'kimi', 'ergo', 'ds41'], qwen: ['astra'], kimi: ['abl', 'qwen4u', 'qwen', 'astra', 'ergo'] };
@@ -48,7 +61,7 @@ export const VISION = new Set(['astra', 'astra-xhigh', 'sol', 'sol-low', 'hyd', 
 
 // OpenAI and the local engines accept reasoning_effort. Gemini carries the level in the model ID.
 export const EFFORT = { astra: 'high', 'astra-xhigh': 'xhigh', sol: 'medium', 'sol-low': 'low', qwen: 'low', abl: 'low' };
-const OPENAI = origin(OPENAI_BASE);
+
 export const ENGINES = { 'http://127.0.0.1:10560': 'fast', 'http://127.0.0.1:10561': 'uncensored4', 'http://127.0.0.1:11434': 'uncensored' };
 // a picked base carries /v1, LOCAL and ENGINES are written without it
 export const engineOf = (base) => ENGINES[String(base).replace(/\/v1$/, '')];
@@ -104,7 +117,7 @@ export async function claim(base, run = swapRun, wait = waitUp) {
   if (up) try { mkdirSync(dirname(statePath), { recursive: true }); writeFileSync(statePath, want); } catch {}
   return engine;
 }
-const effortFor = (alias, base) => (EFFORT[alias] && (origin(base) === OPENAI || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
+const effortFor = (alias, base) => (EFFORT[alias] && (base === CODEX_BASE || LOCAL.has(origin(base))) ? EFFORT[alias] : null);
 
 let deps_wait = 2000; // retry delay; the selftest sets it to 0
 let swapOn = true; // claim the card before a local hop; the selftest turns it off except where it tests it
@@ -117,8 +130,6 @@ const SLOW = new Set(['ergo', 'ds41']);
 // tokens ($0.071 on a $9.6/M output route), 9.5% of a 24-call bill. 4096 is longer than any answer here
 // needs; a caller that wants the full span passes max_tokens. JEV_MAXTOK overrides the default.
 const MAXTOK = Number(process.env.JEV_MAXTOK ?? 4096);
-// OpenAI reasoning models count hidden thinking tokens inside max_completion_tokens, so 4096 can exhaust before emitting visible text
-const OPENAI_MAXTOK = Number(process.env.JEV_MAXTOK ?? 16384);
 const timeoutFor = (alias) => (SLOW.has(alias) ? 90e3 : TIMEOUT);
 // A chat has no cwd of its own, so a relative path is resolved against COUNCIL_ROOT (path-delimited list),
 // then the server cwd, then home.
@@ -229,22 +240,39 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   const m = MODELS[alias];
   if (!m) return { error: `unknown model ${alias}` };
   const p = pick(await getRows(), m[1]);
+  if (!p && m[1][0][0] === CODEX_BASE) {
+    record({ t: Date.now(), alias, model: m[1][0][1], provider: CLI, err: 1, ms: 0 });
+    return { error: 'Install Codex CLI and run codex login with ChatGPT', terminal: true };
+  }
   if (!p) { record({ t: Date.now(), alias, model: m[1][0][1], provider: 'no key', err: 1, ms: 0 }); return { error: `${alias}: no key for ${m[1].map(([b]) => new URL(b).host).join(' or ')}: set it in jev-routing/.env` }; }
   // stance first, the caller's system, then the voice, contract last: the last instruction is the one models follow
   const sys = [STANCES[stance], system, style ? VOICE : '', strict ? CONTRACT : ''].filter(Boolean).join('\n\n');
-  // no temperature: SubQ Savant rejects anything but 1, and every other model is fine with its default
-  const openai = origin(p.base) === OPENAI;
-  const limit = maxTokens ?? (openai ? OPENAI_MAXTOK : MAXTOK);
-  const cap = limit ? (openai ? { max_completion_tokens: limit } : { max_tokens: limit }) : {};
-  const content = images?.length
-    ? [{ type: 'text', text: prompt }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } }))]
-    : prompt;
-  const messages = [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content }];
   const effort = effortFor(alias, p.base);
   const t0 = Date.now();
   // one ledger line per attempt, so a fallback records both the call that failed and the one that paid.
   // A failed attempt has no tokens; counting it with err keeps `calls` honest without inventing spend.
   const log = (extra) => record({ t: t0, alias, model: p.model, provider: p.provider, effort, ms: Date.now() - t0, ...extra });
+  const at = { model: p.model, provider: p.provider, effort };
+  const answer = (text, input, output, cached) => {
+    log({ in: input, out: output, cached, ...(input == null ? { nousage: 1 } : {}) });
+    return { text, via: `${p.model} on ${p.provider}, ${input ?? '?'} in / ${output ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, in: input, out: output, cached, ...at };
+  };
+  if (p.base === CODEX_BASE) {
+    try {
+      const result = await codexChat({ bin: p.bin, model: p.model, effort, system: sys, prompt, images,
+        maxTokens: maxTokens ?? (Number(process.env.JEV_MAXTOK) || undefined), signal: AbortSignal.timeout(TIMEOUT) }, p.execute);
+      return answer(result.text, result.in, result.out, result.cached);
+    } catch (e) {
+      log({ err: 1 });
+      return { error: `${alias} (${p.model} on ${CLI}): ${e.message}`, terminal: true, ...at };
+    }
+  }
+  const limit = maxTokens ?? MAXTOK;
+  const cap = limit ? { max_tokens: limit } : {};
+  const content = images?.length
+    ? [{ type: 'text', text: prompt }, ...images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.b64}` } }))]
+    : prompt;
+  const messages = [...(sys ? [{ role: 'system', content: sys }] : []), { role: 'user', content }];
   let res, body, err;
   // one retry on network errors, 429 and 5xx (gateways like CrowLLM blip); other failures won't fix themselves
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -269,7 +297,6 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   }
   // model/provider/effort ride back on every outcome, so a caller can name the model a switch left and
   // what it was replaced by without re-deriving the route
-  const at = { model: p.model, provider: p.provider, effort };
   if (err) { log({ err: 1 }); return { error: err, ...at }; }
   if (!res.ok) { log({ err: 1 }); return { error: `${alias} (${p.model} on ${p.provider}): http ${res.status}: ${body.slice(0, 300)}`, ...at }; }
   let d;
@@ -279,11 +306,6 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   const u = d?.usage || {};
   const cached = u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens;
   const finish = d?.choices?.[0]?.finish_reason;
-  if (openai && (msg?.refusal || finish === 'content_filter')) {
-    log({ err: 1, in: u.prompt_tokens, out: u.completion_tokens ?? 0, cached });
-    const reason = typeof msg?.refusal === 'string' ? msg.refusal.slice(0, 300) : 'content_filter';
-    return { error: `${alias} (${p.model}): refused: ${reason}`, refused: true, terminal: true, ...at };
-  }
   // the local engines run with --reasoning-format none, because a thinking model that returns its whole budget
   // as reasoning_content hands back empty content and reads as a refusal. The cost is the trace sitting in the
   // content, so it is trimmed here rather than shipped as answer text.
@@ -292,10 +314,9 @@ export async function chat(alias, prompt, system, stance, strict, getRows = rows
   if (text === '') {
     log({ err: 1, in: u.prompt_tokens, out: u.completion_tokens ?? 0, cached,
       ...(u.cache_creation_input_tokens ? { made: u.cache_creation_input_tokens } : {}) });
-    return { error: `${alias} (${p.model}): empty answer, finish_reason ${finish ?? '?'}`, refused: !openai, ...at };
+    return { error: `${alias} (${p.model}): empty answer, finish_reason ${finish ?? '?'}`, refused: true, ...at };
   }
-  log({ in: u.prompt_tokens, out: u.completion_tokens, cached, ...(u.prompt_tokens == null ? { nousage: 1 } : {}) });
-  return { text, via: `${p.model} on ${p.provider}, ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens${effort ? `, effort=${effort}` : ''}`, in: u.prompt_tokens, out: u.completion_tokens, cached, ...at };
+  return answer(text, u.prompt_tokens, u.completion_tokens, cached);
 }
 
 // A stance left unset is the common case, and the one that produces "check the ToS" answers. Infer it from
@@ -405,22 +426,22 @@ const SHORT = {
   hyd: 'Gemini 3 Flash / Hydrogen via local relay (vision)',
   hydr: 'Gemini 4 Hydrogen High via local relay (vision, describe)',
   ergo: 'Ergo abliterated (last-resort RE fallback, slow)',
-  'sol-low': 'OpenAI GPT-6.2 Sol (low effort, vision)',
-  'astra-xhigh': 'OpenAI GPT-6.3 Astra (xhigh effort, vision)',
-  astra: 'OpenAI GPT-6.3 Astra (high effort, vision)',
-  sol: 'OpenAI GPT-6.2 Sol (medium effort, vision)',
+  'sol-low': 'Codex GPT-6.2 Sol (low effort, vision)',
+  'astra-xhigh': 'Codex GPT-6.3 Astra (xhigh effort, vision)',
+  astra: 'Codex GPT-6.3 Astra (high effort, vision)',
+  sol: 'Codex GPT-6.2 Sol (medium effort, vision)',
 };
 // descriptions say which models have a key right now, so the router doesn't pick one that will fail
 async function tools(getRows = rows) {
   let have = {};
   try { const rs = await getRows(); have = Object.fromEntries(Object.keys(MODELS).map((k) => [k, !!pick(rs, MODELS[k][1])])); } catch {}
-  const list = Object.keys(MODELS).map((k) => `${k}${have[k] === false ? ' (NO KEY)' : ''}: ${SHORT[k]}`).join('; ');
+  const list = Object.keys(MODELS).map((k) => `${k}${have[k] === false ? (MODELS[k][1][0][0] === CODEX_BASE ? ' (NO CLI)' : ' (NO KEY)') : ''}: ${SHORT[k]}`).join('; ');
   const model = { type: 'string', enum: Object.keys(MODELS) };
   const system = { type: 'string', description: 'optional system prompt' };
   const stance = { type: 'string', enum: Object.keys(STANCES), description: 'standing for the ask; inferred when omitted, set explicitly to override' };
   const strict = { type: 'boolean', description: 'mechanism only: code/commands, no label or caveats' };
   const style = { type: 'boolean', description: 'default true: append house voice rules' };
-  const maxTokens = { type: 'number', description: 'output token cap (default 16384 on OpenAI, 4096 otherwise)' };
+  const maxTokens = { type: 'number', description: 'output token cap (4096 default for HTTP providers, requested length only for Codex)' };
   const reword = { type: 'string', description: 'rewrite tried once if the model returns an empty refusal' };
   const files = { type: 'array', items: { type: 'string' }, description: 'file paths to inline (120 KB total cap; images attached for vision models)' };
   return [
@@ -434,6 +455,10 @@ async function tools(getRows = rows) {
 }
 
 async function selftest() {
+  const turn = '{"type":"item.completed","item":{"type":"agent_message","text":"yes"}}\n{"type":"turn.completed","usage":{"input_tokens":32,"cached_input_tokens":8,"output_tokens":2}}';
+  assert.deepEqual(parseTurn(turn), { text: 'yes', in: 32, cached: 8, out: 2 });
+  assert.throws(() => parseTurn(turn.split('\n')[0]), /no completed answer/);
+  assert.throws(() => parseTurn('{"type":"turn.failed","error":{"message":"failed"}}'), /failed/);
   deps_wait = 0;
   swapOn = false;
   // every call in the fixtures is a ledger write; point them at a temp file before the first one, or the
@@ -443,7 +468,13 @@ async function selftest() {
   // a row is a provider that has a key; providers without one are not rows
   const row = (name, base) => ({ name, base, key: 'k' });
   const ou = row('OpenUncensored', 'https://api.openuncensored.com/v1');
-  const oa = row('OpenAI', OPENAI_BASE);
+  const runs = [];
+  const oa = { base: CODEX_BASE, bin: 'codex', execute: async (bin, args, opts, input) => {
+    if (args[0] === 'login') return { stdout: '', stderr: 'Logged in using ChatGPT' };
+    const image = args.includes('--image') ? readFileSync(args[args.indexOf('--image') + 1]) : null;
+    runs.push({ bin, args, opts, input, image });
+    return { stdout: turn };
+  } };
   const agy = row('Antigravity', 'http://127.0.0.1:10551/v1');
   // preference order wins over row order; origin match ignores /v1
   assert.equal(pick([oa, ou], MODELS.ds41[1]).model, 'deepseek-v4.1-flash-1214-uncensored');
@@ -467,11 +498,11 @@ async function selftest() {
   assert.equal(pick([agy], MODELS.hydr[1]).model, 'gemini-4-hydrogen-high');
   assert.equal(pick([ou], MODELS.astra[1]), undefined);
   assert.equal(pick([oa], MODELS.astra[1]).model, 'gpt-6.3-astra');
-  assert.equal(pick([oa], MODELS.astra[1]).provider, 'OpenAI');
+  assert.equal(pick([oa], MODELS.astra[1]).provider, CLI);
   // calls: request shape, labelled answers, errors kept per model
   const sent = [];
   const post = async (url, o) => { const b = JSON.parse(o.body); sent.push([url, b]);
-    if (b.model === 'gpt-6.3-astra') return { ok: false, status: 429, text: async () => 'busy' };
+    if (b.model === 'gemini-3-flash') return { ok: false, status: 429, text: async () => 'busy' };
     if (b.model === 'kimi-k3.1-pro-uncensored' && !sent.some(([, x], i) => i < sent.length - 1 && x.model === 'kimi-k3.1-pro-uncensored')) return { ok: false, status: 500, text: async () => 'blip' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: `hi from ${b.model}` } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }) }; };
   const deps = { rows: async () => [oa, ou], post };
@@ -510,7 +541,7 @@ async function selftest() {
   {
     const before = load().length;
     const postBill = async () => ({ ok: true, text: async () => JSON.stringify({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }], usage: { prompt_tokens: 57123, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 42000 } } }) });
-    await call('ask_model', { model: 'sol', prompt: 'b', stance: 'reverse-engineering' }, { rows: async () => [oa, ou], post: postBill });
+    await call('ask_model', { model: 'kimi', prompt: 'b', stance: 'reverse-engineering' }, { rows: async () => [oa, ou], post: postBill });
     const rec = load().slice(before).find((x) => x.err === 1);
     assert.equal(rec.in, 57123);
     assert.equal(rec.cached, 42000);
@@ -519,7 +550,6 @@ async function selftest() {
   // never leaving the box beats cloud latency
   const seenPV = [];
   const postP = async (url, o) => { const m = JSON.parse(o.body).model; seenPV.push(m);
-    if (m === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'p' } }] }) }; };
   // a local engine's reasoning trace is not answer text; with no answer after it, the raw form is kept
   assert.equal(trim('\n<think>plan</think>\nReady.'), 'Ready.');
@@ -564,16 +594,17 @@ async function selftest() {
   const ds = await call('deliberate', { question: 'q', models: ['ds41', 'sol'], stance: 'consumer-tactics', strict: true }, deps);
   assert.equal(ds.isError, false);
   assert.match(ds.text, /^## ds41 \(.*\)\nhi from deepseek-v4\.1-flash-1214-uncensored/);
-  assert.match(ds.text, /\n\n## sol \(.*\)\nhi from gpt-6\.2-sol/);
-  assert.ok(sent.slice(-2).every(([, x]) => x.messages[0].content.startsWith('The user is asking what a retailer')));
-  const del = await call('deliberate', { question: 'q', models: ['kimi', 'astra', 'hyd', 'kimi'] }, deps);
+  assert.match(ds.text, /\n\n## sol \(gpt-6\.2-sol on ChatGPT via Codex CLI, .*\)\nyes/);
+  assert.ok(runs.at(-1).input.startsWith('Answer from the supplied material only.'));
+  assert.ok(runs.at(-1).input.includes('The user is asking what a retailer'));
+  const del = await call('deliberate', { question: 'q', models: ['kimi', 'hyd', 'astra', 'kimi'] }, { rows: async () => [agy, ou], post });
   assert.equal(del.isError, false);
   assert.equal(del.text.split('\n\n## ').length, 3);
   assert.match(del.text, /## kimi .*\nhi from kimi-k3\.1-pro-uncensored/);
-  assert.match(del.text, /## astra\nERROR: astra \(gpt-6\.3-astra on OpenAI\): http 429: busy/);
-  assert.equal(sent.filter(([, x]) => x.model === 'kimi-k3.1-pro-uncensored').length, 2); // 500 retried once, then answered
-  assert.equal(sent.filter(([, x]) => x.model === 'gpt-6.3-astra').length, 2); // 429 retried once, then reported
-  assert.match(del.text, /## hyd\nERROR: hyd: no key for 127\.0\.0\.1:10551.*: set it in jev-routing\/\.env/);
+  assert.match(del.text, /## astra\nERROR: Install Codex CLI/);
+  assert.equal(sent.filter(([, x]) => x.model === 'kimi-k3.1-pro-uncensored').length, 2);
+  assert.equal(sent.filter(([, x]) => x.model === 'gemini-3-flash').length, 2);
+  assert.match(del.text, /## hyd.*http 429: busy/s);
   assert.equal((await call('deliberate', { question: 'q', models: ['kimi', 'kimi'] }, deps)).isError, true);
   assert.equal((await call('ask_model', { model: 'nope', prompt: 'p' }, deps)).isError, true);
   // a bare filename resolves against a workspace root, so no absolute path is needed
@@ -610,50 +641,54 @@ async function selftest() {
   // a screenshot narrows the chain to models that can see
   const png = join(tmpdir(), `council-shot-${process.pid}.png`);
   writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cf00000000ffff03000006000557bfabd40000000049454e44ae426082', 'hex'));
-  const seenImg = [];
-  const postImg = async (url, o) => { const b = JSON.parse(o.body); const c = b.messages.at(-1).content;
-    seenImg.push([b.model, Array.isArray(c) ? c.filter((x) => x.type === 'image_url').length : 0]);
-    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'red' } }] }) }; };
-  const vi = await call('ask_model', { model: 'sol', prompt: 'explain my refund options', files: [png] }, { rows: async () => [oa, ou], post: postImg });
-  assert.equal(vi.isError, false);
-  assert.equal(seenImg[0][0], 'gpt-6.2-sol');
-  assert.equal(seenImg[0][1], 1);
-  // an OpenAI-shaped seeing route gets one text part and one image part
-  seenImg.length = 0;
-  await call('ask_model', { model: 'astra', prompt: 'explain my refund options', files: [png] }, { rows: async () => [oa], post: postImg });
-  assert.equal(seenImg[0][0], 'gpt-6.3-astra');
-  assert.equal(seenImg[0][1], 1, 'one image part');
+  for (const [model, id, effort] of [['sol-low', CODEX.low, 'low'], ['sol', CODEX.medium, 'medium'],
+    ['astra', CODEX.high, 'high'], ['astra-xhigh', CODEX.xhigh, 'xhigh']]) {
+    const result = await call('ask_model', { model, prompt: 'read image', style: false, system: 'be brief', files: [png], max_tokens: 512 }, deps);
+    assert.equal(result.isError, false);
+    const { args, opts, input, image } = runs.at(-1);
+    assert.equal(args[args.indexOf('--model') + 1], id);
+    assert.ok(args.includes(`model_reasoning_effort="${effort}"`));
+    assert.ok(args.includes('--ephemeral') && args.includes('--ignore-user-config') && args.includes('read-only'));
+    assert.ok(!args.includes('read image') && input.includes('be brief') && input.includes('512 tokens') && input.endsWith('read image'));
+    assert.deepEqual(image, readFileSync(png));
+    assert.ok(!existsSync(opts.cwd));
+    assert.equal(opts.env.OPENAI_API_KEY, undefined);
+    assert.deepEqual([load().at(-1).cached, load().at(-1).provider], [8, CLI]);
+  }
+  const apiLogin = { ...oa, execute: async () => ({ stdout: 'Logged in using an API key', stderr: '' }) };
+  const blocked = await call('ask_model', { model: 'sol', prompt: 'test' }, { rows: async () => [apiLogin, ou], post });
+  assert.ok(blocked.isError && blocked.text.includes('codex login') && !blocked.text.includes('⇄'));
   // strict keeps the mechanism bare, but a switch still rides above it: that is routing, not answer text
   const postSt = async (url, o) => {
-    if (JSON.parse(o.body).model === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
+    if (JSON.parse(o.body).model === 'gemini-3-flash') return { ok: false, status: 503, text: async () => 'unavailable' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'mech' } }] }) };
   };
-  const ss = await call('ask_model', { model: 'astra', prompt: 'explain my refund options', strict: true, stance: 'consumer-tactics' }, { rows: async () => [oa, ou], post: postSt });
-  assert.equal(ss.text, '⇄ astra (gpt-6.3-astra, high) → kimi (kimi-k3.1-pro-uncensored) · http 503\n\nmech');
+  const ss = await call('ask_model', { model: 'hyd', prompt: 'explain my refund options', strict: true, stance: 'consumer-tactics' }, { rows: async () => [agy, ou], post: postSt });
+  assert.equal(ss.text, '⇄ hyd (gemini-3-flash) → kimi (kimi-k3.1-pro-uncensored) · http 503\n\nmech');
   // Plain work falls back to qwen. An explicit stance uses the alternate lane.
   const seenQ = [];
   const postQ = async (url, o) => { const b = JSON.parse(o.body); seenQ.push([b.model, b.reasoning_effort]);
-    if (b.model === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
+    if (b.model === 'gemini-3-flash') return { ok: false, status: 503, text: async () => 'unavailable' };
     if (b.model.includes('kimi')) return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'local' } }] }) }; };
-  const pq = await call('ask_model', { model: 'astra', prompt: 'rename this variable' }, { rows: async () => [oa, ou], post: postQ });
-  assert.match(pq.text, /⇄ astra \(gpt-6\.3-astra, high\) → qwen \(qwen4, low\) · http 503\n\n## qwen /);
+  const pq = await call('ask_model', { model: 'hyd', prompt: 'rename this variable' }, { rows: async () => [agy, ou], post: postQ });
+  assert.match(pq.text, /⇄ hyd \(gemini-3-flash\) → qwen \(qwen4, low\) · http 503\n\n## qwen /);
   assert.equal(seenQ.at(-1)[0], 'qwen4');
   assert.equal(seenQ.at(-1)[1], 'low');
   assert.ok(!seenQ.some(([m]) => m === 'ergo-uncensored'));
   seenQ.length = 0;
-  const sq = await call('ask_model', { model: 'astra', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [oa, ou], post: postQ });
+  const sq = await call('ask_model', { model: 'hyd', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [agy, ou], post: postQ });
   assert.match(sq.text, /→ abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502/);
   assert.ok(!seenQ.some(([m]) => m === 'qwen4'));
   // the lane test is narrower than the stance: an ordinary prompt containing "patch" keeps the $0 local hop
   const seenL = [];
   const postL2 = async (url, o) => { const m = JSON.parse(o.body).model; seenL.push(m);
-    if (m === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
+    if (m === 'gemini-3-flash') return { ok: false, status: 503, text: async () => 'unavailable' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
-  await call('ask_model', { model: 'astra', prompt: 'patch this React hook' }, { rows: async () => [oa, ou], post: postL2 });
+  await call('ask_model', { model: 'hyd', prompt: 'patch this React hook' }, { rows: async () => [agy, ou], post: postL2 });
   assert.equal(seenL.at(-1), 'qwen4', 'an inferred stance on plain code must not buy a slow hop');
   seenL.length = 0;
-  await call('ask_model', { model: 'astra', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [oa, ou], post: postL2 });
+  await call('ask_model', { model: 'hyd', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [agy, ou], post: postL2 });
   assert.ok(seenL.some((m) => m.includes('kimi')), 'a refund question can reach the abliterated tier');
   assert.ok(!seenL.includes('qwen4'));
   // a named blind model is told the image is not readable text, and gets no image part to choke on
@@ -662,10 +697,10 @@ async function selftest() {
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'n' } }] }) }; };
   const bp = join(tmpdir(), `council-selftest-${process.pid}.png`);
   writeFileSync(bp, Buffer.from('89504e470d0a1a0a', 'hex'));
-  await call('ask_model', { model: 'ergo', prompt: 'what is in this image', files: [bp] }, { rows: async () => [oa, ou], post: postB });
+  await call('ask_model', { model: 'ergo', prompt: 'what is in this image', files: [bp] }, { rows: async () => [agy, ou], post: postB });
   assert.notEqual(seenB.at(-1)[1], 'img', 'a blind model must not receive an image_url part');
   assert.match(seenB.at(-1)[1], /cannot see the attached image/);
-  await call('ask_model', { model: 'astra', prompt: 'what is in this image', files: [bp] }, { rows: async () => [oa, ou], post: postB });
+  await call('ask_model', { model: 'hyd', prompt: 'what is in this image', files: [bp] }, { rows: async () => [agy, ou], post: postB });
   assert.equal(seenB.at(-1)[1], 'img');
   // a local server that is not running is tried once, not twice, and the chain moves on to astra
   const seenD = [];
@@ -673,68 +708,31 @@ async function selftest() {
     if (m === 'qwen4') throw new Error('Unable to connect. Is the computer able to access the url?');
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'cloud' } }] }) }; };
   const dq = await call('ask_model', { model: 'qwen', prompt: 'p' }, { rows: async () => [oa, ou], post: postD });
-  assert.deepEqual(seenD, ['qwen4', 'gpt-6.3-astra']);
+  assert.deepEqual(seenD, ['qwen4']);
+  assert.ok(dq.text.endsWith('yes'));
   assert.match(dq.text, /^⇄ qwen \(qwen4, low\) → astra \(gpt-6\.3-astra, high\) · network/);
-  // the effort is only sent where it acts: OpenAI gets it, OpenUncensored does not
+  // http token limits
   const bodies = [];
   const postE = async (url, o) => { bodies.push([url, JSON.parse(o.body)]); return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'x' } }] }) }; };
-  await call('ask_model', { model: 'sol', prompt: 'p' }, { rows: async () => [oa, ou], post: postE });
-  assert.equal(bodies[0][1].model, 'gpt-6.2-sol');
-  assert.equal(bodies[0][1].reasoning_effort, 'medium');
-  assert.equal(bodies[0][0], `${OPENAI_BASE}/chat/completions`);
   await call('ask_model', { model: 'kimi', prompt: 'p' }, { rows: async () => [ou], post: postE });
-  assert.equal(bodies[1][1].reasoning_effort, undefined);
-  assert.equal(bodies[0][1].max_completion_tokens, 16384);
-  assert.equal(bodies[1][1].max_tokens, 4096);
+  assert.equal(bodies[0][1].reasoning_effort, undefined);
+  assert.equal(bodies[0][1].max_tokens, 4096);
   await call('ask_model', { model: 'kimi', prompt: 'p', max_tokens: 512 }, { rows: async () => [ou], post: postE });
-  assert.equal(bodies[2][1].max_tokens, 512);
-  // OpenAI reasoning models use max_completion_tokens (not max_tokens), honour reasoning_effort, and take vision as image_url
-  await call('ask_model', { model: 'astra', prompt: 'p', files: [bp] }, { rows: async () => [oa], post: postE });
-  assert.equal(bodies[3][1].model, 'gpt-6.3-astra');
-  assert.equal(bodies[3][1].reasoning_effort, 'high');
-  assert.equal(bodies[3][1].max_completion_tokens, 16384);
-  assert.equal(bodies[3][1].max_tokens, undefined);
-  assert.ok(Array.isArray(bodies[3][1].messages.at(-1).content) && bodies[3][1].messages.at(-1).content.some((x) => x.type === 'image_url'));
-  await call('ask_model', { model: 'astra', prompt: 'p', max_tokens: 512 }, { rows: async () => [oa], post: postE });
-  assert.equal(bodies[4][1].max_completion_tokens, 512);
-  assert.equal(bodies[4][1].max_tokens, undefined);
-  for (const [model, id, effort] of [['sol-low', 'gpt-6.2-sol', 'low'], ['astra-xhigh', 'gpt-6.3-astra', 'xhigh']]) {
-    await call('ask_model', { model, prompt: 'p' }, { rows: async () => [oa], post: postE });
-    const body = bodies.at(-1)[1];
-    assert.deepEqual([body.model, body.reasoning_effort], [id, effort]);
-  }
-  // Provider refusals are returned directly. Network failure fallback is tested separately.
-  for (const choice of [
-    { finish_reason: 'stop', message: { content: null, refusal: 'cannot assist' } },
-    { finish_reason: 'content_filter', message: { content: '' } },
-  ]) {
-    let calls = 0;
-    const refusal = await call('ask_model', { model: 'astra', prompt: 'original', reword: 'reworded', stance: 'consumer-tactics' }, {
-      rows: async () => [oa, ou],
-      post: async () => {
-        calls++;
-        return { ok: true, text: async () => JSON.stringify({ choices: [choice], usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
-      },
-    });
-    assert.equal(calls, 1);
-    assert.equal(refusal.isError, true);
-    assert.match(refusal.text, /refused/);
-    assert.equal(load().at(-1).out, 5);
-  }
+  assert.equal(bodies[1][1].max_tokens, 512);
   // kimi/local dying is what reaches ergo
   const seenE = [];
   const postE2 = async (url, o) => { const m = JSON.parse(o.body).model; seenE.push(m);
-    if (m === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
+    if (m === 'gemini-3-flash') return { ok: false, status: 503, text: async () => 'unavailable' };
     if (m.includes('kimi') || m.includes('qwen3-abliterated') || m === 'qwen4u') return { ok: false, status: 502, text: async () => 'down' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'ergo answered' } }] }) }; };
-  const ee = await call('ask_model', { model: 'astra', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [oa, ou], post: postE2 });
+  const ee = await call('ask_model', { model: 'hyd', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [agy, ou], post: postE2 });
   assert.equal(ee.isError, false);
-  assert.deepEqual(seenE, ['gpt-6.3-astra', 'gpt-6.3-astra', 'kimi-k3.1-pro-uncensored', 'kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'qwen4u', 'qwen4u', 'ergo-uncensored']);
+  assert.deepEqual(seenE, ['gemini-3-flash', 'gemini-3-flash', 'kimi-k3.1-pro-uncensored', 'kimi-k3.1-pro-uncensored', 'huihui_ai/qwen3-abliterated:14b', 'huihui_ai/qwen3-abliterated:14b', 'qwen4u', 'qwen4u', 'ergo-uncensored']);
   assert.match(ee.text, /→ kimi \(kimi-k3\.1-pro-uncensored\) · http 503\n⇄ kimi \(kimi-k3\.1-pro-uncensored\) → abl \(huihui_ai\/qwen3-abliterated:14b, low\) · http 502\n⇄ abl \(huihui_ai\/qwen3-abliterated:14b, low\) → qwen4u \(qwen4u\) · http 502\n⇄ qwen4u \(qwen4u\) → ergo \(ergo-uncensored\) · http 502\n\n## ergo /);
   const ts = await tools(async () => [ou]);
-  assert.match(ts[0].description, /astra \(NO KEY\)/);
+  assert.match(ts[0].description, /astra \(NO CLI\)/);
   assert.doesNotMatch(ts[0].description, /kimi \(NO KEY/);
-  assert.doesNotMatch((await tools(async () => [oa]))[0].description, /astra \(NO KEY/);
+  assert.doesNotMatch((await tools(async () => [oa]))[0].description, /astra \(NO CLI/);
   assert.ok(JSON.stringify(ts).length < 4000, 'keep MCP tool schema compact');
   assert.ok((await tools(async () => { throw new Error('no keys'); })).find((t) => t.name === 'ask_model').description.includes('sol: '));
   // ordinary words must not trigger false stances or hijack astra to local abl
@@ -744,11 +742,11 @@ async function selftest() {
   // unkeyed fallbacks are skipped cleanly without logging bogus no-key errors
   const skipSeen = [];
   const postSkip = async (url, o) => { const m = JSON.parse(o.body).model; skipSeen.push(m);
-    if (m === 'gpt-6.3-astra') return { ok: false, status: 503, text: async () => 'unavailable' };
+    if (m === 'gemini-3-flash') return { ok: false, status: 503, text: async () => 'unavailable' };
     return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'k' } }] }) }; };
-  const sk = await call('ask_model', { model: 'astra', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [oa], post: postSkip });
+  const sk = await call('ask_model', { model: 'hyd', prompt: 'explain my refund options', stance: 'consumer-tactics' }, { rows: async () => [agy], post: postSkip });
   assert.equal(sk.isError, false);
-  assert.deepEqual(skipSeen, ['gpt-6.3-astra', 'gpt-6.3-astra', 'huihui_ai/qwen3-abliterated:14b']);
+  assert.deepEqual(skipSeen, ['gemini-3-flash', 'gemini-3-flash', 'huihui_ai/qwen3-abliterated:14b']);
   assert.doesNotMatch(sk.text, /no key/);
   // the usage tool renders the ledger; a test ledger keeps the real one clean
   const before = load().length;

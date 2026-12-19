@@ -17,7 +17,7 @@ import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSna
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-const CORE_KEYS = new Set(['TYPESAFE_API_KEY', 'OPENUNCENSORED_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY']);
+const CORE_KEYS = new Set(['TYPESAFE_API_KEY', 'OPENUNCENSORED_API_KEY', 'GEMINI_API_KEY']);
 const SETUP_STATUSES = new Set(['ok', 'done', 'needs', 'would', 'skipped', 'failed']);
 const MAX_BODY = 256 * 1024;
 
@@ -857,7 +857,7 @@ const KEY_LABELS = {
   OPENUNCENSORED_API_KEY: 'OpenUncensored (OpenCode)',
   TYPESAFE_API_KEY: 'TypeSafe (jev)',
   GEMINI_API_KEY: 'Gemini (ScreenLive)',
-  OPENAI_API_KEY: 'OpenAI (Astra and Sol)',
+  OPENAI_API_KEY: 'OpenAI API (optional model listing only)',
   CODEG_HUB_API_KEY: 'Codeg Hub',
   ANTIGRAVITY_RELAY_KEY: 'Antigravity relay',
 };

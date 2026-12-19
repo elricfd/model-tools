@@ -46,7 +46,7 @@ if (argv[0] === '--selftest') {
   // every alias must have a provider with a key, or the router is advertising a dead route
   const r = rows();
   const dead = Object.entries(MODELS).filter(([, [, via]]) => !pick(r, via)).map(([alias]) => alias);
-  chk('every model alias has a key', dead.length === 0, dead.length ? `no key for ${dead.join(', ')}` : `${Object.keys(MODELS).length} aliases`);
+  chk('every model alias has a provider', dead.length === 0, dead.length ? `missing provider for ${dead.join(', ')}` : `${Object.keys(MODELS).length} aliases`);
 
   // a relative filename has to resolve to something, or the files feature is a trap
   const probe = await resolveFile('stances.mjs');

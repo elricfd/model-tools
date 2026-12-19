@@ -21,6 +21,15 @@ Use `jev "task"` to start an interactive Codex session. Run a checklist with `je
 
 ## Council
 
-Council calls the OpenAI API directly. Set `OPENAI_API_KEY` in the environment or in `jev-routing/.env` to enable `sol` at medium effort and `astra` at high effort. Use `sol-low` or `astra-xhigh` for the other two effort levels. All four aliases accept images. Codex CLI sign-in and API billing are separate.
+Run `codex login` and choose ChatGPT. Council checks the login before each Sol or Astra call. All four aliases use your ChatGPT subscription and accept images. Council stops on a Codex error and never switches to API billing.
 
-Run `node jev-routing/doctor.mjs` to check provider configuration. Adding `--live=sol,astra` makes billable requests. The [December measurements](measurements-2026-12.md) describe the previous setup and its retired models.
+| Alias | Model | Effort |
+|---|---|---|
+| `sol-low` | GPT-6.2 Sol | low |
+| `sol` | GPT-6.2 Sol | medium |
+| `astra` | GPT-6.3 Astra | high |
+| `astra-xhigh` | GPT-6.3 Astra | xhigh |
+
+Each call runs in a temporary directory with a read-only sandbox. Council passes the prompt and instructions over stdin. Codex treats `max_tokens` as a requested answer length. HTTP providers still enforce their token limits.
+
+Run `node jev-routing/doctor.mjs --live=sol-low,sol,astra,astra-xhigh` to check all four routes against your subscription. The [December measurements](measurements-2026-12.md) describe the previous setup.

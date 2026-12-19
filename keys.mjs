@@ -167,7 +167,7 @@ async function selftest() {
     assert.deepEqual(Object.values(importKeys('hello', { repo })).flat(), []);
   } finally { rmSync(repo, { recursive: true, force: true }); }
   assert.equal(hints().TYPESAFE_API_KEY, 'TypeSafe: jev');
-  assert.equal(hints().OPENAI_API_KEY, 'OpenAI: astra (GPT-6.3 Astra) and sol (GPT-6.2 Sol), optional');
+  assert.equal(hints().OPENAI_API_KEY, 'OpenAI: optional API model listing in models.mjs');
   // a fake terminal: typing, a paste with arrow keys in it, backspace, then Enter
   const tty = Object.assign(new EventEmitter(), { setRawMode: (m) => { tty.raw = m; }, resume() {}, pause() {} }), shown = [];
   const p = masked('K: ', tty, { write: (s) => shown.push(s) });
