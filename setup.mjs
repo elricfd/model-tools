@@ -70,6 +70,7 @@ const CODEX_ROUTE = {
   hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(CODEX_HOME, 'hooks/no-coauthor.mjs') }] },
     // routing rules that must hold whatever the context has kept of AGENTS.md: model and effort on every Agent call, no jev_decide inside a subagent
     { matcher: 'Agent|spawn_agent|mcp__jev__jev_decide', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/agent-guard.mjs') }] }],
+    // codex also matches apply_patch through Edit and Write
     // semantic lint: substantial code, writing and UI edits go to Jev against jev-routing/lint*-rules.txt; runs from the repo so update.mjs keeps rules current
     PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/lint.mjs'), timeout: 30 }] },
       // stop gate: each edited file is noted here and checked when Codex stops (syntax, then its own --selftest), see jev-routing/gate.mjs
@@ -850,6 +851,7 @@ async function routing() {
     addHooks(d, CODEX_ROUTE.hooks);
     return [];
   });
+  if (hooks[0] === 'done') hooks[1] += '. Review new hooks in Codex Settings > Hooks or run /hooks in the CLI.';
   return defaults ? merge([hooks, [DRY ? 'would' : 'done', `set Sol medium in ${config}`]]) : hooks;
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Codex PostToolUse hook on Edit|Write|MultiEdit + shared engine for jev_check (decider.mjs)
+// Codex PostToolUse hook on Edit|Write|MultiEdit|apply_patch + shared engine for jev_check (decider.mjs)
 // routes code, writing (no-ai-slop) and UI design (anti-slop) to Jev noul rules in one request;
 // rules Jev answers yes to above FLAG go back to the agent, anything else passes silently
 // node lint.mjs --selftest | --report | --check <code|writing|design> <file>
@@ -7,8 +7,9 @@ import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, relative } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redact } from './redact.mjs';
 import { apiKey, systemone } from './typesafe.mjs';
 import { emitRoute, ROUTING_LOG } from './usage.mjs';
 import { CODE_BRIEF, DESIGN_MODULES, DESIGN_SELECT, WRITING_BRIEF } from './slop-briefs.mjs';
@@ -62,11 +63,13 @@ export function loadRules(domains) {
   });
 }
 
+const sensitive = (base) => /^(?:\.env(?:\.|$)|\.npmrc$|\.netrc$|id_(?:rsa|ed25519|ecdsa)$)|\.(?:pem|key|p12|pfx)$/.test(base);
+
 // file path + optional added text -> rule domains to evaluate, or [] when ignored
 export function domainsFor(path, after = '') {
   if (!path) return [];
   const base = basename(path).toLowerCase();
-  if (IGNORE_BASE.has(base) || /^lint-.*rules\.txt$/.test(base)) return [];
+  if (sensitive(base) || IGNORE_BASE.has(base) || /^lint-.*rules\.txt$/.test(base)) return [];
   const ext = extname(base);
   if (IGNORE_EXT.has(ext) || base.endsWith('.min.js') || base.endsWith('.min.css') || base.endsWith('.d.ts')) return [];
   if (WRITING_EXT.has(ext)) return ['writing'];
@@ -181,11 +184,12 @@ function noteFor(c) {
 export function request(c, rs) {
   const list = normRules(rs);
   const state = { note: noteFor(c) };
-  if (c.file) state.file = c.file;
-  if (c.context) state.context = String(c.context).slice(0, 4000);
-  if (!c.domains || c.domains.includes('code')) state.packages = c.packages ?? [];
-  state.before = String(c.before ?? '').slice(0, CAP);
-  state.after = String(c.after ?? '').slice(0, CAP);
+  if (c.file) state.file = redact(c.file);
+  if (c.context) state.context = redact(String(c.context)).slice(0, 4000);
+  if (!c.domains || c.domains.includes('code')) state.packages = (c.packages ?? []).map(redact);
+  state.before = redact(String(c.before ?? '')).slice(0, CAP);
+  state.after = redact(String(c.after ?? '')).slice(0, CAP);
+  if (state.after.includes('[REDACTED]')) state.note += ' [REDACTED] replaces a possible credential. Judge hardcoded literals by their use, even though their values are hidden.';
   return {
     model: 'jev-latest',
     state,
@@ -218,7 +222,7 @@ export async function inferDomain({ domain, file, text, context, contrast } = {}
     if (ds.length) return { domains: ds, via: 'file' };
   }
   if (contrast?.length && !text && !context) return { domains: ['design'], via: 'contrast' };
-  const sample = String(context || text || '').slice(0, 8000);
+  const sample = redact(String(context || text || '')).slice(0, 8000);
   if (sample && key) {
     const r = await systemOne({
       model: 'jev-latest',
@@ -253,7 +257,7 @@ export async function brief({ domain, context = '' } = {}, key = apiKey()) {
   }
   const r = await systemOne({
     model: 'jev-latest',
-    state: { task: String(context).slice(0, 4000) },
+    state: { task: redact(String(context)).slice(0, 4000) },
     questions: Object.fromEntries(Object.entries(DESIGN_SELECT).map(([k, instructions]) => [k, { type: 'noul', instructions }])),
   }, key, 15000);
   if (!r.ok) {
@@ -278,6 +282,7 @@ export async function jevCheck(args = {}, key = apiKey()) {
   }
   let text = typeof args?.text === 'string' ? args.text : '';
   const file = args?.file ? String(args.file) : '';
+  if (file && sensitive(basename(file).toLowerCase())) return { status: 'error', mode: 'check', reason: 'sensitive file excluded' };
   if (!text && file) {
     try { text = readFileSync(file, 'utf8'); }
     catch (e) { return { status: 'error', mode: 'check', reason: `cannot read ${file}: ${e.message}` }; }
@@ -294,7 +299,7 @@ export async function jevCheck(args = {}, key = apiKey()) {
   const out = await lint(c, rs, key);
   const flags = out.flags.map((f) => ({ ...(f.tier ? { tier: f.tier } : {}), ...(domains.length > 1 ? { domain: f.domain } : {}), rule: f.rule, ...(f.fix ? { fix: f.fix } : {}), p: +f.p.toFixed(2) }));
   const contrastFail = contrast ? contrast.some((x) => x.error || x.normal === 'FAIL') : false;
-  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'mcp', mode: 'check', domain: domainLabel, ...(file ? { file } : {}), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: flags.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
+  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'mcp', mode: 'check', domain: domainLabel, ...(file ? { file: redact(file) } : {}), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: flags.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
   return {
     status: out.status,
     ...(out.status === 'ok' ? { source: 'jev', clean: flags.length === 0 && !contrastFail } : { reason: out.reason }),
@@ -393,6 +398,18 @@ async function selftest() {
   assert.equal(change({ tool_name: 'Write', tool_input: { file_path: '/a.py', content: 'n' }, tool_response: { originalFile: 'o' } }).before, 'o');
   assert.equal(change({ tool_name: 'Edit', cwd: '/s/chat', tool_input: { file_path: '/code/x/a.cs', old_string: '', new_string: 'n' } }).file, '/code/x/a.cs');
   assert.deepEqual(change({ tool_name: 'MultiEdit', tool_input: { file_path: '/a.py', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] } }), { file: '/a.py', before: 'a\n\nc', after: 'b\n\nd', domains: ['code'] });
+  const patch = { tool_name: 'apply_patch', cwd: tmpdir(), tool_input: { command: [
+    '*** Begin Patch', '*** Add File: example.js', ...Array(16).fill('+run();'),
+    '*** Delete File: old.js', '*** Add File: .env.local', '+KEY=hidden',
+    '*** Update File: doc.md', '*** Move to: new doc.md', '@@', ' heading', '-old', '+new',
+    '@@', '+more', '*** End Patch',
+  ].join('\r\n') } };
+  const edits = changes(patch);
+  assert.deepEqual(edits.map((e) => [e.file, shouldLint(e)]), [['example.js', true], ['new doc.md', false]]);
+  assert.deepEqual([edits[1].before, edits[1].after], ['heading\nold', 'heading\nnew\nmore']);
+  assert.deepEqual(changes({ ...patch, tool_response: 'Exit code: 1' }), []);
+  assert.deepEqual(changes({ ...patch, tool_input: { command: 'broken' } }), []);
+  assert.equal(changes({ tool_name: 'Write', cwd: tmpdir(), tool_input: { file_path: 'x.js', content: 'hello' } })[0].path, join(tmpdir(), 'x.js'));
   // WCAG 2.x contrast checker verified against the full antislop-human reference table (including 4.4983 near-threshold)
   for (const [fg, bg, ratio, normal, large] of [
     ['black', 'white', 21.00, 'PASS', 'PASS'],
@@ -444,6 +461,28 @@ async function selftest() {
     const savedLog = process.env.JEV_ROUTING_LOG;
     process.env.JEV_ROUTING_LOG = join(tmp, 'routing.jsonl');
     try {
+      const sample = [
+        'const apiKey = "canary with spaces";', 'TYPESAFE_API_KEY=canary1', "password: 'canary2'",
+        'Authorization: Bearer canary3', 'https://me:canary4@example.org/x', 'sk-proj-canary567890123',
+        '-----BEGIN PRIVATE KEY-----\ncanary6\n-----END PRIVATE KEY-----', '{"access_token":"canary7"}',
+        'ghp_canary8901234567', 'const value = process.env.API_KEY;',
+      ].join('\n');
+      const sent = [];
+      globalThis.fetch = async (_, options) => {
+        sent.push(options.body);
+        return Response.json({ answers: { d: { choice: 'code' } } });
+      };
+      await jevCheck({ text: sample, context: sample }, 'k');
+      await brief({ domain: 'design', context: sample }, 'k');
+      await lint({ file: 'a.js', before: sample, after: sample, packages: ['ghp_canary8901234567'] }, ['q?'], 'k');
+      assert.equal((await jevCheck({ file: '.env.local', text: sample }, 'k')).status, 'error');
+      assert.equal(sent.length, 4);
+      for (const body of sent) {
+        assert.doesNotMatch(body, /canary/);
+        assert.match(body, /\[REDACTED\]/);
+        assert.match(body, /process\.env\.API_KEY/);
+      }
+      assert.doesNotMatch(request({ after: ' '.repeat(CAP - 8) + 'ghp_canary8901234567' }, []).state.after, /ghp_/);
       // tier sorting: HARD before PURPOSE regardless of p
       globalThis.fetch = async () => new Response(JSON.stringify({ answers: { r0: { type: 'noul', noul: 0.95 }, r1: { type: 'noul', noul: 0.8 }, r2: { type: 'noul', noul: 0.4 } } }));
       const lr = await lint({ file: 'a.html', domains: ['design'], before: '', after: '' }, parseRules('[PURPOSE] p?\n[HARD] h? | fix h\n[QUALITY] q?', 'design'), 'k');
@@ -487,19 +526,56 @@ async function selftest() {
   console.log('lint selftest ok');
 }
 
-async function hook() {
-  let raw = '';
-  for await (const c of process.stdin) raw += c;
-  let input, c;
-  try { input = JSON.parse(raw); c = change(input); } catch { return; }
+// codex sends one command per patch and may include several files
+function changes(input) {
+  const { tool_input: i, cwd = process.cwd() } = input;
+  if (input.tool_name !== 'apply_patch') {
+    const c = change(input);
+    return c ? [{ ...c, path: resolve(cwd, i.file_path) }] : [];
+  }
+  if (input.tool_response?.success === false || /^Exit code: [1-9]/.test(input.tool_response)) return [];
+  const patch = typeof i === 'string' ? i : i?.command ?? i?.patch ?? i?.input;
+  if (typeof patch !== 'string' || !patch.trim().startsWith('*** Begin Patch') || !patch.trim().endsWith('*** End Patch')) return [];
+  const files = [];
+  let current;
+  for (const line of patch.split(/\r?\n/)) {
+    const header = line.match(/^\*\*\* (Add|Update|Delete) File: (.+)$/);
+    if (header) {
+      current = null;
+      if (header[1] !== 'Delete' && !sensitive(basename(header[2]).toLowerCase())) {
+        current = { name: header[2], before: [], after: [] };
+        files.push(current);
+      }
+    } else if (current) {
+      if (line.startsWith('*** Move to: ')) current.name = line.slice(13);
+      if (line.startsWith('-') || line.startsWith(' ')) current.before.push(line.slice(1));
+      if (line.startsWith('+') || line.startsWith(' ')) current.after.push(line.slice(1));
+    }
+  }
+  return files.flatMap(({ name, before, after }) => {
+    const path = resolve(cwd, name);
+    const c = change({ cwd, tool_name: 'Edit', tool_input: { file_path: path, old_string: before.join('\n'), new_string: after.join('\n') } });
+    return c ? [{ ...c, path }] : [];
+  });
+}
+
+async function checkEdit(input, c) {
   if (!shouldLint(c)) return;
-  if (c.domains.includes('code')) c.packages = packages(dirname(input.tool_input.file_path));
+  if (c.domains.includes('code')) c.packages = packages(dirname(c.path));
   const rs = loadRules(c.domains);
   const t0 = Date.now();
   const out = await lint(c, rs);
-  const shown = unseen(input.session_id, input.tool_input.file_path, out.flags);
-  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'hook', domain: c.domains.join('+'), phase: 'done', file: c.file, added: added(c.before, c.after), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: shown.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
-  if (shown.length) { process.stderr.write(message(c.file, shown) + '\n'); process.exitCode = 2; }
+  const shown = unseen(input.session_id, redact(c.path), out.flags);
+  emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'hook', domain: c.domains.join('+'), phase: 'done', file: redact(c.file), added: added(c.before, c.after), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: shown.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
+  if (shown.length) { process.stderr.write(message(redact(c.file), shown) + '\n'); process.exitCode = 2; }
+}
+
+async function hook() {
+  let raw = '';
+  for await (const chunk of process.stdin) raw += chunk;
+  let input, edits;
+  try { input = JSON.parse(raw); edits = changes(input); } catch { return; }
+  await Promise.all(edits.map((c) => checkEdit(input, c)));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

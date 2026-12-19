@@ -1145,7 +1145,7 @@ function renderAdvanced() {
   const cfgRows = [
     { name: 'MCP servers', text: mcpParts.join(' · '), ready: Boolean(c?.mcp?.codex?.includes('jev') && c?.mcp?.antigravity?.includes('jev')), steps: 'mcp,agent-mcp' },
     { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ready: ruleHave.length === 4, steps: 'codex-files,rules' },
-    { name: 'Hooks and routing', text: hookParts.join(' · ') || 'None', ready: Boolean(c?.hooks?.ready), steps: 'routing' },
+    { name: 'Hooks and routing', text: hookParts.length ? hookParts.join(' · ') + ' · Review new hooks in Codex Settings > Hooks' : 'None', ready: Boolean(c?.hooks?.ready), steps: 'routing' },
     { name: 'Permissions', text: permParts.join(' · '), ready: c?.permissions?.antigravity === 'always-proceed' && c?.permissions?.opencode === 'allow', steps: 'permissions' },
     { name: 'Codeg features', text: c?.codegFeatures?.length ? c.codegFeatures.join(', ') : 'None detected', ready: (c?.codegFeatures?.length || 0) >= 4, steps: 'codeg-config,update' },
   ];

@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redact } from './redact.mjs';
 import { apiKey, systemone } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
 
@@ -34,7 +35,7 @@ export const SKILLS = [
 
 export const request = (prompt) => ({
   model: 'jev-latest',
-  state: { note: NOTE, request: prompt.slice(0, CAP) },
+  state: { note: NOTE, request: redact(prompt).slice(0, CAP) },
   questions: Object.fromEntries(SKILLS.map((s) => [s.name, { type: 'noul', instructions: s.q }])),
 });
 
@@ -73,6 +74,7 @@ export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
 async function selftest() {
   const rq = request('x'.repeat(CAP + 5));
   assert.equal(rq.state.request.length, CAP);
+  assert.equal(request('design with password="canary"').state.request, 'design with password=[REDACTED]');
   assert.deepEqual(Object.keys(rq.questions), SKILLS.map((s) => s.name));
   assert.deepEqual(rq.questions.ui, { type: 'noul', instructions: SKILLS[0].q });
   assert.deepEqual(picks({ ui: { noul: 0.9 }, copy: { noul: 0.7 }, site: { noul: 0.71 } }), [{ name: 'ui', p: 0.9 }, { name: 'site', p: 0.71 }]);
