@@ -76,10 +76,10 @@ Say "node setup.mjs $setupArgs"
 node setup.mjs @setupArgs
 Sync-Path
 
-# claude.cmd, since PowerShell's default policy can refuse the claude.ps1 shim npm writes beside it
-if ((Has claude.cmd) -and -not (Ok { claude.cmd auth status })) {
-  Say 'Sign in to Claude Code'
-  claude.cmd auth login
-  if ($LASTEXITCODE -ne 0) { Say 'sign in later with: claude auth login' }
+$codexBin = node --input-type=module -e "import { findCodex } from './setup.mjs'; process.stdout.write(findCodex() || '')"
+if ($codexBin -and -not (Ok { & $codexBin login status })) {
+  Say 'Sign in to Codex'
+  & $codexBin login
+  if ($LASTEXITCODE -ne 0) { Say 'sign in later with: codex login' }
 }
 Say 'Done. Open a new terminal so the PATH changes apply.'

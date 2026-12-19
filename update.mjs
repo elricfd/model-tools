@@ -16,10 +16,10 @@ const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
 const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
-const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/design.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'jev-routing/claude-max-relay.mjs', 'setup.mjs', 'keys.mjs', 'install-gui.mjs', 'claude-pressure/claude/pressure-test/pt.mjs'];
+const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/design.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'setup.mjs', 'keys.mjs', 'install-gui.mjs', 'codex-pressure/pressure-test/pt.mjs'];
 // setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
-// (CLAUDE.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
-const SYNC = ['claude-files', 'rules', 'permissions', 'routing', 'opencode', 'codeg-hub'];
+// (AGENTS.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
+const SYNC = ['codex-files', 'rules', 'permissions', 'routing', 'opencode', 'codeg-hub'];
 const REQ = 'sci-hub-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
@@ -111,7 +111,7 @@ export function update(o = {}) {
     if (gd.code || cd.code) { log(`skip: not a git checkout (${firstLine(gd.err || cd.err)})`); return 'not-git'; }
     if (linked(repo, gd.out, cd.out)) { log('skip: linked worktree, only the main checkout updates itself'); return 'linked-worktree'; }
 
-    // 2. on the default branch, clean tracked files (untracked such as .claude/ are fine)
+    // 2. on the default branch, clean tracked files (untracked such as .codex/ are fine)
     const hd = g(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
     const branch = hd.code === 0 && hd.out.startsWith('origin/') ? hd.out.slice(7) : 'main';
     const cur = g(['symbolic-ref', '--short', 'HEAD']);
@@ -374,8 +374,8 @@ function selftest() {
     const repo = join(T, 'repo'), home = join(T, 'home'), statePath = join(T, 'state.json'), lockPath = join(T, 'lock');
     const A = 'a'.repeat(40), B = 'b'.repeat(40);
     mkdirSync(repo, { recursive: true });
-    mkdirSync(join(home, '.claude/pressure-test'), { recursive: true });
-    writeFileSync(join(home, '.claude', 'pressure-test/pt.mjs'), 'old\n');
+    mkdirSync(join(home, '.agents/skills/pressure-test'), { recursive: true });
+    writeFileSync(join(home, '.agents/skills', 'pressure-test/pt.mjs'), 'old\n');
     const snap = () => readdirSync(home, { recursive: true }).map((f) => { try { return `${f}:${readFileSync(join(home, f), 'utf8')}`; } catch { return f; } }).sort().join('|');
     const before = snap();
     const fake = (o = {}) => {
@@ -454,9 +454,9 @@ function selftest() {
     assert.match(x.text, /running MCP servers keep the old code until restarted/);
     assert.equal(snap(), before);
     // home sync: changed steps and a failing exit reach the log, unchanged steps do not; no requirements change gives no pip notice
-    x = go({ diff: ['x.js'] }, { sync: () => ({ code: 1, out: 'ok      rules        \ndone    claude-files update ~/.claude/CLAUDE.md\n                     update ~/.claude/pressure-test/pt.mjs\nfailed  routing      boom\n' }) });
+    x = go({ diff: ['x.js'] }, { sync: () => ({ code: 1, out: 'ok      rules        \ndone    codex-files update ~/.codex/AGENTS.md\n                     update ~/.agents/skills/pressure-test/pt.mjs\nfailed  routing      boom\n' }) });
     assert.equal(x.r, 'updated'); assert.ok(!/requirements changed|setup: ok/.test(x.text));
-    assert.match(x.text, /setup: done claude-files update ~\/\.claude\/CLAUDE\.md\nsetup: update ~\/\.claude\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only claude-files,rules,permissions,routing,opencode,codeg-hub exited 1/);
+    assert.match(x.text, /setup: done codex-files update ~\/\.codex\/AGENTS\.md\nsetup: update ~\/\.agents\/skills\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only codex-files,rules,permissions,routing,opencode,codeg-hub exited 1/);
     // file list is capped at 15
     x = go({ diff: Array.from({ length: 20 }, (_, i) => `f${i}.js`) });
     assert.match(x.text, /f14\.js, \.\.\. \+5 more/); assert.ok(!x.text.includes('f15.js'));

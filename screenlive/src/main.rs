@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod claude;
+mod codex;
 mod live;
 mod media;
 
@@ -22,7 +22,7 @@ pub enum Ev {
     Audio(Vec<i16>),
     Ask { id: String, task: String },
     AskCancelled(String),
-    ClaudeDone { id: Option<String>, report: claude::Report },
+    CodexDone { id: Option<String>, report: codex::Report },
 }
 
 /// State the audio and capture threads need.
@@ -70,10 +70,11 @@ struct App {
     proactive: bool,
     monitors: Vec<String>,
     folder: String,
+    codex_tier: codex::Tier,
     allow_edits: bool,
     asks: VecDeque<(String, String)>,
-    claude_busy: bool,
-    claude_session: Option<(String, String)>, // (folder, session id)
+    codex_busy: bool,
+    codex_session: Option<(String, String)>, // (folder, session id)
 }
 
 /// Reads a setting from the environment, or from a .env file in the current folder or next to the program.
@@ -114,10 +115,11 @@ impl App {
             proactive: false,
             monitors: media::monitor_names(),
             folder: setting("PROJECT_DIR").unwrap_or_else(here),
+            codex_tier: codex::Tier::default(),
             allow_edits: false,
             asks: VecDeque::new(),
-            claude_busy: false,
-            claude_session: None,
+            codex_busy: false,
+            codex_session: None,
         }
     }
 
@@ -164,7 +166,7 @@ impl App {
     }
 
     /// Only called from your own click or keypress: approving a Gemini request, or sending your own text.
-    fn run_claude(&mut self, id: Option<String>, task: String, ctx: &egui::Context) {
+    fn run_codex(&mut self, id: Option<String>, task: String, ctx: &egui::Context) {
         let folder = PathBuf::from(self.folder.trim());
         if !folder.is_dir() {
             let why = format!("Project folder not found: {}", folder.display());
@@ -181,16 +183,17 @@ impl App {
             std::fs::write(&path, media::capture(self.shared.monitor.load(Relaxed), None).ok()?).ok()?;
             Some(path)
         }).flatten();
-        let resume = self.claude_session.as_ref().filter(|s| s.0 == self.folder).map(|s| s.1.clone());
-        let (tx, ctx, edits) = (self.tx.clone(), ctx.clone(), self.allow_edits);
-        self.note("To Claude", task.clone());
-        self.claude_busy = true;
+        let resume = self.codex_session.as_ref().filter(|s| s.0 == self.folder).map(|s| s.1.clone());
+        let (tx, ctx, tier, edits) = (self.tx.clone(), ctx.clone(), self.codex_tier, self.allow_edits);
+        self.note("To Codex", task.clone());
+        self.codex_busy = true;
+        codex::ready();
         self.rt.spawn(async move {
-            let report = claude::run(&task, &folder, edits, resume.as_deref(), shot.as_deref()).await;
+            let report = codex::run(&task, &folder, tier, edits, resume.as_deref(), shot.as_deref()).await;
             if let Some(p) = shot {
                 let _ = std::fs::remove_file(p);
             }
-            let _ = tx.send(Ev::ClaudeDone { id, report });
+            let _ = tx.send(Ev::CodexDone { id, report });
             ctx.request_repaint();
         });
     }
@@ -227,16 +230,16 @@ impl App {
             }
             Ev::Ask { id, task } => self.asks.push_back((id, task)),
             Ev::AskCancelled(id) => self.asks.retain(|a| a.0 != id),
-            Ev::ClaudeDone { id, report } => {
-                self.claude_busy = false;
+            Ev::CodexDone { id, report } => {
+                self.codex_busy = false;
                 if let Some(s) = report.session {
-                    self.claude_session = Some((self.folder.clone(), s));
+                    self.codex_session = Some((self.folder.clone(), s));
                 }
                 if let Some(id) = id {
                     let short: String = report.text.chars().take(4000).collect();
                     self.send(live::tool_reply(&id, &short));
                 }
-                self.note("Claude", report.text);
+                self.note("Codex", report.text);
             }
         }
     }
@@ -279,16 +282,24 @@ impl App {
                 ui.label(format!("Screen capture failed: {e}"));
             }
         });
-        ui.horizontal(|ui| {
-            let label = ui.label("Claude folder");
-            ui.add_enabled(!self.claude_busy, egui::TextEdit::singleline(&mut self.folder).desired_width(260.0))
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Codex folder");
+            ui.add_enabled(!self.codex_busy, egui::TextEdit::singleline(&mut self.folder).desired_width(260.0))
                 .labelled_by(label.id);
-            ui.add_enabled(!self.claude_busy, egui::Checkbox::new(&mut self.allow_edits, "Allow file edits"))
-                .on_hover_text("Off: Claude Code can only read files.");
-            if self.claude_busy {
+            ui.add_enabled(!self.codex_busy, egui::Checkbox::new(&mut self.allow_edits, "Allow file edits"))
+                .on_hover_text("When off, Codex runs with a read-only filesystem sandbox.");
+            ui.add_enabled_ui(!self.codex_busy, |ui| {
+                egui::ComboBox::from_id_salt("codex-tier").selected_text(self.codex_tier.label())
+                    .show_ui(ui, |ui| {
+                        for tier in codex::Tier::ALL {
+                            ui.selectable_value(&mut self.codex_tier, tier, tier.label());
+                        }
+                    });
+            });
+            if self.codex_busy {
                 ui.spinner();
-                if ui.button("Stop Claude").clicked() {
-                    claude::stop();
+                if ui.button("Stop Codex").clicked() {
+                    codex::stop();
                 }
             }
         });
@@ -297,17 +308,17 @@ impl App {
     fn approval(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some((_, task)) = self.asks.front_mut() else { return };
         let mode = if self.allow_edits { "can edit files" } else { "read only" };
-        ui.strong(format!("Gemini wants Claude Code to do this ({mode}). Check it, and edit it if needed:"));
+        ui.strong(format!("Gemini wants Codex to do this ({mode}). Check it, and edit it if needed:"));
         egui::ScrollArea::vertical().id_salt("ask").max_height(160.0)
             .show(ui, |ui| ui.add(egui::TextEdit::multiline(task).desired_width(f32::INFINITY)));
         let (mut run, mut decline) = (false, false);
         ui.horizontal(|ui| {
-            run = ui.add_enabled(!self.claude_busy, egui::Button::new("Run it")).clicked();
+            run = ui.add_enabled(!self.codex_busy, egui::Button::new("Run it")).clicked();
             decline = ui.button("Decline").clicked();
         });
         if (run || decline) && let Some((id, task)) = self.asks.pop_front() {
             if run {
-                self.run_claude(Some(id), task, ctx);
+                self.run_codex(Some(id), task, ctx);
             } else {
                 self.send(live::tool_reply(&id, "The user declined this task."));
             }
@@ -319,7 +330,7 @@ impl App {
         let live = self.conn.is_some();
         // Taken before the text box sees them, so plain Enter sends and Shift+Enter adds a line.
         let focused = ctx.memory(|m| m.has_focus(egui::Id::unique("input")));
-        let (to_claude, to_gemini) = if focused {
+        let (to_codex, to_gemini) = if focused {
             ui.input_mut(|i| (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter),
                 !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
@@ -329,16 +340,16 @@ impl App {
         };
         ui.add(egui::TextEdit::multiline(&mut self.input).id(egui::Id::unique("input"))
             .desired_rows(2).desired_width(f32::INFINITY)
-            .hint_text("Enter sends to Gemini. Ctrl+Enter sends to Claude Code."));
+            .hint_text("Enter sends to Gemini. Ctrl+Enter sends to Codex."));
         let typed = !self.input.trim().is_empty();
-        let (gemini_ok, claude_ok) = (live && typed, !self.claude_busy && typed);
+        let (gemini_ok, codex_ok) = (live && typed, !self.codex_busy && typed);
         ui.horizontal(|ui| {
             let gemini = ui.add_enabled(gemini_ok, egui::Button::new("Send to Gemini")).clicked() || (to_gemini && gemini_ok);
-            let claude = ui.add_enabled(claude_ok, egui::Button::new("Send to Claude Code")).clicked() || (to_claude && claude_ok);
-            if gemini || claude {
+            let codex = ui.add_enabled(codex_ok, egui::Button::new("Send to Codex")).clicked() || (to_codex && codex_ok);
+            if gemini || codex {
                 let t = std::mem::take(&mut self.input).trim().to_owned();
-                if claude {
-                    self.run_claude(None, t, ctx);
+                if codex {
+                    self.run_codex(None, t, ctx);
                 } else {
                     self.send(live::text_msg(&t));
                     self.note("You", t);
@@ -384,7 +395,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        claude::stop();
+        codex::stop();
     }
 }
 

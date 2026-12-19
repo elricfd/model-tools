@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Claude Code hook on two events: PostToolUse (Edit|Write|MultiEdit) notes the edited file for its session,
-// and Stop checks every noted file, sending Claude back (exit 2, stderr) while one fails
+// Codex hook on two events: PostToolUse (Edit|Write|MultiEdit) notes the edited file for its session,
+// and Stop checks every noted file, sending Codex back (exit 2, stderr) while one fails
 // checks: `node --check`, then `node <file> --selftest` for a file inside the session folder that takes that flag
-// the selftest runs code Claude just wrote without a permission prompt, which is why it stays inside the session folder
+// the selftest runs code Codex just wrote without a permission prompt, which is why it stays inside the session folder
 // skipped: .js (jsx in a .js file fails node --check), json (jsonc fails JSON.parse), py, rs, sh, add when one of them bites
 // node gate.mjs --selftest
 import assert from 'node:assert';
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ROUTING_LOG } from './usage.mjs';
 
 const DIR = join(dirname(ROUTING_LOG), 'gate');
-// a check Claude cannot get to pass must not hold the session for good
+// a check Codex cannot get to pass must not hold the session for good
 const CAP = 3;
 const CHECKED = new Set(['.mjs', '.cjs']);
 const TAKES_SELFTEST = /(===\s*|includes\()['"]--selftest['"]/;
@@ -43,7 +43,7 @@ export function check(file, cwd) {
   return run && `--selftest: ${run}`;
 }
 
-// -> { code, text }: 0 lets Claude stop (text, when there is any, is a warning for the person), 2 sends it back with text
+// -> { code, text }: 0 lets Codex stop (text, when there is any, is a warning for the person), 2 sends it back with text
 export function stop(dir, session, cwd, now = Date.now()) {
   const f = note(dir, session);
   let ls;
@@ -54,7 +54,7 @@ export function stop(dir, session, cwd, now = Date.now()) {
   const fails = [...new Set(ls.filter((l) => l !== '#'))].map((p) => [p, check(p, cwd)]).filter(([, why]) => why);
   if (!fails.length || rounds >= CAP) {
     rmSync(f, { force: true });
-    return { code: 0, text: fails.length ? `Stop gate let Claude finish after ${CAP} rounds with checks still failing: ${fails.map(([p]) => p).join(', ')}` : '' };
+    return { code: 0, text: fails.length ? `Stop gate let Codex finish after ${CAP} rounds with checks still failing: ${fails.map(([p]) => p).join(', ')}` : '' };
   }
   appendFileSync(f, '#\n');
   return { code: 2, text: [
@@ -125,7 +125,7 @@ async function hook() {
   if (!i?.session_id) return;
   if (i.hook_event_name === 'PostToolUse') { if (i.tool_input?.file_path) record(DIR, i.session_id, i.tool_input.file_path); return; }
   if (i.hook_event_name !== 'Stop') return;
-  // a host with no hook per edit (codeg, for agents other than Claude) names the turn's edited files with the stop
+  // a host with no hook per edit (codeg, for agents other than Codex) names the turn's edited files with the stop
   for (const f of Array.isArray(i.files) ? i.files : []) record(DIR, i.session_id, String(f));
   const r = stop(DIR, i.session_id, i.cwd);
   if (r.code) { process.stderr.write(r.text + '\n'); process.exitCode = r.code; }

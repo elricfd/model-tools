@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pressure-test helper. run files live in ~/.claude/pressure-test/last/
+// pressure-test helper. run files live in ~/.codex/pressure-test/last/
 // node pt.mjs judge      -> builds judge.txt from neutral + positions only, fails if original wording leaked
 // node pt.mjs --selftest -> dry run on a sample decision
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, mkdtempSync, utimesSync, rmSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import assert from 'node:assert';
 
-const DIR = process.env.PT_DIR || join(homedir(), '.claude/pressure-test/last');
+const DIR = process.env.PT_DIR || join(homedir(), '.codex/pressure-test/last');
 const POSITIONS = ['advocate', 'skeptic', 'gaps'];
 const read = (f, dir = DIR) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '');
 
@@ -75,8 +75,8 @@ function selftest() {
 }
 
 const cmd = process.argv[2];
-mkdirSync(DIR, { recursive: true });
 if (cmd === 'judge') {
+  mkdirSync(DIR, { recursive: true });
   try { buildJudge(); console.log(`blind check passed; judge input: ${join(DIR, 'judge.txt')}`); }
   catch (e) { console.error(e.message); process.exit(1); }
 } else if (cmd === '--selftest') selftest();

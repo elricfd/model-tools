@@ -154,10 +154,11 @@ async function selftest() {
   try {
     for (const d of DIRS) { mkdirSync(join(repo, d)); copyFileSync(join(REPO, d, '.env.example'), join(repo, d, '.env.example')); }
     const env = (d) => parseEnv(read(join(repo, d, '.env')));
-    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nANTHROPIC_API_KEY=two words\r\nPATH=/evil\r\n';
-    assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: ['ANTHROPIC_API_KEY'] });
+    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nUNKNOWN_API_KEY=old\r\nPATH=/evil\r\n';
+    assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: [] });
+    assert.deepEqual(importKeys('OPENAI_API_KEY=two words', { repo }).bad, ['OPENAI_API_KEY']);
     if (!WIN) assert.equal(statSync(join(repo, 'jev-routing/.env')).mode & 0o777, 0o600);
-    assert.ok(env('jev-routing').TYPESAFE_API_KEY === 't1' && env('jev-routing').OPENAI_API_KEY === 'o1' && env('screenlive').GEMINI_API_KEY === 'g1' && !('PATH' in env('jev-routing')) && 'PROJECT_DIR' in env('screenlive'));
+    assert.ok(env('jev-routing').TYPESAFE_API_KEY === 't1' && env('jev-routing').OPENAI_API_KEY === 'o1' && env('screenlive').GEMINI_API_KEY === 'g1' && !('PATH' in env('jev-routing')) && !('UNKNOWN_API_KEY' in env('jev-routing')) && 'PROJECT_DIR' in env('screenlive'));
     assert.deepEqual(importKeys(note, { repo }).same, ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']);
     assert.deepEqual(importKeys('GEMINI_API_KEY=g2', { repo }).kept, ['GEMINI_API_KEY']);
     assert.equal(env('screenlive').GEMINI_API_KEY, 'g1');
@@ -166,7 +167,7 @@ async function selftest() {
     assert.deepEqual(Object.values(importKeys('hello', { repo })).flat(), []);
   } finally { rmSync(repo, { recursive: true, force: true }); }
   assert.equal(hints().TYPESAFE_API_KEY, 'TypeSafe: jev');
-  assert.equal(hints().OPENAI_API_KEY, 'OpenAI: astra (GPT-6.3 Astra, optional)');
+  assert.equal(hints().OPENAI_API_KEY, 'OpenAI: astra (GPT-6.3 Astra) and sol (GPT-6.2 Sol), optional');
   // a fake terminal: typing, a paste with arrow keys in it, backspace, then Enter
   const tty = Object.assign(new EventEmitter(), { setRawMode: (m) => { tty.raw = m; }, resume() {}, pause() {} }), shown = [];
   const p = masked('K: ', tty, { write: (s) => shown.push(s) });

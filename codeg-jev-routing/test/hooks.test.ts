@@ -47,7 +47,7 @@ const turnEnd = (agent = "open_code", stopReason = "end_turn") =>
 describe("prompt.before", () => {
   const design = () => ({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "design note" } }), stderr: "" })
 
-  it("adds design.mjs's note as hidden context for agents other than Claude Code", async () => {
+  it("adds design.mjs's note as hidden context for agents other than Codex", async () => {
     const { host, calls } = await load({ "design.mjs": design })
     expect(await host.runHook("prompt.before", prompt("open_code", "build a landing page"))).toEqual({ append: [{ text: "design note", visible: false }] })
     expect(calls).toEqual([{ script: "design.mjs", payload: { prompt: "build a landing page" } }])
@@ -55,9 +55,9 @@ describe("prompt.before", () => {
     await host.unload()
   })
 
-  it("leaves Claude Code, steers and its own gate prompts alone, and adds nothing when design.mjs says nothing", async () => {
+  it("leaves Codex, steers and its own gate prompts alone, and adds nothing when design.mjs says nothing", async () => {
     const { host, calls } = await load({ "design.mjs": design })
-    expect(await host.runHook("prompt.before", prompt("claude_code", "build a landing page"))).toBeNull()
+    expect(await host.runHook("prompt.before", prompt("codex", "build a landing page"))).toBeNull()
     expect(await host.runHook("prompt.before", prompt("open_code", "more blue", { kind: "steer" }))).toBeNull()
     expect(await host.runHook("prompt.before", prompt("open_code", "Stop gate: ...", { origin: { kind: "extension", instance: "model-tools.jev-routing" } }))).toBeNull()
     expect(calls).toEqual([])
@@ -111,15 +111,15 @@ describe("turn end", () => {
     await host.unload()
   })
 
-  it("checks nothing for Claude Code or for a delegated session", async () => {
-    const claude = await load({})
-    await claude.host.emit("tool.called", edit("e1", [resolve("/w/a.mjs")]))
-    await claude.host.emit("turn.completed", turnEnd("claude_code"))
+  it("checks nothing for Codex or for a delegated session", async () => {
+    const codex = await load({})
+    await codex.host.emit("tool.called", edit("e1", [resolve("/w/a.mjs")]))
+    await codex.host.emit("turn.completed", turnEnd("codex"))
     // dropped, so a later turn of another agent in the same conversation does not inherit them
-    await claude.host.emit("turn.completed", turnEnd())
-    expect(claude.calls).toEqual([])
-    claude.host.assertNotCalled("conversations/get")
-    await claude.host.unload()
+    await codex.host.emit("turn.completed", turnEnd())
+    expect(codex.calls).toEqual([])
+    codex.host.assertNotCalled("conversations/get")
+    await codex.host.unload()
 
     const child = await load({ "gate.mjs": () => ({ code: 2, stdout: "", stderr: "GATE" }) }, "delegate")
     await child.host.emit("tool.called", edit("e1", [resolve("/w/a.mjs")]))

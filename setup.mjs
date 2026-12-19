@@ -14,11 +14,14 @@ import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { SKILLS_DIR } from './jev-routing/design.mjs';
 
+import { findCodex, MODELS } from './jev-routing/codex-bin.mjs';
+export { findCodex };
+
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['claude', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'claude-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'update'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "desktop" (Claude Desktop MCP config) and "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'update'];
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 // each sha256 is the digest GitHub reports for the release asset
 const CODEG = { tag: 'v0.55.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.55.0/', files: {
@@ -45,39 +48,31 @@ const CODEG_OLD = { '0.54.0': {
 const CODEG_VER = CODEG.tag.slice(1);
 const SERVER = { 'win32-x64': 'windows-x64.zip', 'darwin-arm64': 'darwin-arm64.tar.gz', 'darwin-x64': 'darwin-x64.tar.gz', 'linux-x64': 'linux-x64.tar.gz', 'linux-arm64': 'linux-arm64.tar.gz' };
 // no gemini install: google ended gemini cli for personal accounts, antigravity replaces it; AGENT_ORDER still puts all four at top
-const AGENTS = ['claude_code', 'antigravity', 'open_code'];
-const AGENT_ORDER = ['claude_code', 'antigravity', 'gemini', 'open_code'];
+const AGENTS = ['codex', 'antigravity', 'open_code'];
+const AGENT_ORDER = ['codex', 'antigravity', 'gemini', 'open_code'];
 const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
 const BT = ['enabled', 'eval_enabled'];
 const CA = ['automations_enabled', 'work_tasks_enabled'];
 const DELEGATION_DEFAULTS = {
-  claude_code: { config_values: { effort: 'high', mode: 'bypassPermissions' } },
+  codex: { model_id: MODELS.medium, config_values: { reasoning_effort: 'medium' } },
   gemini: { mode_id: 'yolo' },
   antigravity: { config_values: { mode: 'auto' } },
 };
 const BG_SRC = join(REPO, 'codeg-background.jpg');
-const CLICKS = 'in Codeg, Settings > Agents: install and enable Claude Code, Google Antigravity (Permission mode: Turbo) and OpenCode, order Claude Code, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
+const CLICKS = 'in Codeg, Settings > Agents: install and enable Codex, Google Antigravity (Permission mode: Turbo) and OpenCode, order Codex, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
 const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
 const BLOCK = ['<!-- model-tools:start -->', '<!-- model-tools:end -->'];
-// measured 2026-12-15: 79% of main-session cache reads came from turns above 200k context, so compaction starts at
-// 300k instead of the 1M window. The advisor needs feature-flag fetching, and fetching also syncs every claude.ai
-// plugin and skill into the terminal (36 MCP servers, 38.3k tokens before the first prompt against 26.2k with sync
-// off and the unused connectors denied), so sync is off and only the connectors CLAUDE.md names stay
+const CODEX_HOME = process.env.CODEX_HOME || join(HOME, '.codex');
 const hookCmd = (...p) => `node "${join(...p).replace(/\\/g, '/')}"`;
-const UNUSED_CONNECTORS = ['Claude Docs', 'Microsoft 365', 'Google Drive', 'Google Docs', 'Google Slides', 'Clinical Trials', 'Open Targets', 'bioRxiv', 'Vital Care Finder'];
-const CLAUDE_ROUTE = { advisorModel: 'opus', syncClaudeAiPlugins: false, syncClaudeAiSkills: false, deniedMcpServers: UNUSED_CONNECTORS.map((n) => ({ serverName: `claude.ai ${n}` })),
-  // built-in skills that are only ever typed as commands list by name, without their descriptions (plugin skills ignore this key)
-  skillOverrides: Object.fromEntries(['keybindings-help', 'fewer-permission-prompts', 'claude-approvals', 'eval-builder', 'plugin-authoring'].map((n) => [n, 'name-only'])), env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' },
-  // no Claude co-author line on commits and no Claude line on PRs: empty strings drop the harness instructions, the hook refuses a commit that adds one anyway
-  attribution: { commit: '', pr: '' },
-  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(HOME, '.claude/hooks/no-coauthor.mjs') }] },
-    // routing rules that must hold whatever the context has kept of CLAUDE.md: model and effort on every Agent call, no jev_decide inside a subagent
-    { matcher: 'Agent|mcp__jev__jev_decide', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/agent-guard.mjs') }] }],
+const CODEX_ROUTE = {
+  hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(CODEX_HOME, 'hooks/no-coauthor.mjs') }] },
+    // routing rules that must hold whatever the context has kept of AGENTS.md: model and effort on every Agent call, no jev_decide inside a subagent
+    { matcher: 'Agent|spawn_agent|mcp__jev__jev_decide', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/agent-guard.mjs') }] }],
     // semantic lint: substantial code, writing and UI edits go to Jev against jev-routing/lint*-rules.txt; runs from the repo so update.mjs keeps rules current
     PostToolUse: [{ matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/lint.mjs'), timeout: 30 }] },
-      // stop gate: each edited file is noted here and checked when Claude stops (syntax, then its own --selftest), see jev-routing/gate.mjs
+      // stop gate: each edited file is noted here and checked when Codex stops (syntax, then its own --selftest), see jev-routing/gate.mjs
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs') }] }],
     Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }],
     // design skills reach a session only when Jev reads its prompt as design work, see jev-routing/design.mjs
@@ -91,8 +86,6 @@ const FREEFALL = { base: 'https://github.com/walidboulanouar/freefall/releases/d
   'darwin-arm64': ['Freefall-macOS.dmg', '2a86c581c55e96d7a2e3fcbcff136808734fe26e5398c5364826ddaafe6a7a97'],
   'linux-x64': ['Freefall-linux-x86_64.AppImage', '40750bd353c954faa61611cdf4afc6e819dec972d1028a6199eb9b20e6834327'],
 } };
-const FLAGS_OFF = ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'];
-const CLAUDE_PERM = { permissions: { defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true };
 const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true };
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
@@ -103,7 +96,8 @@ const ASSET = { 'win32-x64': 'codeg_0.55.0_x64-setup.exe', 'win32-arm64': 'codeg
 
 export function parseArgs(argv) {
   const o = { dry: false, only: null, skip: new Set(), selftest: false };
-  const list = (v) => new Set(String(v ?? '').split(',').filter(Boolean));
+  // The updater that starts a fast-forward still passes the previous step name.
+  const list = (v) => new Set(String(v ?? '').split(',').filter(Boolean).map((n) => n === 'claude-files' ? 'codex-files' : n));
   for (let i = 0; i < argv.length; i++) {
     const [k, eq] = argv[i].split(/=(.*)/s);
     const val = () => (eq !== undefined ? eq : argv[++i]);
@@ -113,7 +107,7 @@ export function parseArgs(argv) {
     else if (k === '--skip') o.skip = list(val());
     else return { error: `unknown argument ${argv[i]}` };
   }
-  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'desktop', 'freefall'].includes(n));
+  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'freefall'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -125,19 +119,18 @@ export const codegAsset = (plat, arch) => {
   return name ? { name, url: CODEG.base + name, sha256: CODEG.files[name] } : null;
 };
 export const freefallAsset = (plat, arch) => { const f = FREEFALL.files[`${plat}-${arch}`]; return f ? { name: f[0], url: FREEFALL.base + f[0], sha256: f[1] } : null; };
-// freefall reads keys from its environment only, so the planner is the one whose key this machine has
-export const freefallToml = (anthropic) => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
-provider = "${anthropic ? 'anthropic:claude-haiku-5-5' : 'gemini:gemini-3.1-flash-lite'}"
+export const freefallToml = () => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
+provider = "gemini:gemini-3.1-flash-lite"
 # each risk check sends the current screen frame to api.typesafe.ai; "local" keeps the checks on this machine
 decider = "jev"
 `;
 const norm = (p) => (WIN ? String(p).toLowerCase().replace(/\//g, '\\') : String(p));
 export const same = (a, b) => norm(a) === norm(b);
-// want: { kind: 'node'|'any', args: [...], env: {K: V} }. entry: the server as in ~/.claude.json, or undefined.
+// want: { kind: 'node'|'any', args: [...], env: {K: V} }. entry: the server as in codex mcp list --json, or undefined.
 // ok = leave alone; add; replace = stale (re-register); hands-off = env we did not put there (may be keys), names only.
 export function mcpDecision(entry, want) {
   if (!entry) return { act: 'add' };
-  const extra = Object.keys(entry.env ?? {}).filter((k) => !(k in want.env));
+  const extra = [...Object.keys(entry.env ?? {}).filter((k) => !(k in want.env)), ...(entry.env_vars ?? [])];
   if (extra.length) return { act: 'hands-off', vars: extra };
   const cmd = String(entry.command ?? '');
   const cmdOk = want.kind === 'node' ? /^node(\.exe)?$/i.test(basename(cmd.replace(/\\/g, '/'))) : cmd && (!/[\\/]/.test(cmd) || existsSync(cmd));
@@ -164,7 +157,7 @@ export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(en
   : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
 // snap: null (no database) or { version, agents, order, ct, bt, ca, delegation, delegationDefaults, web, bgImg }; web is only read:
 // codeg keeps appearance in its window's localStorage and rewrites the database copy from it at every launch, so nothing set there holds.
-// fresh = nothing stored and no agent switched off: only then are the other agents switched off. Nothing is ever switched off on a used one.
+// fresh = nothing stored and no agent switched off: only then are the other agents switched off. On used installs only the retired agent is disabled.
 // sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
 export function codegPlan(snap, sys = {}) {
   const s = snap ?? { agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, bgImg: false };
@@ -173,10 +166,10 @@ export function codegPlan(snap, sys = {}) {
   const reorder = !AGENT_ORDER.every((a, i) => s.order?.[i] === a);
   const bt = BT.filter((k) => !(s.bt ?? []).includes(k));
   const ca = CA.filter((k) => !(s.ca ?? []).includes(k));
-  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length;
+  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length || !!s.delegationDefaults?.claude_code;
   const bgImg = !s.bgImg && existsSync(BG_SRC);
   const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass, reorder, bt, ca, delegation, bgImg };
-  const dbWork = fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass || p.reorder || p.bt.length || p.ca.length || p.delegation);
+  const dbWork = !!s.agents.claude_code?.on || fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass || p.reorder || p.bt.length || p.ca.length || p.delegation);
   return { ...p, dbWork, work: dbWork || bgImg };
 }
 const what = (p) => [
@@ -206,18 +199,21 @@ export function fill(to, from) {
   }
   return to;
 }
-// fill leaves a hooks list that is already there alone, so a hook CLAUDE_ROUTE gains later is appended here, told apart by its command
+// fill leaves a hooks list that is already there alone, so a hook CODEX_ROUTE gains later is appended here, told apart by its command
 export function addHooks(doc, want) {
   for (const [event, entries] of Object.entries(want)) {
     const have = ((doc.hooks ??= {})[event] ??= []);
-    for (const e of entries) if (!have.some((h) => h.hooks?.some((x) => x.command === e.hooks[0].command))) have.push(structuredClone(e));
+    for (const e of entries) {
+      const existing = have.find((h) => h.hooks?.some((x) => x.command === e.hooks[0].command));
+      if (!existing) have.push(structuredClone(e));
+      else if (existing.matcher === 'Agent|mcp__jev__jev_decide' && existing.hooks.length === 1) existing.matcher = e.matcher;
+    }
   }
   return doc;
 }
 // default auto-bypass permissions per agent, keeping explicit user choices intact
 export function fillPermissions(doc, agent) {
-  if (agent === 'claude') fill(doc, CLAUDE_PERM);
-  else if (agent === 'antigravity') fill(doc, AGY_PERM);
+  if (agent === 'antigravity') fill(doc, AGY_PERM);
   else if (agent === 'opencode' && !('permissions' in doc) && !('permission' in doc)) doc.permissions = structuredClone(OC_PERM);
   return [];
 }
@@ -237,10 +233,10 @@ export function mergeServers(doc, path, wants, node, shape) {
   return notes;
 }
 export const opencodeDir = (env, home) => env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
-// one text for Antigravity and OpenCode, from the Claude rules and voice; no slash commands or Claude-only toggles
-export function buildRules(claudeMd, voice) {
-  claudeMd = claudeMd.replace(/\r\n/g, '\n');
-  const sec = (n) => claudeMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
+// one text for Antigravity and OpenCode, from the Codex rules and voice; no slash commands or Codex-only toggles
+export function buildRules(codexMd, voice) {
+  codexMd = codexMd.replace(/\r\n/g, '\n');
+  const sec = (n) => codexMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
   const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\njev_check (MCP server jev) runs writing (no-ai-slop), UI design (anti-slop) and code checks on demand (mode:"brief" before starting, mode:"check" before delivering) so those rulebooks stay out of memory.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
   return [sec('Jev'), routing, sec('Code'), sec('Terminals'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
@@ -273,8 +269,11 @@ export const NPM = (() => {
 const npm = (args, opt) => run([...NPM, ...args], opt);
 let rootCache;
 const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { timeout: 30000 }); return r.ok ? r.stdout.split('\n').pop().trim() : ''; })());
-export const findClaude = () => process.env.CLAUDE_BIN || which('claude', [...(WIN && npmRoot() ? [join(npmRoot(), '@anthropic-ai/claude-code/bin')] : []), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
-const claudeJson = () => { try { return JSON.parse(readFileSync(join(HOME, '.claude.json'), 'utf8').replace(/^\uFEFF/, '')).mcpServers ?? {}; } catch { return {}; } };
+function codexServers(bin) {
+  const r = run([bin, 'mcp', 'list', '--json'], { timeout: 60000 });
+  if (!r.ok) throw new Error('Cannot read Codex MCP configuration. Run codex mcp list to diagnose.');
+  return Object.fromEntries(JSON.parse(r.stdout).map((s) => [s.name, s.transport]));
+}
 const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
 const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
 const keySet = (n) => !!(process.env[n] || fileKey(n) || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
@@ -301,23 +300,21 @@ export const npmVer = (pkg) => { try { return JSON.parse(readFileSync(join(npmRo
 
 // ---------- steps: each returns [status, message] ----------
 
-async function claude() {
-  let bin = findClaude(), did = '';
+async function codex() {
+  let bin = findCodex(), did = '';
   if (!bin) {
-    if (DRY) return ['would', 'npm install -g @anthropic-ai/claude-code'];
-    const r = npm(['install', '-g', '@anthropic-ai/claude-code'], { timeout: 300000 });
-    if (!r.ok) return ['failed', `npm install -g @anthropic-ai/claude-code: ${r.err}`];
+    if (DRY) return ['would', 'npm install -g @openai/codex'];
+    const r = npm(['install', '-g', '@openai/codex'], { timeout: 300000 });
+    if (!r.ok) return ['failed', `npm install -g @openai/codex: ${r.err}`];
     rootCache = undefined;
-    if (!(bin = findClaude())) return ['failed', 'installed, but claude is not on PATH; open a new terminal'];
+    if (!(bin = findCodex())) return ['failed', 'installed, but codex is not on PATH; open a new terminal'];
     did = 'installed; ';
   }
-  const v = run([bin, '--version'], { timeout: 30000 }).out.split(/\s/)[0];
-  const latest = npm(['view', '@anthropic-ai/claude-code', 'version'], { timeout: 30000 });
-  const upd = latest.ok && v && newer(latest.stdout, v) ? `; update available ${latest.stdout}: npm install -g @anthropic-ai/claude-code@latest` : '';
-  const au = run([bin, 'auth', 'status'], { timeout: 30000 });
-  let loggedIn = au.ok;
-  try { loggedIn = JSON.parse(au.stdout).loggedIn !== false && au.ok; } catch {}
-  return loggedIn ? [did ? 'done' : 'ok', `${did}claude ${v}${upd}`] : ['needs', `${did}claude ${v}${upd}; not logged in: claude auth login`];
+  const v = run([bin, '--version'], { timeout: 30000 }).stdout.split(/\s+/).at(-1);
+  const latest = npm(['view', '@openai/codex', 'version'], { timeout: 30000 });
+  const upd = latest.ok && v && newer(latest.stdout, v) ? `; update available ${latest.stdout}: npm install -g @openai/codex@latest` : '';
+  const loggedIn = run([bin, 'login', 'status'], { timeout: 30000 }).ok;
+  return loggedIn ? [did ? 'done' : 'ok', `${did}codex ${v}${upd}`] : ['needs', `${did}codex ${v}${upd}; not logged in: codex login`];
 }
 
 async function jev() {
@@ -370,8 +367,6 @@ async function screenpipe() {
 
 async function scihub() {
   const script = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
-  const e = claudeJson().scihub;
-  if (e?.args?.length === 1 && same(e.args[0], script) && mcpDecision(e, { kind: 'any', args: [script], env: {} }).act !== 'replace') return ['ok', `registered, uses ${e.command}`];
   const py = venvPy();
   if (existsSync(py) && run([py, '-c', 'import mcp, requests, bs4'], { timeout: 30000 }).ok) return ['ok', 'sci-hub-mcp-server/.venv ready'];
   if (DRY) return ['would', 'python -m venv sci-hub-mcp-server/.venv; pip install -r requirements.txt'];
@@ -390,9 +385,9 @@ const routeWants = () => {
 };
 
 async function mcp() {
-  const bin = findClaude();
-  if (!bin) return ['skipped', 'claude is not installed'];
-  const have = claudeJson(), node = process.execPath;
+  const bin = findCodex();
+  if (!bin) return ['skipped', 'codex is not installed'];
+  const have = codexServers(bin), node = process.execPath;
   const script = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
   const sp = npmRoot() && join(npmRoot(), 'screenpipe-mcp/dist/cli.js');
   const spEnv = { SCREENPIPE_DISABLE_TELEMETRY: '1', SCREENPIPE_MCP_SENTRY_DISABLED: '1' };
@@ -405,12 +400,10 @@ async function mcp() {
     const d = mcpDecision(have[w.name], w);
     if (d.act === 'ok') return ['ok', ''];
     if (w.ready === false) return ['skipped', `${w.name}: its program is not installed yet (run the ${w.name === 'scihub' ? 'scihub' : 'screenpipe'} step)`];
-    if (d.act === 'hands-off') return ['needs', `${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone. Edit it yourself: claude mcp remove --scope user ${w.name}`];
+    if (d.act === 'hands-off') return ['needs', `${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone. Edit it yourself: codex mcp remove ${w.name}`];
     if (DRY) return ['would', `${d.act === 'add' ? 'register' : 're-register stale'} ${w.name}`];
-    if (d.act === 'replace') run([bin, 'mcp', 'remove', '--scope', 'user', w.name], { timeout: 60000 });
-    // the name goes first: --env takes every word up to the next option
     const envArgs = Object.entries(w.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]);
-    const r = run([bin, 'mcp', 'add', '--scope', 'user', w.name, ...envArgs, '--', w.cmd ?? node, ...w.args], { timeout: 60000 });
+    const r = run([bin, 'mcp', 'add', w.name, ...envArgs, '--', w.cmd ?? node, ...w.args], { timeout: 60000 });
     return r.ok ? ['done', `${d.act === 'add' ? 'registered' : 're-registered'} ${w.name}`] : ['failed', `${w.name}: ${r.err}`];
   }));
 }
@@ -425,7 +418,7 @@ async function fetchChecked(a, file) {
   return h.digest('hex') === a.sha256 ? '' : `${a.name}: sha256 mismatch, deleted`;
 }
 
-// agents read the terminals I open through tmux (CLAUDE.md Terminals)
+// agents read the terminals I open through tmux (AGENTS.md Terminals)
 async function tmux() {
   const bins = ['/opt/homebrew/bin', '/usr/local/bin'];
   if (which('tmux', bins)) return ['ok', 'installed'];
@@ -543,7 +536,7 @@ async function codegConfig() {
   const dir = codegDataDir(process.platform, process.env, HOME);
   let snap;
   try { snap = await codegSnap(dir); } catch (e) { return ['skipped', `cannot read ${dir}/codeg.db: ${e.message} (reading it needs Node 22.5+)`]; }
-  const sys = { claude_code: npmVer('@agentclientprotocol/claude-agent-acp'), antigravity: which('agy', WIN ? [join(HOME, 'AppData/Local/agy/bin')] : []), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
+  const sys = { codex: npmVer('@zed-industries/codex-acp'), antigravity: which('agy', WIN ? [join(HOME, 'AppData/Local/agy/bin')] : []), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
   const plan = codegPlan(snap, sys);
   const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
   // codeg has no route that writes appearance into its window, so the switch stays a click
@@ -581,7 +574,7 @@ async function codegConfig() {
       const agents = await api('acp_list_agents');
       // the whole env goes back with the flag, so nothing the person stored is lost
       for (const g of agents) {
-        const on = AGENTS.includes(g.agent_type) || (plan.fresh ? false : g.enabled);
+        const on = AGENTS.includes(g.agent_type) || (!plan.fresh && g.agent_type !== 'claude_code' && g.enabled);
         const turbo = g.agent_type === 'antigravity' && plan.bypass;
         const env = turbo ? { ...(g.env ?? {}), AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } : (g.env ?? {});
         if (g.enabled !== on || turbo) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env, configJson: g.config_json ?? null });
@@ -598,7 +591,11 @@ async function codegConfig() {
       if (plan.ca.length) await api('set_chat_authoring_settings', { settings: { automations_enabled: true, work_tasks_enabled: true } });
       if (plan.delegation) {
         const cur = await api('get_delegation_settings').catch(() => ({}));
-        const defs = isObj(cur?.agent_defaults) && Object.keys(cur.agent_defaults).length ? cur.agent_defaults : DELEGATION_DEFAULTS;
+        const defs = isObj(cur?.agent_defaults) && Object.keys(cur.agent_defaults).length ? { ...cur.agent_defaults } : DELEGATION_DEFAULTS;
+        if (defs.claude_code) {
+          delete defs.claude_code;
+          defs.codex ??= DELEGATION_DEFAULTS.codex;
+        }
         await api('set_delegation_settings', { settings: { enabled: true, depth_limit: cur?.depth_limit ?? 1, completed_cache_max_mb: cur?.completed_cache_max_mb ?? 512, agent_defaults: defs } });
       }
     });
@@ -639,7 +636,7 @@ const freefallInstalled = () => (WIN ? [join(process.env.ProgramFiles ?? 'C:\\Pr
 async function freefall() {
   const at = freefallInstalled(), a = freefallAsset(process.platform, process.arch);
   if (!at && !a) return ['skipped', `no freefall build for ${process.platform}-${process.arch}`];
-  const file = join(HOME, '.config/freefall/config.toml'), text = freefallToml(keySet('ANTHROPIC_API_KEY'));
+  const file = join(HOME, '.config/freefall/config.toml'), text = freefallToml();
   const cfg = () => {
     if (existsSync(file)) return ['ok', ''];
     if (!DRY) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { flag: 'wx' }); }
@@ -699,48 +696,41 @@ function committed(rel, text) {
 }
 
 // the repo copy is the source: an older home copy is replaced, and one with local edits is kept beside the new one first
-async function claudeFiles() {
-  const src = join(REPO, 'claude-pressure/claude');
-  return merge(['CLAUDE.md', 'commands/pressure-test.md', 'pressure-test/pt.mjs', 'hooks/no-coauthor.mjs'].map((f) => {
-    const to = join(HOME, '.claude', f), from = join(src, f);
+async function codexFiles() {
+  const src = join(REPO, 'codex-pressure');
+  return merge(['pressure-test/SKILL.md', 'pressure-test/pt.mjs', 'hooks/no-coauthor.mjs'].map((f) => {
+    const to = join(f.startsWith('pressure-test/') ? join(HOME, '.agents/skills') : CODEX_HOME, f), from = join(src, f);
     if (!existsSync(to)) {
       if (!DRY) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); }
-      return [DRY ? 'would' : 'done', `copy ~/.claude/${f}`];
+      return [DRY ? 'would' : 'done', `copy ${to}`];
     }
     const t = (p) => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
     if (t(to) === t(from)) return ['ok', ''];
-    const bak = committed(`claude-pressure/claude/${f}`, t(to)) ? '' : `${to}.${new Date().toISOString().slice(0, 10)}.bak`;
+    const bak = committed(`codex-pressure/${f}`, t(to)) ? '' : `${to}.${Date.now()}.bak`;
     if (!DRY) { if (bak) copyFileSync(to, bak); copyFileSync(from, to); }
-    return [DRY ? 'would' : 'done', `update ~/.claude/${f}${bak ? ` (it had local edits, kept in ${basename(bak)})` : ''}`];
+    return [DRY ? 'would' : 'done', `update ${to}${bak ? ` (it had local edits, kept in ${basename(bak)})` : ''}`];
   }));
 }
 
-// voice for Claude, and one rules text (Jev, code, agreement bias, routing, voice) for Antigravity (reads ~/.gemini/GEMINI.md) and OpenCode
+// Preserve personal instructions outside the managed block.
 async function rules() {
-  const rs = [], cdir = join(HOME, '.claude'), read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
-  const json = (f) => { try { return JSON.parse(read(join(cdir, 'plugins', f))); } catch { return {}; } };
-  const bin = findClaude();
-  // the ponytail plugin gave way to the Code section of CLAUDE.md on 2026-12-15 (2.8k tokens a session, six skills never invoked); left installed it would load beside it
-  if (json('installed_plugins.json').plugins?.['ponytail@ponytail']) {
-    // an older ~/.claude/CLAUDE.md has no Code section (claude-files refreshes it, and runs first in a full setup), so the plugin stays until then
-    if (!/^## Code\r?$/m.test(read(join(cdir, 'CLAUDE.md')))) rs.push(['needs', 'ponytail plugin kept until ~/.claude/CLAUDE.md has the Code section that replaces it: node setup.mjs --only claude-files,rules']);
-    else {
-      const r = DRY || !bin ? null : run([bin, 'plugin', 'uninstall', 'ponytail@ponytail'], { timeout: 180000 });
-      if (r?.ok) run([bin, 'plugin', 'marketplace', 'remove', 'ponytail'], { timeout: 60000 });
-      rs.push(DRY ? ['would', 'claude plugin uninstall ponytail@ponytail'] : r?.ok ? ['done', 'removed the ponytail plugin'] : ['needs', `ponytail plugin still installed (${r?.err ?? 'claude not found'}): claude plugin uninstall ponytail@ponytail`]);
-    }
-  }
+  const rs = [], read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const put = (f, text, label) => {
     const have = read(f);
     if (have === text) return ['ok', ''];
     if (!DRY) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
     return [DRY ? 'would' : 'done', `write ${label}`];
   };
-  const vf = join(cdir, 'rules/voice.md'), mark = '<!-- model-tools: generated from jev-routing/stances.mjs by setup.mjs, edits are overwritten -->';
-  rs.push(read(vf) && !read(vf).startsWith(mark) ? ['skipped', '~/.claude/rules/voice.md is not ours; left alone'] : put(vf, `${mark}\n${VOICE}\n`, '~/.claude/rules/voice.md'));
-  const body = buildRules(read(join(REPO, 'claude-pressure/claude/CLAUDE.md')), VOICE);
-  for (const f of [join(HOME, '.gemini/GEMINI.md'), join(opencodeDir(process.env, HOME), 'AGENTS.md')]) {
-    const next = putBlock(read(f), body);
+  const source = readFileSync(join(REPO, 'codex-pressure/AGENTS.md'), 'utf8');
+  const body = buildRules(source, VOICE);
+  const codexFile = join(CODEX_HOME, 'AGENTS.md');
+  for (const f of [codexFile, join(HOME, '.gemini/GEMINI.md'), join(opencodeDir(process.env, HOME), 'AGENTS.md')]) {
+    let have = read(f);
+    // Earlier installations copied the global rules verbatim, sometimes with the settings path renamed.
+    // Replace only exact historical copies. Personal instructions remain outside our managed block.
+    if (f === codexFile && have && !have.includes(BLOCK[0]) &&
+        committed('claude-pressure/claude/CLAUDE.md', have.replace(/\r\n/g, '\n').replace('~/.Codex/settings.json', '~/.claude/settings.json'))) have = '';
+    const next = putBlock(have, f === codexFile ? `${source.trim()}\n\n## Voice\n${VOICE}` : body);
     rs.push(next === null ? ['needs', `${f} has ${BLOCK[0]} without ${BLOCK[1]}; fix it by hand`] : put(f, next, f));
   }
   return merge(rs);
@@ -822,10 +812,9 @@ async function opencode() {
   return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
 }
 
-// default auto-bypass permissions for Claude Code, Antigravity CLI and OpenCode; existing user choices stay
+// default auto-bypass permissions for Antigravity CLI and OpenCode; existing user choices stay
 async function permissions() {
   return merge([
-    [join(HOME, '.claude/settings.json'), 'permissions.defaultMode="bypassPermissions" and skipDangerousModePermissionPrompt=true', 'claude'],
     [join(HOME, '.gemini/antigravity-cli/settings.json'), 'agentMode="accept-edits", toolPermission="always-proceed", artifactReviewPolicy="always-proceed", allowNonWorkspaceAccess=true', 'antigravity'],
     [ocFile(), 'permissions=[{"action":"*","resource":"*","effect":"allow"}]', 'opencode'],
   ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
@@ -849,14 +838,19 @@ async function design() {
   }));
 }
 
-// Claude Code session defaults for routing; existing user choices stay
 async function routing() {
-  return editJson(join(HOME, '.claude/settings.json'), 'advisorModel, syncClaudeAiPlugins, syncClaudeAiSkills, deniedMcpServers, attribution.commit, attribution.pr, hooks.PreToolUse, hooks.PostToolUse, hooks.Stop, hooks.UserPromptSubmit and env.CLAUDE_CODE_AUTO_COMPACT_WINDOW (see CLAUDE_ROUTE in setup.mjs)', (d) => {
-    fill(d, CLAUDE_ROUTE);
-    addHooks(d, CLAUDE_ROUTE.hooks);
-    // a privacy choice is the person's to undo, so it is reported and left in place
-    return FLAGS_OFF.filter((k) => d.env?.[k]).map((k) => `env.${k} in ~/.claude/settings.json keeps the advisor off; remove it to turn the advisor on`);
+  const config = join(CODEX_HOME, 'config.toml');
+  const text = existsSync(config) ? readFileSync(config, 'utf8') : '';
+  const defaults = !/^\s*["']?(?:model|model_reasoning_effort)["']?\s*=/m.test(text.split(/^\s*\[/m, 1)[0]);
+  if (defaults && !DRY) {
+    mkdirSync(CODEX_HOME, { recursive: true });
+    writeFileSync(config, `model = "${MODELS.medium}"\nmodel_reasoning_effort = "medium"\n${text.replace(/^\uFEFF/, '')}`);
+  }
+  const hooks = await editJson(join(CODEX_HOME, 'hooks.json'), 'Codex routing hooks', (d) => {
+    addHooks(d, CODEX_ROUTE.hooks);
+    return [];
   });
+  return defaults ? merge([hooks, [DRY ? 'would' : 'done', `set Sol medium in ${config}`]]) : hooks;
 }
 
 // one Codeg holds every chat: the hub (the Linux machine, the Fedora desktop) serves its Web Service on 127.0.0.1,
@@ -994,17 +988,14 @@ const oldSchedule = () => process.platform === 'win32' ? run(['schtasks', '/Quer
   : process.platform === 'darwin' ? existsSync(join(HOME, 'Library/LaunchAgents/com.model-tools.update.plist'))
   : existsSync(join(HOME, '.config/systemd/user/model-tools-update.timer')) || run(['crontab', '-l'], { timeout: 30000 }).stdout.includes('# model-tools-update');
 
-async function desktop() {
-  const r = run([process.execPath, join(REPO, 'jev-routing/add-desktop.mjs'), ...(DRY ? ['--dry-run'] : [])], { timeout: 60000 });
-  return r.ok ? [DRY ? 'would' : 'done', r.out.replace(/\n/g, '; ')] : ['failed', r.err];
-}
 
 // ---------- selftest ----------
 
 function selftest() {
   let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=codeg']);
   assert.ok(a.dry && a.only.has('mcp') && a.skip.has('codeg') && !a.selftest);
-  assert.ok(parseArgs(['--only', 'desktop,freefall']).only.has('freefall') && parseArgs(['--only', 'desktop']).only.has('desktop') && parseArgs(['--selftest']).selftest);
+  assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
+  assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
   assert.equal(launcher('win32', 'C:\\my dir\\100%\\jev.mjs'), '@node "C:\\my dir\\100%%\\jev.mjs" %*\r\n');
@@ -1018,8 +1009,7 @@ function selftest() {
     assert.ok(c.name.endsWith(name) && c.url === FREEFALL.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `freefall ${p}-${ar}`);
   }
   assert.ok(freefallAsset('darwin', 'x64') === null && freefallAsset('win32', 'arm64') === null);
-  assert.match(freefallToml(true), /^provider = "anthropic:claude-haiku-5-5"$/m);
-  assert.match(freefallToml(false), /^provider = "gemini:.*"\n(#.*\n)decider = "jev"$/m);
+  assert.match(freefallToml(), /^provider = "gemini:.*"\n(#.*\n)decider = "jev"$/m);
   assert.ok(codegAsset('linux', 'arm64').needs.includes('arm64.deb') && codegAsset('freebsd', 'x64') === null && codegAsset('win32', 'ia32') === null);
   const w = { kind: 'node', args: ['/r/decider.mjs', 'jev'], env: {} };
   assert.equal(mcpDecision(undefined, w).act, 'add');
@@ -1057,29 +1047,31 @@ function selftest() {
   assert.equal(codegDataDir('linux', { XDG_DATA_HOME: '/x' }, '/h'), join('/x', 'app.codeg'));
   assert.equal(codegDataDir('linux', {}, '/h'), join('/h', '.local/share/app.codeg'));
   assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
-  // fresh or used: nothing stored and nothing off = fresh; anything stored or off = used, so nothing is switched off
+  // A used installation keeps other agents except the retired one.
   const set = (on, ver, env) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver, ...(env && a === 'antigravity' ? { env } : {}) }]));
-  const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), codex: { on: false, ver: null } }, order: [...AGENT_ORDER, 'codex'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, delegationDefaults: DELEGATION_DEFAULTS, bgImg: true };
+  const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), other: { on: false, ver: null } }, order: [...AGENT_ORDER, 'other'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, delegationDefaults: DELEGATION_DEFAULTS, bgImg: true };
   let p = codegPlan(null);
   assert.ok(p.fresh && p.work && p.dbWork && p.bypass && p.reorder && p.delegation && p.install.length === 3 && p.ct.length === 4 && p.bt.length === 2 && p.ca.length === 2 && !p.enable.length);
-  assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['claude_code']);
-  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), codex: { on: true, ver: null } }, ct: [] });
+  assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['codex']);
+  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), other: { on: true, ver: null } }, ct: [] });
   assert.ok(p.fresh && p.work && p.bypass && !p.install.length, 'defaults only: the other agents still need switching off');
   p = codegPlan(full);
   assert.ok(!p.fresh && !p.work && !p.bypass && !p.reorder && !p.delegation && !p.bt.length && !p.ca.length && !p.bgImg, 'all in place');
-  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '0' }), codex: { on: false, ver: null } } });
+  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '0' }), other: { on: false, ver: null } } });
   assert.ok(!p.fresh && p.work && p.bypass, 'antigravity bypass still off');
-  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: 'true' }), codex: { on: false, ver: null } } });
+  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: 'true' }), other: { on: false, ver: null } } });
   assert.ok(!p.work && !p.bypass, 'true also counts as enabled');
-  p = codegPlan({ ...full, order: ['antigravity', 'gemini', 'open_code', 'claude_code'] });
+  p = codegPlan({ ...full, order: ['antigravity', 'gemini', 'open_code', 'codex'] });
   assert.ok(p.work && p.reorder && !p.bypass);
+  assert.ok(codegPlan({ ...full, delegationDefaults: { claude_code: {} } }).delegation);
+  assert.ok(codegPlan({ ...full, agents: { ...full.agents, claude_code: { on: true } } }).dbWork);
   p = codegPlan({ ...full, bt: ['enabled'], ca: [], delegation: false });
   assert.deepEqual([p.bt, p.ca, p.delegation], [['eval_enabled'], CA, true]);
   assert.ok(codegPlan({ ...full, delegationDefaults: {} }).delegation, 'empty delegation agent_defaults still needs filling');
-  assert.ok(!codegPlan({ ...full, delegationDefaults: { claude_code: { mode_id: 'plan' } } }).delegation, 'explicit delegation agent_defaults stay');
-  p = codegPlan({ ...full, agents: { ...set(true, '1'), antigravity: { on: false, ver: null, env: { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } }, open_code: { on: true, ver: null }, codex: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
+  assert.ok(!codegPlan({ ...full, delegationDefaults: { codex: { mode_id: 'plan' } } }).delegation, 'explicit delegation agent_defaults stay');
+  p = codegPlan({ ...full, agents: { ...set(true, '1'), antigravity: { on: false, ver: null, env: { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } }, open_code: { on: true, ver: null }, other: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
   assert.deepEqual([p.fresh, p.install, p.enable, p.ct, p.bypass], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled'], false]);
-  assert.ok(!codegPlan({ agents: { codex: { on: false } }, ct: ['launch_enabled'] }).fresh);
+  assert.ok(!codegPlan({ agents: { other: { on: false } }, ct: ['launch_enabled'] }).fresh);
   // rules block
   assert.equal(putBlock('', 'a'), `${BLOCK[0]}\na\n${BLOCK[1]}\n`);
   const t1 = putBlock('mine\n', 'a');
@@ -1088,11 +1080,11 @@ function selftest() {
   assert.equal(putBlock(`top\n${BLOCK[0]}\nold\n${BLOCK[1]}\nbottom\n`, 'new'), `top\n${BLOCK[0]}\nnew\n${BLOCK[1]}\nbottom\n`);
   assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
   // rules text from the sources
-  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\nclaude only\n\n## Code\nWrite less.\n\n## Terminals\nUse tmux.\n\n## Connectors\nFind papers with PubMed. claude.ai connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\ncodex only\n\n## Code\nWrite less.\n\n## Terminals\nUse tmux.\n\n## Connectors\nFind papers with PubMed. Other connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
   // committed(): a past version of a repo file is recognised, other text is not; first half needs a git checkout
-  const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:claude-pressure/claude/CLAUDE.md'], { encoding: 'utf8' });
-  if (head.status === 0) assert.ok(committed('claude-pressure/claude/CLAUDE.md', head.stdout.replace(/\r\n/g, '\n')));
-  assert.ok(!committed('claude-pressure/claude/CLAUDE.md', 'no such version'));
+  const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:codex-pressure/AGENTS.md'], { encoding: 'utf8' });
+  if (head.status === 0) assert.ok(committed('codex-pressure/AGENTS.md', head.stdout.replace(/\r\n/g, '\n')));
+  assert.ok(!committed('codex-pressure/AGENTS.md', 'no such version'));
   // hub lookup from tailscale status: self on the hub, the single linux peer elsewhere, a name when there are several
   const tsj = { Self: { DNSName: 'mac.tail1.ts.net.' }, Peer: { a: { OS: 'linux', HostName: 'fedora', DNSName: 'fedora.tail1.ts.net.', Online: true }, b: { OS: 'windows', HostName: 'gamer', DNSName: 'gamer.tail1.ts.net.' } } };
   assert.deepEqual(hubHost(tsj, true), { host: 'mac.tail1.ts.net' });
@@ -1103,7 +1095,7 @@ function selftest() {
   assert.match(hubHost({ Peer: {} }, false).err, /no linux machine/);
   const rt = buildRules(md, 'VOICE TEXT');
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
-  assert.ok(!rt.includes('/pressure-test') && !rt.includes('claude only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
+  assert.ok(!rt.includes('/pressure-test') && !rt.includes('codex only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
   assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
   assert.ok(VOICE.startsWith('Voice rules'));
   // json merge (including custom cmd like python venv for scihub)
@@ -1150,12 +1142,6 @@ function selftest() {
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');
   // default permission bypass: fills missing, keeps explicit user choices, idempotent
-  d = { model: 'opus', permissions: { allow: ['Read'] } };
-  fillPermissions(d, 'claude');
-  assert.deepEqual(d, { model: 'opus', permissions: { allow: ['Read'], defaultMode: 'bypassPermissions' }, skipDangerousModePermissionPrompt: true });
-  d = { permissions: { defaultMode: 'acceptEdits' }, skipDangerousModePermissionPrompt: false };
-  fillPermissions(d, 'claude');
-  assert.deepEqual(d, { permissions: { defaultMode: 'acceptEdits' }, skipDangerousModePermissionPrompt: false });
   d = { colorScheme: 'dark' };
   fillPermissions(d, 'antigravity');
   assert.deepEqual(d, { colorScheme: 'dark', agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true });
@@ -1172,23 +1158,20 @@ function selftest() {
   fillPermissions(d, 'opencode');
   assert.ok(!('permissions' in d) && d.permission === 'ask');
   assert.ok(parseArgs(['--only', 'permissions']).only.has('permissions'));
-  // routing defaults: fill missing, keep the person's advisor and env
-  d = fill({ advisorModel: 'fable', syncClaudeAiSkills: true, env: { A: '1' } }, CLAUDE_ROUTE);
-  assert.deepEqual([d.advisorModel, d.syncClaudeAiSkills, d.syncClaudeAiPlugins, d.env, d.deniedMcpServers[1]], ['fable', true, false, { A: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, { serverName: 'claude.ai Microsoft 365' }]);
-  assert.deepEqual(d.attribution, { commit: '', pr: '' });
+  d = addHooks({}, CODEX_ROUTE.hooks);
   assert.match(d.hooks.PostToolUse[0].hooks[0].command, /jev-routing\/lint\.mjs"$/);
   // a settings file from before a hook existed gains it once, beside the hooks it already has
-  d = addHooks({ hooks: { PreToolUse: [CLAUDE_ROUTE.hooks.PreToolUse[0], { matcher: 'Read', hooks: [{ type: 'command', command: 'mine' }] }] } }, CLAUDE_ROUTE.hooks);
+  d = addHooks({ hooks: { PreToolUse: [CODEX_ROUTE.hooks.PreToolUse[0], { matcher: 'Read', hooks: [{ type: 'command', command: 'mine' }] }] } }, CODEX_ROUTE.hooks);
   assert.deepEqual([d.hooks.PreToolUse.length, d.hooks.PostToolUse.length, d.hooks.Stop.length, d.hooks.UserPromptSubmit.length], [3, 2, 1, 1]);
   assert.match(d.hooks.UserPromptSubmit[0].hooks[0].command, /jev-routing\/design\.mjs"$/);
   assert.match(d.hooks.PreToolUse[2].hooks[0].command, /jev-routing\/agent-guard\.mjs"$/);
   assert.match(d.hooks.Stop[0].hooks[0].command, /jev-routing\/gate\.mjs"$/);
-  assert.equal(JSON.stringify(addHooks(structuredClone(d), CLAUDE_ROUTE.hooks)), JSON.stringify(d));
-  // co-author hook: refuses a Claude co-author on a commit, passes everything else
-  const hook = (command) => spawnSync(process.execPath, [join(REPO, 'claude-pressure/claude/hooks/no-coauthor.mjs')], { input: JSON.stringify({ tool_input: { command } }) }).status;
-  assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'), 2);
+  assert.equal(JSON.stringify(addHooks(structuredClone(d), CODEX_ROUTE.hooks)), JSON.stringify(d));
+  // co-author hook: refuses a Codex co-author on a commit, passes everything else
+  const hook = (command) => spawnSync(process.execPath, [join(REPO, 'codex-pressure/hooks/no-coauthor.mjs')], { input: JSON.stringify({ tool_input: { command } }) }).status;
+  assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Codex <noreply@openai.com>"'), 2);
   assert.equal(hook('git commit -m "x\n\nCo-authored-by: Ana <ana@example.com>"'), 0);
-  assert.equal(hook('git log --grep claude'), 0);
+  assert.equal(hook('git log --grep codex'), 0);
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
@@ -1198,7 +1181,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { claude, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'claude-files': claudeFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update, desktop };
+  const known = { codex, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {

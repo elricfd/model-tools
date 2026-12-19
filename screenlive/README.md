@@ -1,28 +1,31 @@
 # ScreenLive
 
-A small native app for Windows, macOS and Linux (Rust, no browser engine). Gemini watches your screen live and talks with you;
-Claude Code does the work after you approve it.
+A small native app for Windows, macOS and Linux. Gemini watches your screen live and talks with you.
+Codex handles coding and file tasks after you approve them.
 
 ## Set up
 
 1. Copy `.env.example` to `.env` and paste your key from https://aistudio.google.com/api-keys.
    On Google's free tier your screen can be used to improve their products, so use the paid tier for private work.
-2. Sign in to Claude Code once: `claude auth login`
+2. Install the Codex CLI and run `codex login`.
 3. Run `ScreenLive.exe` (Windows) or `ScreenLive` (macOS, Linux), tick **Share screen** and **Mic**, then **Go live**.
 
-Claude Code can only read files until you tick **Allow file edits**. Edits are then accepted automatically,
-so use a folder under Git. Shell commands still follow your own Claude Code permission rules.
+Pick **Run it** to approve a task from Gemini, or use **Send to Codex** to send it yourself.
+Codex runs in a read-only sandbox by default. **Allow file edits** switches to a workspace-write sandbox,
+so use a folder under Git. ScreenLive attaches a screenshot to the task while **Share screen** is on.
+
+Choose **Sol low** for mechanical tasks, **Sol medium** for everyday work, **Astra high** for hard tasks,
+or **Astra xhigh** for extreme cases. ScreenLive starts on **Sol medium**.
 
 ## Codeg and screenpipe
 
-- Codeg: ScreenLive's Claude sessions are normal Claude Code sessions, so import them in Codeg to continue them there.
-- screenpipe: installed and connected to Claude Code. It only has something to search while it is recording:
-  `screenpipe record --disable-audio --disable-telemetry`.
-  ScreenLive lets Claude search it, but blocks its other tools.
+- ScreenLive creates regular Codex sessions that you can continue in Codeg.
+- ScreenLive gives Codex access to screenpipe's search tool when you have configured the server in Codex.
+  Start recording with `screenpipe record --disable-audio --disable-telemetry`.
 
 ## Build and test
 
-`cargo build --release`, `cargo test`. Two tests use your Claude plan and Gemini quota: `cargo test -- --ignored`.
+`cargo build --release`, `cargo test`. Run the live tests with `cargo test -- --ignored`. They use your Codex plan and Gemini quota.
 If linking fails with LNK1104, the folder path is too long: set `CARGO_TARGET_DIR` to a short one.
 
 ## macOS and Linux

@@ -265,7 +265,7 @@ serve(crossref([item]))
 assert asyncio.run(sci_hub_server.get_paper_metadata('10.1234/abc')).get('error') and fake.lookups == 1
 
 # every tool has a description, and clients are told when to use them
-assert len(sci_hub_server.INSTRUCTIONS) < 2048 and sci_hub_server.mcp.instructions == sci_hub_server.INSTRUCTIONS  # Claude Code cuts at 2 KB
+assert len(sci_hub_server.INSTRUCTIONS) < 2048 and sci_hub_server.mcp.instructions == sci_hub_server.INSTRUCTIONS
 tools = asyncio.run(sci_hub_server.mcp.list_tools())
 assert len(tools) == 5 and all((t.description or '').strip() for t in tools), [(t.name, t.description) for t in tools]
 

@@ -56,40 +56,9 @@ python sci_hub_server.py
 - `SCIHUB_DOWNLOAD_DIR`: directory PDFs are saved into (default `~/Downloads/scihub`). `download_scihub_pdf` treats `output_path` as relative to it, requires a `.pdf` suffix, and refuses paths that leave it or overwrite an existing file.
 - `SCIHUB_INSECURE_TLS`: set to `1` to skip TLS certificate verification. Off by default; only use it if a mirror's certificate chain is broken (some mirrors need intermediate certificates that requests cannot fetch).
 
-## Usage with Claude Desktop
+## Usage with Codex
 
-Add this configuration to your `claude_desktop_config.json`:
-
-(Mac OS)
-
-```json
-{
-  "mcpServers": {
-    "scihub": {
-      "command": "python",
-      "args": ["-m", "sci_hub_server.py"]
-      }
-  }
-}
-```
-
-(Windows version):
-
-```json
-{
-  "mcpServers": {
-    "scihub": {
-      "command": "C:\\Users\\YOUR\\PATH\\miniconda3\\envs\\mcp_server\\python.exe",
-      "args": [
-        "D:\\code\\YOUR\\PATH\\Sci-Hub-MCP-Server\\sci_hub_server.py"
-      ],
-      "env": {},
-      "disabled": false,
-      "autoApprove": []
-    }
-  }
-}
-```
+From the model-tools root, run `node setup.mjs --only scihub,mcp`. Check the registration with `codex mcp list`.
 
 ## 🛠 MCP Tools
 

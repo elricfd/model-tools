@@ -55,9 +55,14 @@ main() {
   # a failed step leaves setup's exit code at 1; its table already names the step, so the install carries on
   node setup.mjs "$@" </dev/tty || true
 
-  if has claude && ! claude auth status >/dev/null 2>&1; then
-    say "Sign in to Claude Code"
-    claude auth login </dev/tty || say "sign in later with: claude auth login"
+  codex_bin=$(node --input-type=module -e 'import { findCodex } from "./setup.mjs"; process.stdout.write(findCodex() || "")')
+  if [ -n "$codex_bin" ] && ! "$codex_bin" login status >/dev/null 2>&1; then
+    say "Sign in to Codex"
+    if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+      "$codex_bin" login --device-auth </dev/tty || say "sign in later with: codex login --device-auth"
+    else
+      "$codex_bin" login </dev/tty || say "sign in later with: codex login"
+    fi
   fi
   say "Done. Open a new terminal so the PATH changes apply."
 }

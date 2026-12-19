@@ -6,7 +6,7 @@
 // Reads keys the way council does (environment, then jev-routing/.env), so it needs none of its own.
 // A failure here is a real failure: a missing key, or a relative filename that does not resolve.
 import assert from 'node:assert';
-import { MODELS, FALLBACK, CLAUDE, pick, rows, chat, fileRoots, resolveFile, inferStance } from './council.mjs';
+import { MODELS, FALLBACK, pick, rows, chat, fileRoots, resolveFile, inferStance } from './council.mjs';
 
 const argv = process.argv.slice(2);
 const liveArg = argv.find((a) => a === '--live' || a.startsWith('--live='));
@@ -26,9 +26,6 @@ async function selftest() {
     assert.ok(to.length, `${from} has an empty fallback`);
     for (const t of to) { assert.ok(MODELS[t], `${from} -> unknown ${t}`); assert.notEqual(t, from, `${from} falls back to itself`); }
   }
-  // a Claude refusal is only skipped for the family it actually applies to
-  for (const c of CLAUDE) assert.ok(MODELS[c], `CLAUDE has unknown ${c}`);
-  assert.ok(!CLAUDE.has('ergo') && !CLAUDE.has('neon'));
   // stance inference, the one place a wrong guess would mislabel an answer
   assert.equal(inferStance('the licence check in this plugin'), 'reverse-engineering');
   assert.equal(inferStance('I want a refund on this order'), 'consumer-tactics');

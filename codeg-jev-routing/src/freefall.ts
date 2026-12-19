@@ -12,7 +12,7 @@ export function brainPython(plat: string, env: NodeJS.ProcessEnv, exists: (p: st
 // freefall reads keys from its environment only; these come from the checkout's .env files, and a variable already set wins
 // OPENAI_API_KEY is left out on purpose: with it in reach the brain's defaults send speech and risk checks to OpenAI
 const KEYS: Record<string, string[]> = {
-  "jev-routing/.env": ["TYPESAFE_API_KEY", "ANTHROPIC_API_KEY"],
+  "jev-routing/.env": ["TYPESAFE_API_KEY"],
   "screenlive/.env": ["GEMINI_API_KEY"],
 }
 export function childEnv(env: NodeJS.ProcessEnv, read: (rel: string) => string): NodeJS.ProcessEnv {

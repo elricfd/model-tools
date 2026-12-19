@@ -13,7 +13,7 @@ describe("freefall mcp passthrough", () => {
 
   it("fills keys from the .env files, keeps a set variable and never adds an OpenAI key", () => {
     const files: Record<string, string> = {
-      "jev-routing/.env": 'TYPESAFE_API_KEY="ts-1"\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=oa-1\n# GEMINI_API_KEY=no\n',
+      "jev-routing/.env": 'TYPESAFE_API_KEY="ts-1"\nOPENAI_API_KEY=oa-1\n# GEMINI_API_KEY=no\n',
       "screenlive/.env": "export GEMINI_API_KEY=gm-1 # note\n",
     }
     const env = childEnv({ PATH: "p", GEMINI_API_KEY: "mine" }, (rel) => files[rel])

@@ -4,9 +4,9 @@ Codeg extension (`codeg >= 0.54.0`) that shows active Jev model routing in the s
 
 Watches `~/.local/state/jev/routing.jsonl` (written by `jev-routing/decider.mjs`, `council.mjs` and `jev.mjs`) and falls back to `~/.local/state/jev/usage.jsonl`. On activation, which happens each time Codeg starts the extension, it also starts one `node update.mjs` check in the model-tools checkout it was built in (the path is baked into `dist/` by `build.mjs`); results go to `~/.model-tools-update.log`.
 
-It also contributes one MCP server, `freefall`, to Claude Code sessions only: `mcp/freefall.js` starts the MCP server of the Freefall installed by `node setup.mjs --only freefall` (`python -I -B -m freefall.cli mcp` from the install's own Python) and hands it stdin and stdout. Keys Freefall needs (`TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are read from the checkout's `.env` files into that process's environment when not already set; an OpenAI key is never added. Without Freefall, or on Linux, the server answers with no tools.
+It also contributes one MCP server, `freefall`, to Codex sessions only: `mcp/freefall.js` starts the MCP server of the Freefall installed by `node setup.mjs --only freefall` (`python -I -B -m freefall.cli mcp` from the install's own Python) and hands it stdin and stdout. Keys Freefall needs (`TYPESAFE_API_KEY`, `GEMINI_API_KEY`) are read from the checkout's `.env` files into that process's environment when not already set; an OpenAI key is never added. Without Freefall, or on Linux, the server answers with no tools.
 
-For every agent except Claude Code, which has these hooks in `~/.claude/settings.json`, it runs three of the checkout's hook scripts with the payload Claude Code would send them:
+For every agent except Codex, which has these hooks in `~/.codex/hooks.json`, it runs three of the checkout's hook scripts with the payload Codex would send them:
 
 - `jev-routing/design.mjs` before each prompt (`prompt.before`); the note it prints reaches the agent as hidden context.
 - `jev-routing/lint.mjs` when a turn ends, once for each file the turn edited, comparing the file with its last commit. A file outside a git repository is skipped, and so is an edit the agent committed during the turn.

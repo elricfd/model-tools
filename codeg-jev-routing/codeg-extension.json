@@ -5,7 +5,7 @@
   "codeg": ">=0.54.0",
   "api": 1,
   "title": { "en": "Jev Routing" },
-  "description": { "en": "Shows live Jev model routing, fallback hops, and decisions in the status bar and workspace panel, gives Claude Code the installed Freefall's MCP server, and runs the design, lint and stop-gate hooks for agents other than Claude Code." },
+  "description": { "en": "Shows live Jev model routing, fallback hops, and decisions in the status bar and workspace panel, gives Codex the installed Freefall's MCP server, and runs the design, lint and stop-gate hooks for agents other than Codex." },
   "icon": "git-branch",
   "runtime": { "node": ">=20", "main": "dist/index.js" },
   "capabilities": ["hooks:prompt", "events:tool", "events:turn", "conversations:read", "conversations:write", "folders:read"],
@@ -17,7 +17,7 @@
       { "id": "refresh", "title": { "en": "Refresh Jev Routing" } }
     ],
     "mcp": [
-      { "id": "freefall", "command": "node", "args": ["mcp/freefall.js"], "agents": ["claude_code"] }
+      { "id": "freefall", "command": "node", "args": ["mcp/freefall.js"], "agents": ["codex"] }
     ],
     "statusBar": [
       { "id": "active", "alignment": "right" }

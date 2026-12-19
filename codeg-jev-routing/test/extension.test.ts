@@ -24,23 +24,23 @@ describe("summarizeRouting", () => {
   it("tracks in-flight council hops and clears badge on completion", () => {
     const now = 1_000_000
     const evs: RoutingEvent[] = [
-      { t: now - 3000, id: "a1", kind: "council", phase: "start", requested: "opus", alias: "opus", model: "claude-opus-5-5", provider: "Claude Max", stance: "reverse-engineering", effort: "high" },
-      { t: now - 1500, id: "a1", kind: "council", phase: "hop", from: "opus", to: "kimi", model: "kimi-k3.1-pro-uncensored", why: "empty answer, content_filter" },
-      { t: now - 1400, id: "a1", kind: "council", phase: "start", requested: "opus", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering" },
+      { t: now - 3000, id: "a1", kind: "council", phase: "start", requested: "astra", alias: "astra", model: "gpt-6.3-astra", provider: "OpenAI", stance: "reverse-engineering", effort: "high" },
+      { t: now - 1500, id: "a1", kind: "council", phase: "hop", from: "astra", to: "kimi", model: "kimi-k3.1-pro-uncensored", why: "empty answer, content_filter" },
+      { t: now - 1400, id: "a1", kind: "council", phase: "start", requested: "astra", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering" },
     ]
     const live = summarizeRouting(evs, [], now)
     expect(live.statusBar.tone).toBe("attention")
-    expect(live.statusBar.text).toContain("opus -> kimi")
+    expect(live.statusBar.text).toContain("astra -> kimi")
     expect(live.navBadge.count).toBe(1)
 
     const done = summarizeRouting(
-      [...evs, { t: now, id: "a1", kind: "council", phase: "done", requested: "opus", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering", hops: 1, ms: 3000, err: 0 }],
+      [...evs, { t: now, id: "a1", kind: "council", phase: "done", requested: "astra", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering", hops: 1, ms: 3000, err: 0 }],
       [],
       now
     )
     expect(done.navBadge.count).toBe(0)
-    expect(done.statusBar.text).toBe("Jev: opus -> kimi [reverse-engineering]")
-    expect(done.panelState.routeRows[0][1]).toBe("opus -> kimi")
+    expect(done.statusBar.text).toBe("Jev: astra -> kimi [reverse-engineering]")
+    expect(done.panelState.routeRows[0][1]).toBe("astra -> kimi")
     expect(done.panelState.routeRows[0][5]).toBe("ok (1 hop)")
   })
 
@@ -48,7 +48,7 @@ describe("summarizeRouting", () => {
     const now = 2_000_000
     const s = summarizeRouting(
       [
-        { t: now - 5000, kind: "tier", phase: "done", tier: "sonnet", model: "claude-sonnet-5-5", effort: "medium", via: "jev", task: "fix parser bug" },
+        { t: now - 5000, kind: "tier", phase: "done", tier: "medium", model: "gpt-6.2-sol", effort: "medium", via: "jev", task: "fix parser bug" },
         { t: now - 1000, id: "d1", kind: "decide", phase: "done", question: "Use declarative panel?", choice: "declarative", confidence: 0.99, status: "ok", ms: 180 },
       ],
       [],
@@ -56,7 +56,7 @@ describe("summarizeRouting", () => {
     )
     expect(s.statusBar.text).toBe("Jev: declarative (99%)")
     expect(s.panelState.decisionRows[0]).toEqual(["1s", "declarative", "99%", "Use declarative panel?"])
-    expect(s.panelState.routeRows[0][1]).toBe("tier:sonnet")
+    expect(s.panelState.routeRows[0][1]).toBe("tier:medium")
   })
 })
 
@@ -68,7 +68,7 @@ describe("codeg-jev-routing extension runtime", () => {
     const ulog = join(dir, "usage.jsonl")
     writeFileSync(
       rlog,
-      JSON.stringify({ t: Date.now(), id: "c1", kind: "council", phase: "done", requested: "opus", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering", hops: 1, ms: 1200, err: 0 }) + "\n"
+      JSON.stringify({ t: Date.now(), id: "c1", kind: "council", phase: "done", requested: "astra", alias: "kimi", model: "kimi-k3.1-pro-uncensored", provider: "OpenUncensored", stance: "reverse-engineering", hops: 1, ms: 1200, err: 0 }) + "\n"
     )
     writeFileSync(ulog, "")
     process.env.JEV_ROUTING_LOG = rlog
@@ -78,7 +78,7 @@ describe("codeg-jev-routing extension runtime", () => {
     host.mock("ui/openPanel", {})
     await host.load(extension)
 
-    expect(host.statusBar.get("active")?.text).toContain("opus -> kimi")
+    expect(host.statusBar.get("active")?.text).toContain("astra -> kimi")
     const summary = await host.requestPanel("main", "refresh")
     expect(String(summary)).toContain("1 routes")
     expect(host.panelPosts.length).toBeGreaterThan(0)

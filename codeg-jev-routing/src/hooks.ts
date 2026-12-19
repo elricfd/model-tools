@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import type { Codeg } from "@spacering-net/codeg-extension"
 
-// claude code runs design, lint and gate itself, through the hooks setup.mjs writes to ~/.claude/settings.json
-const CLAUDE = "claude_code"
+// Codex runs design, lint and gate itself, through the hooks setup.mjs writes to ~/.codex/hooks.json
+const CODEX = "codex"
 
 export type Ran = { code: number | null; stdout: string; stderr: string }
 export type Run = (script: string, payload: unknown, timeoutMs: number) => Promise<Ran>
 
-// one of the checkout's claude code hook scripts, fed the payload claude code would send it,
+// one of the checkout's Codex hook scripts, fed the payload Codex would send it,
 // so both hosts run one copy of each hook and update.mjs keeps it current
 export const runScript = (repo: string): Run => (script, payload, timeoutMs) =>
   new Promise((resolve) => {
@@ -37,14 +37,14 @@ export async function committed(file: string): Promise<string | null> {
 }
 
 export function registerHooks(codeg: Codeg, run: Run, before: (file: string) => Promise<string | null> = committed) {
-  // conversation -> edit calls and files of its running turn; a tool event does not name its agent, so claude's are dropped at turn end
+  // conversation -> edit calls and files of its running turn; a tool event does not name its agent, so codex's are dropped at turn end
   const turns = new Map<string, { calls: Set<string>; files: Set<string> }>()
   // conversations the stop gate sent back: checked again at the next turn end, edit or no edit
   const gated = new Set<string>()
 
   // design.mjs as on UserPromptSubmit; its note reaches the agent unseen by the person
   codeg.hooks.on("prompt.before", async (input) => {
-    if (input.agent === CLAUDE || input.kind !== "prompt" || input.origin.kind === "extension") return
+    if (input.agent === CODEX || input.kind !== "prompt" || input.origin.kind === "extension") return
     const r = await run("design.mjs", { prompt: input.text }, 7000)
     let note: unknown
     try { note = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext } catch {}
@@ -71,7 +71,7 @@ export function registerHooks(codeg: Codeg, run: Run, before: (file: string) => 
   codeg.events.on("turn.completed", async (e) => {
     const id = e.conversationId
     if (!id) return
-    if (e.agent === CLAUDE) { turns.delete(id); return }
+    if (e.agent === CODEX) { turns.delete(id); return }
     const files = [...(turns.get(id)?.files ?? [])]
     if (e.stopReason !== "end_turn" || (!files.length && !gated.has(id))) return
     turns.delete(id)

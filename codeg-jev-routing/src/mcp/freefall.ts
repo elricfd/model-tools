@@ -1,4 +1,4 @@
-// stdio MCP server Codeg starts for Claude Code: hands stdin and stdout to the installed freefall brain's own MCP server
+// stdio MCP server Codeg starts for Codex: hands stdin and stdout to the installed freefall brain's own MCP server
 // -I -B as freefall's launcher runs it: isolated python, so PYTHONPATH and user site-packages cannot load code into the brain
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"

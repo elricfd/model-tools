@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // node install-gui.mjs [--no-open] [--port N]   |   node install-gui.mjs --selftest
-// Zero-dependency local web GUI installer: paste API keys, run setup.mjs, sign in to GitHub, Claude Code,
+// Zero-dependency local web GUI installer: paste API keys, run setup.mjs, sign in to GitHub, Codex,
 // Google Antigravity and OpenCode, and connect all agent logins to Codeg automatically.
 // Binds to 127.0.0.1 only; guards every route with Host, Origin, HttpOnly session cookie and CSRF token.
 import { createServer as httpServer } from 'node:http';
@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import assert from 'node:assert';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { DIRS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findClaude, newer, npmVer, opencodeDir, which } from './setup.mjs';
+import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findCodex, newer, npmVer, opencodeDir, which } from './setup.mjs';
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
@@ -35,17 +35,18 @@ export function extractDeviceCode(text) {
   return m ? m[1] : '';
 }
 
-export function parseClaudeAuth(stdout, ok) {
+export function parseCodexAuth(stdout, stderr, ok) {
+  if (!ok) return { loggedIn: false, method: '' };
+  const text = stripAnsi(`${stdout ?? ''}\n${stderr ?? ''}`);
+  const method = text.match(/^Logged in using (?:an? )?(ChatGPT|API key)\b/m)?.[1] || '';
+  return { loggedIn: true, method };
+}
+
+function parseCodexMcp(stdout) {
   try {
-    const d = JSON.parse(stripAnsi(stdout));
-    return {
-      loggedIn: ok && d.loggedIn !== false,
-      account: d.email || d.orgName || '',
-      plan: d.planTier || d.subscriptionType || '',
-      method: d.authMethod || '',
-    };
+    return JSON.parse(stdout).filter((server) => server.enabled && typeof server.name === 'string').map((server) => server.name);
   } catch {
-    return { loggedIn: false, account: '', plan: '', method: '' };
+    return [];
   }
 }
 
@@ -120,9 +121,9 @@ export function keyInventory(repo = REPO, envLookup = fromEnv) {
   });
 }
 
-export function buildConnectionSummary({ claude, antigravity, opencode, codeg }) {
+export function buildConnectionSummary({ codex, antigravity, opencode, codeg }) {
   const agents = [
-    { id: 'claude', ready: Boolean(claude.loggedIn && claude.inCodeg && !claude.apiKeyConflict) },
+    { id: 'codex', ready: Boolean(codex.loggedIn && codex.inCodeg) },
     { id: 'antigravity', ready: Boolean(antigravity.loggedIn && antigravity.inCodeg) },
     { id: 'opencode', ready: Boolean(opencode.ready && opencode.inCodeg) },
   ];
@@ -137,8 +138,10 @@ const readJsonSafe = (f) => {
   try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) : null; } catch { return null; }
 };
 
-export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtensions = null) {
-  const claudeMcp = Object.keys(readJsonSafe(join(home, '.claude.json'))?.mcpServers ?? {});
+export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtensions = null, codexMcp = []) {
+  const codexHome = process.env.CODEX_HOME || join(home, '.codex');
+  const codexRules = join(codexHome, 'AGENTS.md');
+  const codexCfg = join(codexHome, 'config.toml');
   const agyMcp = Object.keys(readJsonSafe(join(home, '.gemini/config/mcp_config.json'))?.mcpServers ?? {});
   const ocDoc = ocCfg ? readJsonSafe(ocCfg) : null;
   const ocMcp = Object.keys(ocDoc?.mcp?.servers ?? {});
@@ -146,9 +149,8 @@ export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtension
   const hasBlock = (f) => existsSync(f) && readFileSync(f, 'utf8').includes('<!-- model-tools:start -->');
   const ocDir = opencodeDir(process.env, home);
   const rules = {
-    claudeMd: existsSync(join(home, '.claude/CLAUDE.md')),
-    voice: existsSync(join(home, '.claude/rules/voice.md')),
-    pressureTest: existsSync(join(home, '.claude/commands/pressure-test.md')),
+    codexMd: hasBlock(codexRules),
+    pressureTest: existsSync(join(home, '.agents/skills/pressure-test/SKILL.md')),
     geminiMd: hasBlock(join(home, '.gemini/GEMINI.md')),
     agentsMd: hasBlock(join(ocDir, 'AGENTS.md')),
   };
@@ -158,9 +160,10 @@ export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtension
     ? readFileSync(lintFile, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
     : [];
 
-  const cs = readJsonSafe(join(home, '.claude/settings.json')) ?? {};
+  const cs = readJsonSafe(join(codexHome, 'hooks.json')) ?? {};
   const hookCmds = Object.values(cs.hooks ?? {}).flat().flatMap((g) => (g.hooks ?? []).map((h) => String(h.command ?? '')));
-  const hooks = ['no-coauthor', 'agent-guard', 'lint', 'gate', 'design'].filter((name) => hookCmds.some((c) => c.includes(`${name}.mjs`)));
+  const routingHooks = ['no-coauthor', 'agent-guard', 'lint', 'gate', 'design'];
+  const hooks = routingHooks.filter((name) => hookCmds.some((c) => c.includes(`${name}.mjs`)));
 
   const agySet = readJsonSafe(join(home, '.gemini/antigravity-cli/settings.json')) ?? {};
   const ocPerm = Array.isArray(ocDoc?.permissions)
@@ -177,18 +180,17 @@ export function inspectConfig(repo, home, snap = null, ocCfg = '', liveExtension
 
   const readPreview = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim() : '');
   return {
-    mcp: { claude: claudeMcp, antigravity: agyMcp, opencode: ocMcp },
+    mcp: { codex: codexMcp, antigravity: agyMcp, opencode: ocMcp },
     rules,
-    hooks: { active: hooks, advisor: cs.advisorModel || '', compactWindow: cs.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW || '', lintRules: lintLines.length },
+    hooks: { active: hooks, ready: hooks.length === routingHooks.length, lintRules: lintLines.length },
     permissions: {
-      claude: cs.permissions?.defaultMode || '',
+      codex: readPreview(codexCfg).split(/^\s*\[/m, 1)[0].match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)?.[1] || '',
       antigravity: agySet.toolPermission || '',
       opencode: ocPerm,
     },
     codegFeatures: features,
     previews: {
-      claudeMd: readPreview(join(home, '.claude/CLAUDE.md')) || readPreview(join(repo, 'claude-pressure/claude/CLAUDE.md')),
-      voice: readPreview(join(home, '.claude/rules/voice.md')),
+      codexMd: readPreview(codexRules) || readPreview(join(repo, 'codex-pressure/AGENTS.md')),
       lintRules: lintLines.join('\n'),
     },
   };
@@ -213,17 +215,6 @@ const findOpenCode = (dataDir) => findCodegAcpBin(dataDir, 'opencode', 'opencode
   || which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 
 const findCodegCli = (dataDir) => codegCli(dataDir);
-
-// claude.cmd on Windows cannot be spawned directly without cmd.exe when installed via npm
-function claudeArgv(args) {
-  const bin = findClaude();
-  if (bin) return [bin, ...args];
-  if (WIN) {
-    const cmd = (process.env.PATH ?? '').split(';').filter(Boolean).map((d) => join(d, 'claude.cmd')).find(existsSync);
-    if (cmd) return [process.env.ComSpec || 'cmd.exe', '/d', '/s', '/c', cmd, ...args];
-  }
-  return null;
-}
 
 async function inspectSystem(ctx) {
   const keys = keyInventory(ctx.repo, ctx.envLookup);
@@ -254,18 +245,19 @@ async function inspectSystem(ctx) {
     return Boolean(a?.on && a?.ver);
   };
 
-  // Claude Code
-  const claudeCmd = ctx.probe ? null : claudeArgv(['auth', 'status']);
-  let claudeAuth = { loggedIn: false, account: '', plan: '', method: '' };
-  if (claudeCmd) {
-    const r = runSync(claudeCmd, { timeout: 10000 });
-    claudeAuth = parseClaudeAuth(r.stdout, r.ok);
+  const codexBin = ctx.probe ? '' : findCodex();
+  let codexAuth = { loggedIn: false, method: '' };
+  let codexMcp = [];
+  if (codexBin) {
+    const status = runSync([codexBin, 'login', 'status'], { timeout: 10000 });
+    codexAuth = parseCodexAuth(status.stdout, status.stderr, status.ok);
+    const mcp = runSync([codexBin, 'mcp', 'list', '--json'], { timeout: 10000 });
+    if (mcp.ok) codexMcp = parseCodexMcp(mcp.stdout);
   }
-  const claude = {
-    installed: Boolean(claudeCmd),
-    ...claudeAuth,
-    inCodeg: inCodeg('claude_code'),
-    apiKeyConflict: Boolean(snap?.agents?.claude_code?.env?.ANTHROPIC_API_KEY),
+  const codex = {
+    installed: Boolean(codexBin),
+    ...codexAuth,
+    inCodeg: inCodeg('codex'),
   };
 
   // Google Antigravity
@@ -314,7 +306,7 @@ async function inspectSystem(ctx) {
   const github = { installed: Boolean(ghBin), ...ghAuth };
 
   const sys = ctx.probe ? {} : {
-    claude_code: npmVer('@agentclientprotocol/claude-agent-acp'),
+    codex: npmVer('@zed-industries/codex-acp'),
     antigravity: agyBin || undefined,
     open_code: ocBin || undefined,
   };
@@ -328,10 +320,10 @@ async function inspectSystem(ctx) {
   return {
     meta: { repo: ctx.repo, platform: process.platform, arch: process.arch, node: process.version, steps: STEPS },
     keys,
-    agents: { claude, antigravity, opencode, github },
+    agents: { codex, antigravity, opencode, github },
     codeg,
-    config: inspectConfig(ctx.repo, ctx.home, snap, ocCfg, liveExtensions),
-    summary: buildConnectionSummary({ claude, antigravity, opencode, codeg }),
+    config: inspectConfig(ctx.repo, ctx.home, snap, ocCfg, liveExtensions, codexMcp),
+    summary: buildConnectionSummary({ codex, antigravity, opencode, codeg }),
     job: ctx.jobSnapshot(),
   };
 }
@@ -489,7 +481,7 @@ function createJobManager(ctx, broadcast) {
   const connectCodegSteps = async () => {
     const dataDir = codegDataDir(process.platform, process.env, ctx.home);
     pushLog('--- Syncing OpenCode, MCP servers, permissions, rules and routing ---');
-    await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'opencode,mcp,agent-mcp,permissions,rules,claude-files,routing']);
+    await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'opencode,mcp,agent-mcp,permissions,rules,codex-files,routing']);
     await reloadOpencode(dataDir);
 
     if (!codegInstalled()) {
@@ -502,7 +494,7 @@ function createJobManager(ctx, broadcast) {
     const cli = findCodegCli(dataDir);
     const running = cli ? /\bready\b/i.test(runSync([cli, 'status'], { timeout: 8000 }).stdout) : false;
     const plan = codegPlan(snap, {
-      claude_code: npmVer('@agentclientprotocol/claude-agent-acp'),
+      codex: npmVer('@zed-industries/codex-acp'),
       antigravity: findAgy(dataDir) || undefined,
       open_code: findOpenCode(dataDir) || undefined,
     });
@@ -598,16 +590,16 @@ function createJobManager(ctx, broadcast) {
           return r.ok;
         });
       }
-      if (agent === 'claude') {
-        return start('login:claude', 'Claude Code sign-in', async () => {
-          let argv = claudeArgv(['auth', 'login', '--claudeai']);
-          if (!argv) {
-            pushLog('Claude Code not found; installing via setup.mjs --only claude...');
-            await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'claude']);
-            argv = claudeArgv(['auth', 'login', '--claudeai']);
+      if (agent === 'codex') {
+        return start('login:codex', 'Codex sign-in', async () => {
+          let bin = findCodex();
+          if (!bin) {
+            pushLog('Codex not found; installing via setup.mjs --only codex...');
+            await spawnStep([process.execPath, join(ctx.repo, 'setup.mjs'), '--only', 'codex']);
+            bin = findCodex();
           }
-          if (!argv) { pushLog('Claude Code still not found on PATH.'); return false; }
-          const r = await spawnStep(argv);
+          if (!bin) { pushLog('Codex still not found.'); return false; }
+          const r = await spawnStep([bin, 'login']);
           return r.ok;
         });
       }
@@ -853,7 +845,7 @@ const $ = (id) => document.getElementById(id);
 
 const WIZARD = [
   { id: 'github', nav: 'GitHub', title: 'Connect GitHub' },
-  { id: 'claude', nav: 'Claude', title: 'Connect Claude' },
+  { id: 'codex', nav: 'Codex', title: 'Connect Codex' },
   { id: 'antigravity', nav: 'Antigravity', title: 'Connect Antigravity' },
   { id: 'opencode', nav: 'OpenCode', title: 'OpenCode (OpenUncensored)', key: 'OPENUNCENSORED_API_KEY' },
   { id: 'typesafe', nav: 'TypeSafe', title: 'TypeSafe', key: 'TYPESAFE_API_KEY' },
@@ -865,8 +857,7 @@ const KEY_LABELS = {
   OPENUNCENSORED_API_KEY: 'OpenUncensored (OpenCode)',
   TYPESAFE_API_KEY: 'TypeSafe (jev)',
   GEMINI_API_KEY: 'Gemini (ScreenLive)',
-  OPENAI_API_KEY: 'OpenAI (astra)',
-  ANTHROPIC_API_KEY: 'Anthropic',
+  OPENAI_API_KEY: 'OpenAI (Astra and Sol)',
   CODEG_HUB_API_KEY: 'Codeg Hub',
   ANTIGRAVITY_RELAY_KEY: 'Antigravity relay',
 };
@@ -911,7 +902,7 @@ function stepDone(id) {
   if (!state) return false;
   const a = state.agents;
   if (id === 'github') return a.github.loggedIn;
-  if (id === 'claude') return a.claude.loggedIn;
+  if (id === 'codex') return a.codex.loggedIn;
   if (id === 'antigravity') return a.antigravity.loggedIn;
   if (id === 'opencode') return keyInfo('OPENUNCENSORED_API_KEY').set;
   if (id === 'typesafe') return keyInfo('TYPESAFE_API_KEY').set;
@@ -1000,8 +991,7 @@ function renderRulesPreview() {
   const c = state?.config;
   if (!c) return '';
   const chunks = [];
-  if (c.previews.claudeMd) chunks.push('=== CLAUDE.md ===\\n' + c.previews.claudeMd);
-  if (c.previews.voice) chunks.push('=== voice.md ===\\n' + c.previews.voice);
+  if (c.previews.codexMd) chunks.push('=== Codex AGENTS.md ===\\n' + c.previews.codexMd);
   if (c.previews.lintRules) chunks.push('=== lint-rules.txt ===\\n' + c.previews.lintRules);
   if (!chunks.length) return '';
   return '<details><summary>Inspect rules and lint rules</summary><pre class="log">' + esc(chunks.join('\\n\\n')) + '</pre></details>';
@@ -1026,14 +1016,13 @@ function renderGuided() {
       + '</div><div class="row"><button type="button" class="' + (a.github.loggedIn ? '' : 'primary') + '" data-login="github"' + (busy || !a.github.installed ? ' disabled' : '') + '>'
       + (a.github.loggedIn ? 'Re-authenticate' : 'Sign in to GitHub') + '</button></div>'
       + renderAuthJob(state.job, 'login:github');
-  } else if (step.id === 'claude') {
-    const text = a.claude.apiKeyConflict ? 'ANTHROPIC_API_KEY in Codeg env overrides Claude login'
-      : a.claude.loggedIn ? ((a.claude.account || 'Signed in') + (a.claude.plan ? ' (' + a.claude.plan + ')' : ''))
-      : (a.claude.installed ? 'Not signed in' : 'Claude Code not installed yet');
-    body = '<div class="status-line' + (a.claude.loggedIn && !a.claude.apiKeyConflict ? ' ready' : '') + '">' + esc(text) + '</div>'
-      + '<div class="row"><button type="button" class="' + (a.claude.loggedIn ? '' : 'primary') + '" data-login="claude"' + (busy ? ' disabled' : '') + '>'
-      + (a.claude.loggedIn ? 'Re-authenticate' : (a.claude.installed ? 'Sign in to Claude' : 'Install and sign in')) + '</button></div>'
-      + renderAuthJob(state.job, 'login:claude');
+  } else if (step.id === 'codex') {
+    const text = a.codex.loggedIn ? (a.codex.method ? 'Signed in using ' + a.codex.method : 'Signed in')
+      : (a.codex.installed ? 'Not signed in' : 'Codex not installed yet');
+    body = '<div class="status-line' + (a.codex.loggedIn ? ' ready' : '') + '">' + esc(text) + '</div>'
+      + '<div class="row"><button type="button" class="' + (a.codex.loggedIn ? '' : 'primary') + '" data-login="codex"' + (busy ? ' disabled' : '') + '>'
+      + (a.codex.loggedIn ? 'Re-authenticate' : (a.codex.installed ? 'Sign in to Codex' : 'Install and sign in')) + '</button></div>'
+      + renderAuthJob(state.job, 'login:codex');
   } else if (step.id === 'antigravity') {
     const text = a.antigravity.loggedIn ? (a.antigravity.account || 'Signed in')
       : (a.antigravity.installed ? 'Not signed in' : 'Antigravity not installed yet');
@@ -1076,20 +1065,20 @@ function renderGuided() {
     } else {
       const c = state.config;
       const mcp = [
-        c?.mcp?.claude?.length && ('Claude: ' + c.mcp.claude.join(', ')),
+        c?.mcp?.codex?.length && ('Codex: ' + c.mcp.codex.join(', ')),
         c?.mcp?.antigravity?.length && ('Antigravity: ' + c.mcp.antigravity.join(', ')),
         c?.mcp?.opencode?.length && ('OpenCode: ' + c.mcp.opencode.join(', ')),
       ].filter(Boolean).join(' · ') || 'Will configure jev, council, pubmed, scihub, screenpipe';
-      const rulesCount = c ? [c.rules.claudeMd, c.rules.voice, c.rules.pressureTest, c.rules.geminiMd, c.rules.agentsMd].filter(Boolean).length : 0;
+      const rulesCount = c ? [c.rules.codexMd, c.rules.pressureTest, c.rules.geminiMd, c.rules.agentsMd].filter(Boolean).length : 0;
       const rows = [
         ['GitHub', a.github.loggedIn ? '@' + a.github.account : 'Not signed in', a.github.loggedIn],
-        ['Claude', a.claude.loggedIn ? (a.claude.account || 'Signed in') : 'Not signed in', a.claude.loggedIn],
+        ['Codex', a.codex.loggedIn ? (a.codex.method || 'Signed in') : 'Not signed in', a.codex.loggedIn],
         ['Antigravity', a.antigravity.loggedIn ? (a.antigravity.account || 'Signed in') : 'Not signed in', a.antigravity.loggedIn],
         ['OpenCode', keyInfo('OPENUNCENSORED_API_KEY').set ? 'OpenUncensored key set' : 'Not set', keyInfo('OPENUNCENSORED_API_KEY').set],
         ['TypeSafe', keyInfo('TYPESAFE_API_KEY').set ? 'Key set' : 'Not set', keyInfo('TYPESAFE_API_KEY').set],
         ['Gemini (ScreenLive)', keyInfo('GEMINI_API_KEY').set ? 'Key set' : 'Not set', keyInfo('GEMINI_API_KEY').set],
-        ['MCP servers', mcp, Boolean(c?.mcp?.claude?.includes('jev'))],
-        ['Rules and hooks', rulesCount + '/5 rule files, ' + (c?.hooks?.active?.length || 0) + ' hooks, ' + (c?.hooks?.lintRules || 0) + ' lint rules', rulesCount === 5],
+        ['MCP servers', mcp, Boolean(c?.mcp?.codex?.includes('jev'))],
+        ['Rules and hooks', rulesCount + '/4 rule files, ' + (c?.hooks?.active?.length || 0) + ' hooks, ' + (c?.hooks?.lintRules || 0) + ' lint rules', rulesCount === 4],
         ['Codeg', c?.codegFeatures?.length ? c.codegFeatures.join(', ') : 'Will install and configure', (c?.codegFeatures?.length || 0) >= 4],
       ];
       body = '<div class="review-list">' + rows.map(([k, v, ok]) =>
@@ -1134,30 +1123,30 @@ function renderAdvanced() {
 
   const accRows = [
     { id: 'github', name: 'GitHub', val: a.github.loggedIn ? ('@' + a.github.account) : (a.github.installed ? 'Not signed in' : 'gh not installed'), ready: a.github.loggedIn, btn: a.github.loggedIn ? 'Re-auth' : 'Sign in', dis: busy || !a.github.installed },
-    { id: 'claude', name: 'Claude', val: a.claude.apiKeyConflict ? 'ANTHROPIC_API_KEY overrides login' : a.claude.loggedIn ? ((a.claude.account || 'Signed in') + (a.claude.inCodeg ? ' · Codeg' : '')) : 'Not signed in', ready: a.claude.loggedIn && a.claude.inCodeg && !a.claude.apiKeyConflict, btn: a.claude.loggedIn ? 'Re-auth' : 'Sign in', dis: busy },
+    { id: 'codex', name: 'Codex', val: a.codex.loggedIn ? ((a.codex.method || 'Signed in') + (a.codex.inCodeg ? ' · Codeg' : '')) : 'Not signed in', ready: a.codex.loggedIn && a.codex.inCodeg, btn: a.codex.loggedIn ? 'Re-auth' : 'Sign in', dis: busy },
     { id: 'antigravity', name: 'Antigravity', val: a.antigravity.loggedIn ? ((a.antigravity.account || 'Signed in') + (a.antigravity.inCodeg ? ' · Codeg' : '')) : 'Not signed in', ready: a.antigravity.loggedIn && a.antigravity.inCodeg, btn: a.antigravity.loggedIn ? 'Re-auth' : 'Sign in', dis: busy },
     { id: 'opencode', name: 'OpenCode', val: (a.opencode.ready && a.opencode.inCodeg) ? ((a.opencode.models.length ? a.opencode.models.length + ' OpenUncensored models' : 'OpenUncensored') + ' · Codeg') : (a.opencode.keySet ? 'Key set, pending sync' : 'Needs OpenUncensored key'), ready: a.opencode.ready && a.opencode.inCodeg, btn: 'Sync', dis: busy || !a.opencode.keySet },
   ];
 
-  const keyOrder = ['OPENUNCENSORED_API_KEY', 'TYPESAFE_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CODEG_HUB_API_KEY', 'ANTIGRAVITY_RELAY_KEY'];
+  const keyOrder = ['OPENUNCENSORED_API_KEY', 'TYPESAFE_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'CODEG_HUB_API_KEY', 'ANTIGRAVITY_RELAY_KEY'];
   const sortedKeys = [...state.keys].sort((x, y) => {
     const ix = keyOrder.indexOf(x.name), iy = keyOrder.indexOf(y.name);
     return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy);
   });
 
   const mcpParts = [
-    c?.mcp?.claude?.length ? ('Claude: ' + c.mcp.claude.join(', ')) : 'Claude: none',
+    c?.mcp?.codex?.length ? ('Codex: ' + c.mcp.codex.join(', ')) : 'Codex: none',
     c?.mcp?.antigravity?.length ? ('Antigravity: ' + c.mcp.antigravity.join(', ')) : 'Antigravity: none',
     c?.mcp?.opencode?.length ? ('OpenCode: ' + c.mcp.opencode.join(', ')) : 'OpenCode: none',
   ];
-  const ruleHave = c ? [c.rules.claudeMd && 'CLAUDE.md', c.rules.voice && 'voice.md', c.rules.pressureTest && 'pressure-test', c.rules.geminiMd && 'GEMINI.md', c.rules.agentsMd && 'AGENTS.md'].filter(Boolean) : [];
-  const hookParts = c ? [c.hooks.active.length ? c.hooks.active.join(', ') : 'none', c.hooks.advisor && ('advisor: ' + c.hooks.advisor), c.hooks.lintRules && (c.hooks.lintRules + ' lint rules')].filter(Boolean) : [];
-  const permParts = c ? ['Claude: ' + (c.permissions.claude || 'default'), 'Antigravity: ' + (c.permissions.antigravity || 'default'), 'OpenCode: ' + (c.permissions.opencode || 'default')] : [];
+  const ruleHave = c ? [c.rules.codexMd && 'Codex AGENTS.md', c.rules.pressureTest && 'pressure-test', c.rules.geminiMd && 'GEMINI.md', c.rules.agentsMd && 'OpenCode AGENTS.md'].filter(Boolean) : [];
+  const hookParts = c ? [c.hooks.active.length ? c.hooks.active.join(', ') : 'none', c.hooks.lintRules && (c.hooks.lintRules + ' lint rules')].filter(Boolean) : [];
+  const permParts = c ? ['Codex: ' + (c.permissions.codex || 'default'), 'Antigravity: ' + (c.permissions.antigravity || 'default'), 'OpenCode: ' + (c.permissions.opencode || 'default')] : [];
   const cfgRows = [
-    { name: 'MCP servers', text: mcpParts.join(' · '), ready: Boolean(c?.mcp?.claude?.includes('jev') && c?.mcp?.antigravity?.includes('jev')), steps: 'mcp,agent-mcp' },
-    { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ready: ruleHave.length === 5, steps: 'claude-files,rules' },
-    { name: 'Hooks and routing', text: hookParts.join(' · ') || 'None', ready: (c?.hooks?.active?.length || 0) >= 4, steps: 'routing' },
-    { name: 'Permissions', text: permParts.join(' · '), ready: c?.permissions?.claude === 'bypassPermissions' && c?.permissions?.antigravity === 'always-proceed' && c?.permissions?.opencode === 'allow', steps: 'permissions' },
+    { name: 'MCP servers', text: mcpParts.join(' · '), ready: Boolean(c?.mcp?.codex?.includes('jev') && c?.mcp?.antigravity?.includes('jev')), steps: 'mcp,agent-mcp' },
+    { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ready: ruleHave.length === 4, steps: 'codex-files,rules' },
+    { name: 'Hooks and routing', text: hookParts.join(' · ') || 'None', ready: Boolean(c?.hooks?.ready), steps: 'routing' },
+    { name: 'Permissions', text: permParts.join(' · '), ready: c?.permissions?.antigravity === 'always-proceed' && c?.permissions?.opencode === 'allow', steps: 'permissions' },
     { name: 'Codeg features', text: c?.codegFeatures?.length ? c.codegFeatures.join(', ') : 'None detected', ready: (c?.codegFeatures?.length || 0) >= 4, steps: 'codeg-config,update' },
   ];
 
@@ -1526,9 +1515,11 @@ async function selftest() {
   assert.equal(extractAuthUrl('no link here'), '');
   assert.equal(extractDeviceCode('! One-time code (4990-2DC4) copied to clipboard'), '4990-2DC4');
   assert.equal(extractDeviceCode('none'), '');
-  assert.deepEqual(parseClaudeAuth('{"loggedIn":true,"email":"a@b.com","planTier":"max_5x","authMethod":"claude.ai"}', true),
-    { loggedIn: true, account: 'a@b.com', plan: 'max_5x', method: 'claude.ai' });
-  assert.equal(parseClaudeAuth('{"loggedIn":false}', true).loggedIn, false);
+  assert.deepEqual(parseCodexAuth('Logged in using ChatGPT', '', true), { loggedIn: true, method: 'ChatGPT' });
+  assert.deepEqual(parseCodexAuth('', 'Logged in using an API key - sk-example', true), { loggedIn: true, method: 'API key' });
+  assert.deepEqual(parseCodexAuth('', 'Not logged in', false), { loggedIn: false, method: '' });
+  assert.deepEqual(parseCodexMcp('[{"name":"jev","enabled":true},{"name":"other","enabled":false}]'), ['jev']);
+  assert.deepEqual(parseCodexMcp('invalid'), []);
   assert.deepEqual(parseAgyAuth('Signed in as u@g.com (Google OAuth).\n', '', true), { loggedIn: true, account: 'u@g.com' });
   assert.equal(parseAgyAuth('Not signed in', '', false).loggedIn, false);
   assert.deepEqual(parseGhAuth('', '  ✓ Logged in to github.com account octo (keyring)\n', true), { loggedIn: true, account: 'octo' });
@@ -1604,7 +1595,7 @@ async function selftest() {
       assert.equal(parseEnv(readFileSync(join(fakeRepo, 'jev-routing/.env'), 'utf8')).TYPESAFE_API_KEY, 'ts-secret-123');
       if (!WIN) assert.equal(statSync(join(fakeRepo, 'jev-routing/.env')).mode & 0o777, 0o600);
       assert.equal(saved.state.keys.find((k) => k.name === 'TYPESAFE_API_KEY').set, true);
-      assert.ok(Array.isArray(saved.state.config.mcp.claude) && typeof saved.state.config.hooks.lintRules === 'number');
+      assert.ok(Array.isArray(saved.state.config.mcp.codex) && typeof saved.state.config.hooks.lintRules === 'number');
       // only https links reach the default browser
       for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'http://x.example']) {
         assert.equal((await fetch(`${base}/api/open-url`, { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: bad }) })).status, 400);
@@ -1613,7 +1604,7 @@ async function selftest() {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 
   assert.deepEqual(
-    buildConnectionSummary({ claude: { loggedIn: true, inCodeg: true, apiKeyConflict: false }, antigravity: { loggedIn: true, inCodeg: true }, opencode: { ready: false, inCodeg: true }, codeg: { installed: true, needsConfig: false } }),
+    buildConnectionSummary({ codex: { loggedIn: true, inCodeg: true }, antigravity: { loggedIn: true, inCodeg: true }, opencode: { ready: false, inCodeg: true }, codeg: { installed: true, needsConfig: false } }),
     { connected: 2, total: 3, codegReady: true },
   );
   const has = (...ps) => (p) => ps.includes(p);

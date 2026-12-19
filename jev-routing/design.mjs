@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code UserPromptSubmit hook: Jev decides from prompt alone whether it is design work
+// Codex UserPromptSubmit hook: Jev decides from prompt alone whether it is design work
 // yes above FLAG adds one note: call jev_check (decider.mjs) for anti-slop brief; whole-site or copy work also names
 // taste-skill SKILL.md files, which setup.mjs step design keeps outside every skills folder so no session lists them
 // Jev failure or one-word prompt adds nothing

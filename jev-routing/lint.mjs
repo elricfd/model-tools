@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code PostToolUse hook on Edit|Write|MultiEdit + shared engine for jev_check (decider.mjs)
+// Codex PostToolUse hook on Edit|Write|MultiEdit + shared engine for jev_check (decider.mjs)
 // routes code, writing (no-ai-slop) and UI design (anti-slop) to Jev noul rules in one request;
 // rules Jev answers yes to above FLAG go back to the agent, anything else passes silently
 // node lint.mjs --selftest | --report | --check <code|writing|design> <file>
@@ -22,7 +22,7 @@ const BRIEF_PICK = 0.5;
 // shortcut: each side is cut at 40k chars to stay under Jev's 32k-token per-question context, so a huge rewrite is judged on its start
 const CAP = 40000;
 const IGNORE_EXT = new Set(['.json', '.jsonl', '.yaml', '.yml', '.toml', '.lock', '.csv', '.tsv', '.log', '.ini', '.env', '.xml', '.svg', '.map', '.snap', '.wasm', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.woff', '.woff2', '.ttf']);
-const IGNORE_BASE = new Set(['license', 'changelog.md', 'package-lock.json', 'cargo.lock', 'claude.md', 'gemini.md', 'agents.md']);
+const IGNORE_BASE = new Set(['license', 'changelog.md', 'package-lock.json', 'cargo.lock', 'gemini.md', 'agents.md']);
 const WRITING_EXT = new Set(['.md', '.mdx', '.txt', '.rst', '.adoc', '.org', '.tex']);
 const DESIGN_EXT = new Set(['.html', '.htm', '.css', '.scss', '.sass', '.less']);
 const UI_CODE_EXT = new Set(['.jsx', '.tsx', '.vue', '.svelte', '.astro']);
@@ -305,7 +305,7 @@ export async function jevCheck(args = {}, key = apiKey()) {
   };
 }
 
-// a flag Claude has already answered for a file costs a turn each time it repeats, so each (file, rule) shows once per session
+// a flag Codex has already answered for a file costs a turn each time it repeats, so each (file, rule) shows once per session
 const SEEN = join(dirname(ROUTING_LOG), 'lint-seen.json');
 // shortcut: parallel subagents can both read before either writes, so a flag may still show twice
 export function unseen(session, file, flags, path = SEEN, now = Date.now()) {
@@ -353,14 +353,14 @@ export function report(text, rs) {
   };
   return [
     `${ev.length} edits judged, ${ev.length - ok.length} with Jev unavailable, median ${ms[ms.length >> 1] ?? 0} ms`,
-    `${ok.filter((e) => e.flags?.length).length} flagged, ${ok.filter((e) => e.shown).length} shown to Claude`,
+    `${ok.filter((e) => e.flags?.length).length} flagged, ${ok.filter((e) => e.shown).length} shown to Codex`,
     ...[...per].sort((a, b) => b[1] - a[1]).map(([k, c]) => `${c}x ${label(k)}`),
   ].join('\n');
 }
 
 async function selftest() {
   assert.equal(report([{ kind: 'lint', status: 'ok', flags: [[1, 0.8]], shown: 1, ms: 30 }, { kind: 'lint', status: 'ok', flags: [], shown: 0, ms: 10 }, { kind: 'lint', status: 'unavailable', flags: [], shown: 0, ms: 5 }, { kind: 'lint', mode: 'brief', status: 'ok', ms: 5 }, { kind: 'decide' }].map((e) => JSON.stringify(e)).join('\n') + '\nbroken', ['q0?', 'q1?']),
-    '3 edits judged, 1 with Jev unavailable, median 30 ms\n1 flagged, 1 shown to Claude\n1x q1?');
+    '3 edits judged, 1 with Jev unavailable, median 30 ms\n1 flagged, 1 shown to Codex\n1x q1?');
   assert.match(report(JSON.stringify({ kind: 'lint', domain: 'writing', status: 'ok', flags: [['writing:0', 0.9]], shown: 1, ms: 20 }), { code: ['c0?'], writing: ['w0?'], design: ['d0?'] }), /1x \[writing\] w0\?/);
   assert.deepEqual(rules('# c\n\n a? \nb?\n'), ['a?', 'b?']);
   assert.deepEqual(parseRules('[HARD] Bad? | Fix it.\nPlain?\n', 'design'), [
@@ -374,7 +374,7 @@ async function selftest() {
   assert.deepEqual(domainsFor('/r/README.md'), ['writing']);
   assert.deepEqual(domainsFor('/r/notes.txt'), ['writing']);
   assert.deepEqual(domainsFor('/r/jev-routing/lint-writing-rules.txt'), []);
-  assert.deepEqual(domainsFor('/r/CLAUDE.md'), []);
+  assert.deepEqual(domainsFor('/r/AGENTS.md'), []);
   assert.deepEqual(domainsFor('/r/data.json'), []);
   assert.deepEqual(domainsFor('/r/page.html'), ['design']);
   assert.deepEqual(domainsFor('/r/styles.css'), ['design']);
