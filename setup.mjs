@@ -14,13 +14,14 @@ import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { SKILLS_DIR } from './jev-routing/design.mjs';
 
+import { installHooks, selectHooks } from './jev-routing/install-hooks.mjs';
 import { findCodex, MODELS } from './jev-routing/codex-bin.mjs';
 export { findCodex };
 
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'update'];
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 // each sha256 is the digest GitHub reports for the release asset
@@ -851,7 +852,6 @@ async function routing() {
     addHooks(d, CODEX_ROUTE.hooks);
     return [];
   });
-  if (hooks[0] === 'done') hooks[1] += '. Review new hooks in Codex Settings > Hooks or run /hooks in the CLI.';
   return defaults ? merge([hooks, [DRY ? 'would' : 'done', `set Sol medium in ${config}`]]) : hooks;
 }
 
@@ -1162,6 +1162,17 @@ function selftest() {
   assert.ok(parseArgs(['--only', 'permissions']).only.has('permissions'));
   d = addHooks({}, CODEX_ROUTE.hooks);
   assert.match(d.hooks.PostToolUse[0].hooks[0].command, /jev-routing\/lint\.mjs"$/);
+  const want = { PostToolUse: [CODEX_ROUTE.hooks.PostToolUse[0]] };
+  const lintHook = { eventName: 'postToolUse', handlerType: 'command', command: want.PostToolUse[0].hooks[0].command,
+    source: 'user', sourcePath: 'hooks.json', matcher: 'Edit|Write|MultiEdit', timeoutSec: 30, enabled: true,
+    currentHash: 'sha256:' + 'a'.repeat(64), trustStatus: 'untrusted' };
+  const select = (...hooks) => selectHooks(want, hooks, 'hooks.json');
+  assert.deepEqual(select({ ...lintHook, command: 'mine' }, lintHook), [lintHook]);
+  assert.throws(() => select(lintHook, lintHook), /Review/);
+  for (const override of [{ enabled: false }, { trustStatus: 'modified' }, { source: 'plugin' }, { async: true },
+    { eventName: 'preToolUse' }, { matcher: '.*' }, { timeoutSec: 600 }, { sourcePath: 'other' }, { command: 'mine' }]) {
+    assert.throws(() => select({ ...lintHook, ...override }), /Review/);
+  }
   // a settings file from before a hook existed gains it once, beside the hooks it already has
   d = addHooks({ hooks: { PreToolUse: [CODEX_ROUTE.hooks.PreToolUse[0], { matcher: 'Read', hooks: [{ type: 'command', command: 'mine' }] }] } }, CODEX_ROUTE.hooks);
   assert.deepEqual([d.hooks.PreToolUse.length, d.hooks.PostToolUse.length, d.hooks.Stop.length, d.hooks.UserPromptSubmit.length], [3, 2, 1, 1]);
@@ -1183,7 +1194,8 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { codex, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing, update };
+  const known = { codex, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
+    'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check a Codex patch with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {
