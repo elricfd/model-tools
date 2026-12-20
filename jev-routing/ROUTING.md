@@ -17,9 +17,9 @@ Close Codeg before running `node setup.mjs --only codeg-config`. Rebuild ScreenL
 
 On a Mac with Codeg's npm copy of Codex, run `node jev-routing/codeg-acp.mjs --install` from this repository. Reconnect an open chat to load the wrapper. It uses the built-in Codex agent and keeps the same session ID when it changes models.
 
-Before each new turn, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. It excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
+Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. It excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
 
-The current settings stay in effect for `bypass jev`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
+The current settings stay in effect for `bypass jev`, acknowledgments and continuations such as `keep going`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
 
 Check `via: "acp"` events in `~/.local/state/jev/routing.jsonl` for the session ID and confirmed selections. Codeg CLI's launch summary describes the settings before routing.
 
@@ -27,9 +27,9 @@ An adapter upgrade can replace the launcher. Rerun the install command after upg
 
 ## ChatGPT desktop
 
-In local Codex chats, the prompt hook sends Jev up to 6,000 characters after masking credentials. It asks for a tier and checks for design work in one request. It skips one-word messages, subagents and prompts containing `bypass jev`.
+In local Codex chats, the prompt hook sends Jev up to 6,000 characters after masking credentials. It asks for a tier and checks for design work in one request. It skips one-word messages, standalone acknowledgments and continuations, subagents and prompts containing `bypass jev`.
 
-The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, the main agent calls `jev_decide` with a short summary. If Jev is unavailable or confidence falls below 0.6, the main agent uses the table above.
+The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, a missing recommendation or confidence below 0.6, the main agent chooses directly. A follow-up with new instructions, such as “continue with the security review”, still goes through classification.
 
 Run `node setup.mjs --only lint-check` to verify the installed hooks with a sample Codex prompt and patch. In `~/.local/state/jev/routing.jsonl`, a tier event with `via: "prompt"` records the recommendation and the active model separately.
 
@@ -38,6 +38,24 @@ Run `node setup.mjs --only lint-check` to verify the installed hooks with a samp
 Set `TYPESAFE_API_KEY` in `jev-routing/.env` for task classification. Preview one task with `jev --pick "task"` or a checklist with `jev --tasks tasks.txt`. Mark finished lines with `[x]`.
 
 Use `jev "task"` to set the model and effort before starting an interactive Codex session. Run a checklist with `jev --run tasks.txt`. Each step resumes the first Codex thread by ID and sets its own model and effort. Add `--fresh` for independent sessions. If Jev is bypassed, unavailable or below 0.6 confidence, single tasks default to Sol medium and checklist execution stops before the first task.
+
+## Verification and measurement
+
+The prompt hook and Codeg wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In Codeg, the prompt hook can still check for design work after ACP selects a tier.
+
+The stop hook records edits, including multi-file patches. It checks JavaScript modules (`.mjs` and `.cjs`) for syntax and runs their supported self-tests within the session folder. In this model-tools checkout it also runs these checks when the corresponding files change.
+
+| Files | Check |
+|---|---|
+| Codeg extension sources under `codeg-jev-routing/src` | One project typecheck with the installed TypeScript compiler and `--noEmit` |
+| Python modules directly under `sci-hub-mcp-server` | Compile in memory with the project virtual environment, without importing the edited module |
+| Rust sources under `screenlive/src` | Parse with Rust 2024 rustfmt, discarding formatted output |
+
+Missing files or tools produce a warning. Failed checks can request up to three corrections before the hook warns and lets the turn end. Run relevant project tests separately. Prose revision and research verification remain agent instructions. The hook does not forward final answers to a second model.
+
+Run `node jev-routing/usage.mjs --routing` for a local JSON summary, optionally with `--days 7`. It reads only the retained routing log, which rotates by size. Desktop counts events and distinct known turn IDs separately. ACP confirms settings, while CLI selections can include previews. None of these counts establish task success.
+
+The 95th percentile covers timed samples only. Desktop timing includes the combined design and tier request. ACP timing excludes adapter configuration. Gate events count verification attempts, including retries and incomplete checks. They record counts and elapsed time without file names or diagnostics.
 
 ## Council
 

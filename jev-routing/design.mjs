@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
 import { apiKey, choiceResult, systemone } from './typesafe.mjs';
-import { MODELS, TIERS, QUESTION, bypassJev, promptId } from './codex-bin.mjs';
+import { MODELS, TIERS, QUESTION, isFollowup, bypassJev, promptId } from './codex-bin.mjs';
 import { emitRoute, load } from './usage.mjs';
 
 export const SKILLS_DIR = process.env.JEV_DESIGN_SKILLS ?? join(homedir(), '.local/share/jev/design-skills');
@@ -62,7 +62,7 @@ export const note = (picked, fs) => [
 // hook payload -> what the hook prints (empty for nothing to add)
 export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
   const prompt = String(input?.prompt ?? '').trim();
-  if (!/\s/.test(prompt) || bypassJev(prompt) || input.agent_id) return '';
+  if (!/\s/.test(prompt) || isFollowup(prompt) || bypassJev(prompt) || input.agent_id) return '';
   const t0 = Date.now();
   const body = request(prompt);
   if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ACP_ROUTING !== '1' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
@@ -76,9 +76,9 @@ export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
     const { status, choice, confidence } = choiceResult(answers?.tier, TIERS);
     const tier = status === 'ok' ? choice : undefined;
     emitRoute({ kind: 'tier', phase: 'done', via: 'prompt', status, confidence, tier, model: MODELS[tier],
-      effort: tier, activeModel: input.model, turnId: input.turn_id });
+      ms: Date.now() - t0, effort: tier, activeModel: input.model, turnId: input.turn_id });
     if (tier) notes.push(`Jev recommends model ${MODELS[tier]} and reasoning_effort ${tier} for this request. Use this pair if assigning the same work to a fresh agent. The active turn is unchanged.`);
-    else notes.push(`Jev tier selection returned ${status}. Choose from the routing table without retrying this task.`);
+    else notes.push(`Jev tier selection returned ${status}. Keep the current model. If delegating, choose the model and effort directly.`);
   }
   if (picked.length) notes.push(note(picked, fs));
   return notes.length ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: notes.join('\n') } }) : '';
@@ -119,6 +119,8 @@ async function selftest() {
     assert.match(await answer({ prompt: 'build a landing page' }, join(tmp, 'none'), 'k'), /jev_check/);
     // no Jev call for one word
     assert.equal(await answer({ prompt: 'yes' }, dir, 'k'), '');
+    assert.equal(await answer({ prompt: ' Please continue. ' }, dir, 'k'), '');
+    assert.ok(!isFollowup('continue with the security review'));
     assert.equal(calls, 2);
     const input = { hook_event_name: 'UserPromptSubmit', prompt: 'search files with token=canary', model: MODELS.high };
     assert.equal(await answer({ ...input, agent_id: 'child' }, dir, 'k'), '');
@@ -135,7 +137,9 @@ async function selftest() {
     assert.match(context, /jev_check/);
     assert.deepEqual(sent.questions.tier, { type: 'choice', instructions: QUESTION, criteria: TIERS });
     assert.doesNotMatch(JSON.stringify(sent), /canary/);
-    assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).activeModel, MODELS.high);
+    const logged = load(process.env.JEV_ROUTING_LOG).at(-1);
+    assert.equal(logged.activeModel, MODELS.high);
+    assert.ok(logged.ms >= 0);
     tier.confidence = 0.59;
     const unsure = await answer(input, dir, 'k');
     assert.match(unsure, /low_confidence/);

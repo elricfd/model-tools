@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node usage.mjs [--json] [--days N] [--no-limit] [--selftest]
+// node usage.mjs [--routing] [--json] [--days N] [--no-limit] [--selftest]
 // Tokens per model from the append-only council ledger, plus Gemini AI Pro quota.
 // A request that reached the provider can still report billed tokens when it fails.
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -42,6 +42,30 @@ export function load(file) {
   let text = '';
   try { text = readFileSync(file ?? process.env.JEV_USAGE ?? LEDGER, 'utf8'); } catch { return []; }
   return text.split('\n').filter((l) => l.trim()).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+}
+
+// A tier event describes a decision, not proof that the task ran or succeeded.
+export function routingSummary(events) {
+  const tiers = events.filter(e => e?.kind === 'tier' && e.phase === 'done');
+  const desktop = tiers.filter(e => e.via === 'prompt');
+  const acp = tiers.filter(e => e.via === 'acp');
+  const cli = tiers.filter(e => e.via === 'jev' || e.via === 'default');
+  const gates = events.filter(e => e?.kind === 'gate' && e.phase === 'done');
+  const counts = (rows, key) => Object.fromEntries(Object.entries(Object.groupBy(rows, key)).map(([k, v]) => [k, v.length]));
+  function stats(rows) {
+    const times = rows.map(e => e.ms).filter(Number.isFinite).sort((a, b) => a - b);
+    return { events: rows.length, outcomes: counts(rows, e => e.status ?? 'unknown'),
+      timed: times.length, p95Ms: times[Math.ceil(times.length * 0.95) - 1] ?? null };
+  }
+  const accepted = rows => counts(rows.filter(e => e.status === 'ok'), e => e.tier ?? 'unknown');
+  const ids = desktop.map(e => e.turnId).filter(Boolean);
+  return {
+    desktop: { ...stats(desktop), distinctTurnIds: new Set(ids).size, missingTurnIds: desktop.length - ids.length,
+      recommended: accepted(desktop), activeModels: counts(desktop, e => e.activeModel ?? 'unknown') },
+    acp: { ...stats(acp), confirmed: accepted(acp) },
+    cli: { selections: counts(cli, e => e.tier), defaults: cli.filter(e => e.via === 'default').length },
+    gate: { ...stats(gates), passedAfterRetry: gates.filter(e => e.status === 'passed' && e.rounds > 0).length },
+  };
 }
 
 // per model, not per alias: an alias can change model over time. Errors are kept so a model that fails 20 times is not mistaken for one that is cheap.
@@ -111,6 +135,15 @@ export function render(rows, lim, { now = Date.now(), ledger = LEDGER } = {}) {
 }
 
 async function selftest() {
+  const event = { kind: 'tier', via: 'prompt', phase: 'done', turnId: 'a', tier: 'low', status: 'ok', ms: 25 };
+  const summary = routingSummary([event, { ...event, ms: 10 }, { ...event, turnId: undefined, status: 'low_confidence', ms: undefined },
+    { ...event, via: 'acp' }, { ...event, via: 'default' }, { kind: 'gate', phase: 'done', rounds: 1, status: 'passed' }, null]);
+  assert.deepEqual(summary.desktop, { events: 3, outcomes: { ok: 2, low_confidence: 1 }, timed: 2, p95Ms: 25,
+    distinctTurnIds: 1, missingTurnIds: 1, recommended: { low: 2 }, activeModels: { unknown: 3 } });
+  assert.deepEqual(summary.acp.confirmed, { low: 1 });
+  assert.equal(summary.cli.defaults, 1);
+  assert.equal(summary.gate.passedAfterRetry, 1);
+  assert.equal(summary.gate.p95Ms, null);
   const tmp = join(process.env.TMPDIR ?? '/tmp', `usage-selftest-${process.pid}.jsonl`);
   record({ t: Date.now(), alias: 'ds41', model: 'deepseek-v4.1-flash-1214-uncensored', provider: 'OpenUncensored', in: 100, out: 20 }, tmp);
   record({ t: Date.now(), alias: 'ds41', model: 'deepseek-v4.1-flash-1214-uncensored', provider: 'OpenUncensored', in: 50, out: 10, err: 1 }, tmp);
@@ -149,10 +182,15 @@ if (import.meta.main) {
     const dIdx = argv.indexOf('--days');
     const days = dIdx >= 0 ? Number(argv[dIdx + 1]) : 0;
     const since = days ? Date.now() - days * 86400e3 : 0;
-    const rows = agg(load().filter((r) => (r.t ?? 0) >= since));
-    // --no-limit keeps the table usable with no network at all; the ledger never needs one
-    const lim = argv.includes('--no-limit') ? null : await limits();
-    if (argv.includes('--json')) console.log(JSON.stringify({ models: rows, limits: lim }, null, 2));
-    else console.log(render(rows, lim));
+    if (argv.includes('--routing')) {
+      const events = load(ROUTING_LOG).filter(e => (e?.t ?? 0) >= since);
+      console.log(JSON.stringify(routingSummary(events), null, 2));
+    } else {
+      const rows = agg(load().filter((r) => (r.t ?? 0) >= since));
+      // --no-limit keeps the table usable with no network at all; the ledger never needs one
+      const lim = argv.includes('--no-limit') ? null : await limits();
+      if (argv.includes('--json')) console.log(JSON.stringify({ models: rows, limits: lim }, null, 2));
+      else console.log(render(rows, lim));
+    }
   }
 }

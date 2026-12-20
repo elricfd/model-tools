@@ -12,6 +12,8 @@ export const TIERS = {
   xhigh: 'extreme only: very large computational or long-horizon work that high effort would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
 };
 export const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
+// These replies carry no new task description. Keep the session settings.
+export const isFollowup = (text) => /^(?:ok(?:ay)?|yes|thanks|thank you|looks good|sounds good|go ahead|keep going|(?:please )?(?:continue|proceed)(?: please)?)[.!]*$/i.test(text.trim());
 export const bypassJev = (text) => /\bbypass\s+jev\b/i.test(text);
 
 // match only initial prompt when codex runs its own submit hook

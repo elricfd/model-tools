@@ -6,13 +6,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameS
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { MODELS, QUESTION, TIERS, bypassJev } from './codex-bin.mjs';
+import { MODELS, QUESTION, TIERS, isFollowup, bypassJev } from './codex-bin.mjs';
 import { redact } from './redact.mjs';
 import { choiceResult, systemone } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
 
 async function classify(text) {
-  if (!text || bypassJev(text)) return { status: 'skipped' };
+  if (!text || isFollowup(text) || bypassJev(text)) return { status: 'skipped' };
   const { answers } = await systemone({
     model: 'jev-latest', state: redact(text).slice(0, 6000),
     questions: { tier: { type: 'choice', instructions: QUESTION, criteria: TIERS } },
@@ -45,7 +45,9 @@ function bridge(toAgent, toClient, pick = classify) {
     const event = { kind: 'tier', via: 'acp', phase: 'done', sessionId };
     try {
       const text = params.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+      const started = Date.now();
       const { status, choice, confidence } = await pick(text);
+      if (status !== 'skipped') event.ms = Date.now() - started;
       if (!current()) return;
       if (status === 'ok') {
         const model = MODELS[choice];
@@ -193,7 +195,9 @@ async function selftest() {
       assert.equal((await classify('test password=canary')).choice, 'medium');
       assert.equal(state, 'test password=[REDACTED]');
       assert.equal((await classify('bypass jev')).status, 'skipped');
+      assert.equal((await classify('Keep going!')).status, 'skipped');
       assert.equal(state, 'test password=[REDACTED]');
+      assert.equal((await classify('Go ahead and redesign auth')).status, 'ok');
     } finally { globalThis.fetch = fetch; }
 
     const sent = [], received = [];

@@ -527,7 +527,7 @@ async function selftest() {
 }
 
 // codex sends one command per patch and may include several files
-function changes(input) {
+export function changes(input) {
   const { tool_input: i, cwd = process.cwd() } = input;
   if (input.tool_name !== 'apply_patch') {
     const c = change(input);
