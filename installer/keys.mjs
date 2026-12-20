@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node keys.mjs enter | export | import [--replace] [-]   |   node keys.mjs --selftest
+// node installer/keys.mjs enter | export | import [--replace] [-]   |   node installer/keys.mjs --selftest
 // Moves the API keys between your computers through one Bitwarden note you unlock with your passkey.
 // export: keys -> clipboard -> paste into the note. import: note -> clipboard -> each key into its .env.
 // "-" makes import read stdin (ssh, no clipboard). enter: type or paste each key, echoed as *. Prints key names, never values.
@@ -10,9 +10,9 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert';
-import { parseEnv } from './jev-routing/providers.mjs';
+import { parseEnv } from '../jev-routing/providers.mjs';
 
-const REPO = import.meta.dirname, WIN = process.platform === 'win32', MAC = process.platform === 'darwin';
+const REPO = resolve(import.meta.dirname, '..'), WIN = process.platform === 'win32', MAC = process.platform === 'darwin';
 export const DIRS = ['jev-routing', 'screenlive'];
 const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
@@ -76,7 +76,7 @@ export function masked(label, input = process.stdin, output = process.stdout) {
 }
 
 async function doEnter() {
-  if (!process.stdin.isTTY) throw new Error('enter needs a terminal; to pipe keys in, use node keys.mjs import -');
+  if (!process.stdin.isTTY) throw new Error('enter needs a terminal; to pipe keys in, use node installer/keys.mjs import -');
   const h = hints(), typed = [];
   console.log('Paste or type each key and press Enter (shown as *). Enter on its own skips a key or keeps the one already set.');
   for (const [k, d] of Object.entries(homes())) {
@@ -104,7 +104,7 @@ function clip(text) { // no argument reads, a string writes
   const r = WIN ? (text === undefined ? ps('[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw') : text ? ps(PS_COPY, text) : ps('Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()'))
     : MAC ? tool(text === undefined ? 'pbpaste' : 'pbcopy', [], text)
     : tool(...LINUX[text === undefined ? 1 : 0], text);
-  if (r.error || (r.status !== 0 && text !== undefined)) throw new Error(`no clipboard here${WIN || MAC ? '' : ' (Fedora: sudo dnf install wl-clipboard, or xclip on X11)'}; import can read the note from stdin: node keys.mjs import -`);
+  if (r.error || (r.status !== 0 && text !== undefined)) throw new Error(`no clipboard here${WIN || MAC ? '' : ' (Fedora: sudo dnf install wl-clipboard, or xclip on X11)'}; import can read the note from stdin: node installer/keys.mjs import -`);
   return r.stdout ?? '';
 }
 const norm = (s) => s.replace(/\r/g, '').trim();
@@ -186,6 +186,6 @@ if (direct) {
     else if (cmd === 'enter') await doEnter();
     else if (cmd === 'export') await doExport();
     else if (cmd === 'import') doImport(args);
-    else { console.log('usage: node keys.mjs enter | export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
+    else { console.log('usage: node installer/keys.mjs enter | export | import [--replace] [-] | --selftest'); process.exitCode = cmd ? 1 : 0; }
   } catch (e) { if (cmd === '--selftest') throw e; console.error(e.message); process.exitCode = 1; }
 }

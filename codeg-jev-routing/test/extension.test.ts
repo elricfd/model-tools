@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { createTestHost } from "@spacering-net/codeg-extension/testing"
 import extension from "../src/index.js"
+import * as routing from "../src/routing.js"
 import { summarizeRouting, type RoutingEvent } from "../src/routing.js"
 
 const temps: string[] = []
@@ -61,6 +62,33 @@ describe("summarizeRouting", () => {
 })
 
 describe("codeg-jev-routing extension runtime", () => {
+  it("skips unchanged logs on idle polls and rereads on change or explicit refresh", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codeg-jev-ext-"))
+    temps.push(dir)
+    process.env.JEV_ROUTING_LOG = join(dir, "routing.jsonl")
+    process.env.JEV_USAGE = join(dir, "usage.jsonl")
+    const host = createTestHost({ grantedCapabilities: [] })
+    const reads = vi.spyOn(routing, "readJsonl")
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] })
+    try {
+      await host.load(extension)
+      vi.advanceTimersByTime(100)
+      reads.mockClear()
+      vi.advanceTimersByTime(6000)
+      expect(reads).not.toHaveBeenCalled()
+      writeFileSync(process.env.JEV_USAGE, "{}\n")
+      vi.advanceTimersByTime(2000)
+      expect(reads).toHaveBeenCalledWith(process.env.JEV_USAGE)
+      reads.mockClear()
+      await host.requestPanel("main", "refresh")
+      expect(reads).toHaveBeenCalledWith(process.env.JEV_ROUTING_LOG)
+    } finally {
+      vi.useRealTimers()
+      reads.mockRestore()
+      await host.unload()
+    }
+  })
+
   it("sets status bar on activate, handles refresh and open commands", async () => {
     const dir = mkdtempSync(join(tmpdir(), "codeg-jev-ext-"))
     temps.push(dir)

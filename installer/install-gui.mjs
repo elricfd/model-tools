@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node install-gui.mjs [--no-open] [--port N]   |   node install-gui.mjs --selftest
+// node installer/install-gui.mjs [--no-open] [--port N]   |   node installer/install-gui.mjs --selftest
 // Zero-dependency local web GUI installer: paste API keys, run setup.mjs, sign in to GitHub, Codex,
 // Google Antigravity and OpenCode, and connect all agent logins to Codeg automatically.
 // Binds to 127.0.0.1 only; guards every route with Host, Origin, HttpOnly session cookie and CSRF token.
@@ -10,11 +10,11 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert';
-import { parseEnv } from './jev-routing/providers.mjs';
+import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findCodex, newer, npmVer, opencodeDir, which } from './setup.mjs';
+import { NPM, STEPS, codegCli, codegDataDir, codegInstalled, codegPlan, codegSnap, findCodex, newer, npmVer, opencodeDir, which } from '../setup.mjs';
 
-const REPO = import.meta.dirname;
+const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
 const WIN = process.platform === 'win32';
 const CORE_KEYS = new Set(['TYPESAFE_API_KEY', 'OPENUNCENSORED_API_KEY', 'GEMINI_API_KEY']);
@@ -366,8 +366,8 @@ function openAppWindow(url) {
   } catch { return null; }
 }
 
-// frameless electron window from installer-window/, fetched there by npm ci on first run and when its version changes
-async function electronBin(dir = join(REPO, 'installer-window')) {
+// Electron is fetched beside this script by npm ci on first run and when its version changes
+async function electronBin(dir = import.meta.dirname) {
   const read = (p) => { try { return readFileSync(join(dir, p), 'utf8'); } catch { return ''; } };
   const want = JSON.parse(read('package.json') || '{}').devDependencies?.electron;
   const bin = () => { const p = read('node_modules/electron/path.txt') && join(dir, 'node_modules/electron/dist', read('node_modules/electron/path.txt')); return p && existsSync(p) ? p : null; };
@@ -388,7 +388,7 @@ async function openElectron(url) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE; // set in some editor terminals, makes electron run as plain node
   try {
-    const c = spawn(bin, [join(REPO, 'installer-window'), `${url}&app=frameless`], { stdio: 'ignore', env });
+    const c = spawn(bin, [import.meta.dirname, `${url}&app=frameless`], { stdio: 'ignore', env });
     c.on('error', () => {});
     return c;
   } catch { return null; }
@@ -1630,7 +1630,7 @@ if (direct) {
     const pi = args.indexOf('--port');
     const wantPort = pi >= 0 ? Number(args[pi + 1]) : 0;
     if (Number.isNaN(wantPort) || wantPort < 0 || wantPort > 65535) {
-      console.error('usage: node install-gui.mjs [--no-open] [--port N] | --selftest');
+      console.error('usage: node installer/install-gui.mjs [--no-open] [--port N] | --selftest');
       process.exit(2);
     }
     const srv = createInstallerServer();

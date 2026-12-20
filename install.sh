@@ -37,6 +37,9 @@ main() {
   fi
   cd "$DIR"
 
+  # A failed pull can leave a checkout with the old layout.
+  installer=installer
+  [ -f "$installer/install-gui.mjs" ] || installer=.
   use_gui=1
   if [ "$#" -gt 0 ]; then use_gui=0; fi
   if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then use_gui=0; fi
@@ -44,13 +47,13 @@ main() {
 
   if [ "$use_gui" = 1 ]; then
     say "Opening the GUI installer window"
-    node install-gui.mjs </dev/tty
+    node "$installer/install-gui.mjs" </dev/tty
     say "Done. Open a new terminal so the PATH changes apply."
     return
   fi
 
   say "API keys"
-  node keys.mjs enter </dev/tty
+  node "$installer/keys.mjs" enter </dev/tty
   say "node setup.mjs $*"
   # a failed step leaves setup's exit code at 1; its table already names the step, so the install carries on
   node setup.mjs "$@" </dev/tty || true

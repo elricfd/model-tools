@@ -86,3 +86,5 @@ Run `codex login` and choose ChatGPT. Council checks the login before each Sol o
 Each call runs in a temporary directory with a read-only sandbox. Council passes the prompt and instructions over stdin. Codex treats `max_tokens` as a requested answer length. HTTP providers still enforce their token limits.
 
 Run `node jev-routing/doctor.mjs --live=sol-low,sol,astra,astra-xhigh` to check all four routes against your subscription. The [December measurements](measurements-2026-12.md) describe the previous setup.
+
+Other Council aliases include local `qwen`, Gemini through the Antigravity AI Pro relay (`hyd` tries `gemini-3-flash` then `gemini-4-hydrogen-high`, `hydr` pins Hydrogen High), and `abl`, `qwen4u`, `kimi`, `ergo` and `ds41`. See [providers and fallback order](council.mjs). To enable the relay, set `ANTIGRAVITY_RELAY_KEY` in `jev-routing/.env` to the relay’s `--key` value (default `local`).

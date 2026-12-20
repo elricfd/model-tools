@@ -59,7 +59,7 @@ const DELEGATION_DEFAULTS = {
   gemini: { mode_id: 'yolo' },
   antigravity: { config_values: { mode: 'auto' } },
 };
-const BG_SRC = join(REPO, 'codeg-background.jpg');
+const BG_SRC = join(REPO, 'installer/codeg-background.jpg');
 const CLICKS = 'in Codeg, Settings > Agents: install and enable Codex, Google Antigravity (Permission mode: Turbo) and OpenCode, order Codex, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
@@ -327,7 +327,7 @@ async function jev() {
   else { dir = join(HOME, '.local/bin'); file = join(dir, 'jev'); }
   const have = existsSync(file) ? readFileSync(file, 'utf8') : null;
   const keyIn = keySet('TYPESAFE_API_KEY');
-  const key = keyIn ? 'TYPESAFE_API_KEY is set' : `TYPESAFE_API_KEY not set: node keys.mjs import, or put it in jev-routing/.env`;
+  const key = keyIn ? 'TYPESAFE_API_KEY is set' : `TYPESAFE_API_KEY not set: node installer/keys.mjs import, or put it in jev-routing/.env`;
   let st = 'ok', msg = `${file} ok`;
   const eq = have !== null && have.replace(/\r/g, '').trim() === want.replace(/\r/g, '').trim();
   if (have !== null && !eq && !have.includes('jev.mjs')) { st = 'needs'; msg = `${file} exists and is not a jev launcher; move it away and rerun`; }
@@ -811,7 +811,7 @@ async function opencode() {
     if (key) syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
     return [];
   });
-  return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
+  return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node installer/keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
 }
 
 // default auto-bypass permissions for Antigravity CLI and OpenCode; existing user choices stay
@@ -882,14 +882,14 @@ async function codegHub() {
   if (where.err) return ['needs', where.err];
   const url = `https://${where.host}`, rs = [];
   let token = process.env[HUB.key] || fileKey(HUB.key);
-  if (!token && !isHub) return ['needs', `${HUB.key} not set: run node keys.mjs export on the Fedora desktop, then node keys.mjs import here, and rerun`];
+  if (!token && !isHub) return ['needs', `${HUB.key} not set: run node installer/keys.mjs export on the Fedora desktop, then node installer/keys.mjs import here, and rerun`];
   if (!token) {
     token = randomBytes(32).toString('hex');
     if (DRY) rs.push(['would', `make ${HUB.key} in jev-routing/.env`]);
     else {
       const envf = join(REPO, 'jev-routing/.env'), have = existsSync(envf) ? readFileSync(envf, 'utf8') : '';
       writeFileSync(envf, `${have}${have && !have.endsWith('\n') ? '\n' : ''}${HUB.key}=${token}\n`, { mode: 0o600 });
-      rs.push(['done', `made ${HUB.key} in jev-routing/.env; run node keys.mjs export so the other machines can import it`]);
+      rs.push(['done', `made ${HUB.key} in jev-routing/.env; run node installer/keys.mjs export so the other machines can import it`]);
     }
   }
   const { DatabaseSync } = await import('node:sqlite');
@@ -1099,7 +1099,7 @@ function selftest() {
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('codex only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
   assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
-  assert.ok(VOICE.startsWith('Voice rules'));
+  assert.ok(buildRules(md, VOICE).endsWith(VOICE));
   // json merge (including custom cmd like python venv for scihub)
   const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }, { name: 'scihub', kind: 'any', cmd: '/v/python', args: ['/s/sci.py'], env: {} }];
   let d = { keep: 1, mcpServers: { other: { command: 'x' } } };
@@ -1188,6 +1188,11 @@ function selftest() {
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
+  // Older updaters still run this entry point when verifying a new checkout.
+  for (const script of ['keys.mjs', 'install-gui.mjs']) {
+    const test = spawnSync(process.execPath, [join(REPO, 'installer', script), '--selftest'], { stdio: 'inherit', timeout: 60000 });
+    assert.equal(test.status, 0, test.error?.message ?? script);
+  }
   console.log('setup selftest ok');
 }
 

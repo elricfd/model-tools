@@ -39,7 +39,7 @@ export default defineExtension({
     if (typeof MODEL_TOOLS_REPO !== "undefined") registerHooks(codeg, runScript(MODEL_TOOLS_REPO))
     const routingPath = defaultRoutingLogPath()
     const usagePath = defaultUsageLogPath()
-    let lastStamp = ""
+    const stamp = () => `${fileStamp(routingPath)}|${fileStamp(usagePath)}`
 
     const compute = (): RoutingSnapshot => {
       const events = readJsonl<RoutingEvent>(routingPath)
@@ -47,12 +47,7 @@ export default defineExtension({
       return summarizeRouting(events, usage)
     }
 
-    const push = (force = false): RoutingSnapshot => {
-      const stamp = `${fileStamp(routingPath)}|${fileStamp(usagePath)}`
-      const snap = compute()
-      if (!force && stamp === lastStamp) return snap
-      lastStamp = stamp
-
+    const setStatus = (snap: RoutingSnapshot) => {
       codeg.statusBar.set("active", {
         text: snap.statusBar.text,
         icon: snap.statusBar.icon,
@@ -61,6 +56,18 @@ export default defineExtension({
         command: { id: "open" },
       })
       codeg.nav.setBadge("main", snap.navBadge.count, snap.navBadge.tone)
+    }
+
+    let lastStamp = stamp()
+    let snap = compute()
+    setStatus(snap)
+
+    const push = (force = false): RoutingSnapshot => {
+      const current = stamp()
+      if (!force && current === lastStamp) return snap
+      snap = compute()
+      lastStamp = current
+      setStatus(snap)
       codeg.panels.post("main", {
         state: {
           "/summary": snap.panelState.summary,
@@ -76,18 +83,6 @@ export default defineExtension({
       })
       return snap
     }
-
-    // initial status bar and nav badge go out with the handshake (no awaited host calls)
-    const initial = compute()
-    lastStamp = `${fileStamp(routingPath)}|${fileStamp(usagePath)}`
-    codeg.statusBar.set("active", {
-      text: initial.statusBar.text,
-      icon: initial.statusBar.icon,
-      tone: initial.statusBar.tone,
-      tooltip: initial.statusBar.tooltip,
-      command: { id: "open" },
-    })
-    codeg.nav.setBadge("main", initial.navBadge.count, initial.navBadge.tone)
 
     codeg.commands.register("open", async () => {
       push(true)

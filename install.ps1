@@ -58,10 +58,12 @@ if (Test-Path (Join-Path $dir '.git')) {
   }
 }
 Set-Location $dir
+# A failed pull can leave a checkout with the old layout.
+$installer = if (Test-Path installer/install-gui.mjs) { "installer" } else { "." }
 
 if ($setupArgs.Count -eq 0) {
   Say 'Opening the GUI installer window'
-  node install-gui.mjs
+  node "$installer/install-gui.mjs"
   if ($LASTEXITCODE -ne 0) { throw 'install-gui.mjs failed' }
   Say 'Done. Open a new terminal so the PATH changes apply.'
   return
@@ -69,7 +71,7 @@ if ($setupArgs.Count -eq 0) {
 $setupArgs = @($setupArgs | Where-Object { $_ -ne '--cli' -and $_ -ne '-Cli' })
 
 Say 'API keys'
-node keys.mjs enter
+node "$installer/keys.mjs" enter
 if ($LASTEXITCODE -ne 0) { throw 'keys.mjs enter failed' }
 Say "node setup.mjs $setupArgs"
 # a failed step leaves setup's exit code at 1; its table already names the step, so the install carries on

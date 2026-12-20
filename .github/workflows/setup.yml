@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [setup.mjs, keys.mjs, install-gui.mjs, update.mjs, '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'sci-hub-mcp-server/**']
+    paths: [setup.mjs, install.sh, install.ps1, 'installer/**', update.mjs, '.gitignore', '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'sci-hub-mcp-server/**']
 permissions:
   contents: read
 jobs:
@@ -27,9 +27,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config clang libclang-dev libssl-dev libasound2-dev libpipewire-0.3-dev libegl-dev libgbm-dev libxcb1-dev libxcb-randr0-dev
+      - name: Check shell syntax
+        run: sh -n install.sh
+      - name: Check PowerShell syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '[void][scriptblock]::Create((Get-Content -Raw install.ps1))'
       - name: Self-tests
         run: |
-          for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs keys.mjs install-gui.mjs update.mjs; do
+          for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs update.mjs; do
             echo "== $f"; node "$f" --selftest
           done
       - name: Dry run
@@ -42,14 +48,14 @@ jobs:
           ! grep -E '^(done|would|failed) ' second.txt
       - name: Key transfer (made-up keys)
         run: |
-          printf 'TYPESAFE_API_KEY=fake-ts\nOPENUNCENSORED_API_KEY=fake-ou\nOPENAI_API_KEY=fake-oa\nGEMINI_API_KEY=fake-gem\n' | node keys.mjs import -
+          printf 'TYPESAFE_API_KEY=fake-ts\nOPENUNCENSORED_API_KEY=fake-ou\nOPENAI_API_KEY=fake-oa\nGEMINI_API_KEY=fake-gem\n' | node installer/keys.mjs import -
           grep -q '^TYPESAFE_API_KEY=fake-ts' jev-routing/.env
           grep -q '^OPENAI_API_KEY=fake-oa' jev-routing/.env
           grep -q '^GEMINI_API_KEY=fake-gem' screenlive/.env
           grep -q '^fake-ou' jev-routing/openuncensored.key
           if [ "$RUNNER_OS" != Linux ]; then
-            node keys.mjs export
-            node keys.mjs import | grep 'already set: TYPESAFE_API_KEY, OPENUNCENSORED_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY'
+            node installer/keys.mjs export
+            node installer/keys.mjs import | grep 'already set: TYPESAFE_API_KEY, OPENUNCENSORED_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY'
           fi
           ! git status --porcelain | grep -E '\.env$|\.key$'
       - name: sci-hub tests (offline)

@@ -1,74 +1,55 @@
 # model-tools
 
-Routing, local inference, and cross-platform workstation setup for one operator. Nothing is redistributed and no key material is published. See [routing](jev-routing/ROUTING.md) for model choices and historical measurements.
-
-| Path | What it is |
-|---|---|
-| `install-gui.mjs` | GUI installer (app window or browser tab) for API keys, setup, logins and Codeg. |
-| `setup.mjs` | Idempotent Windows/macOS/Linux setup for agents, MCPs, rules, hooks and Codeg. |
-| `keys.mjs` | Masked key entry and Bitwarden secure-note `export` / `import`. |
-| `update.mjs` | Verified self-update on Codeg launch (`--install` for 6-hourly checks). |
-| `jev-routing/` | `jev`, `council` MCP router, `decider.mjs` (`jev_decide`, `jev_check`), lint/design/guard/gate hooks, probes. |
-| `codeg-jev-routing/` | Codeg extension: live Jev routing, launch updates, Freefall MCP, hooks for other agents. |
-| `codex-pressure/` | `$pressure-test` for Codex (independent agents, blind judge). |
-| `sci-hub-mcp-server/` | Paper full-text MCP server (OpenAlex first, Jev-gated Sci-Hub fallback). |
-| `screenlive/` | Rust app: Gemini watches the screen, Codex runs approved tasks. |
-| `local-llm/` | Vulkan llama.cpp build, Qwen4-35B-A3B unit. |
+Set up Codex, Codeg and Jev on a Mac, Fedora desktop or Windows PC. The Jev CLI and Codeg adapter select the model and effort. In Codex desktop, Jev recommends them for delegated work. [How routing works](jev-routing/ROUTING.md)
 
 ## Install
 
-New machine (installs prerequisites, clones to `~/Documents/Github/model-tools`, opens the GUI):
+The installer adds missing prerequisites, checks out the repo in `~/Documents/Github/model-tools` and opens the setup window. It may ask for an administrator password or approval.
 
-macOS or Fedora:
+**Mac or Fedora desktop**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 ```
 
-Terminal mode (`setup.mjs` flags also work after `--`):
+For terminal setup, replace `| sh` with `| sh -s -- --cli`.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --cli
-```
-
-Windows PowerShell:
+**Windows PC · PowerShell**
 
 ```powershell
 irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 ```
 
-Existing checkout (Node 22.5+):
+Run `codex login` once. Preview a routing decision with `jev --pick "task"` or start Codex with `jev "task"`.
 
-- `node install-gui.mjs`: GUI installer.
-- `node setup.mjs [--dry-run] [--only a,b] [--skip a,b]`: CLI setup (`freefall` is opt-in).
-- `node keys.mjs enter | export | import [--replace] [-]`
+## Existing checkout
 
-Notes:
+Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or Windows PC.
 
-- Manual: Gmail/Calendar sign-in, `screenpipe record`, macOS grants (Accessibility, Screen Recording, Microphone), Codeg Appearance background; close Codeg for DB updates.
-- Design (`--only design`): fetches pinned [taste-skill](https://github.com/Leonxlnx/taste-skill) for `design.mjs` (triggers `jev_check` [anti-slop](https://github.com/miqdadbadjuber/anti-slop) on UI/copy prompts).
-- [Freefall](https://github.com/walidboulanouar/freefall) (`--only freefall`): unsigned v0.3.0 + Codeg Codex MCP (macOS arm64, Windows x64; Linux has no MCP); sends screen frames to planner and TypeSafe.
-- Gmail in Antigravity (`--only agent-mcp`): in Google Cloud enable Gmail + Gmail MCP APIs (`gmail.readonly`, `gmail.compose`, `gmail.modify`), create an AI-agent Web OAuth client (redirect `https://antigravity.google/oauth-callback`), put its ID/secret in `jev-routing/.env` (not synced by `keys.mjs`), rerun.
+| Task | Command |
+|---|---|
+| Open the installer | `node installer/install-gui.mjs` |
+| Preview changes | `node setup.mjs --dry-run` |
+| Refresh [writing preferences](jev-routing/stances.mjs) for new sessions | `node setup.mjs --only rules` |
+| Rebuild and install the [Codeg extension](codeg-jev-routing/) | `node setup.mjs --only update` |
+| Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
+| Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-## Routing
+Codeg checks for updates on launch with the extension installed. Without Codeg, `node update.mjs --install` schedules checks every six hours. The [updater](update.mjs) tests new commits in a temporary worktree before it fast-forwards and refreshes local settings. See [all checks](.github/workflows/setup.yml).
 
-Run `codex login` once. Use `jev --pick "task"` to preview the model and effort, or `jev "task"` to start Codex. Jev uses Sol low for mechanical work, Sol medium for everyday engineering, Astra high for difficult work and Astra xhigh for extreme cases.
+<details>
+<summary>Optional setup and manual steps</summary>
 
-Council uses your ChatGPT subscription through `codex login` for all four Sol and Astra aliases. See [routing and migration](jev-routing/ROUTING.md).
+Use `node setup.mjs --only a,b` to select steps or `--skip a,b` to omit them.
 
-| lane | models | role |
-|---|---|---|
-| plain work | `qwen` (local, $0) | routine edits, renames, screenshots |
-| Gemini tier | `hyd`, `hydr` (`gemini-3-flash`, `gemini-4-hydrogen-high`, Antigravity AI Pro relay, optional `ANTIGRAVITY_RELAY_KEY`) | vision, explanation, stance work |
-| ChatGPT via Codex | `sol-low`, `sol` (medium), `astra` (high), `astra-xhigh` | coding, reasoning and vision |
-| abliterated tier | `abl`, `qwen4u`, `kimi`, `ergo`, `ds41` | private corpus and refusal fallback |
+- Close Codeg before changing its database. Enable the background in Appearance. On Mac, grant Accessibility, Screen Recording and Microphone access as needed.
+- Sign in to Gmail and Calendar separately. Start recording manually with `screenpipe record`.
+- For Gmail in Antigravity, enable the Gmail and Gmail MCP APIs in Google Cloud with `gmail.readonly`, `gmail.compose` and `gmail.modify`. Create an AI-agent Web OAuth client with redirect `https://antigravity.google/oauth-callback`. Add its ID and secret to `jev-routing/.env` on each machine and rerun `node setup.mjs --only agent-mcp`. Key transfer excludes those credentials.
+- `--only design` installs pinned [taste-skill](https://github.com/Leonxlnx/taste-skill) guidance for Jev’s [design checks](https://github.com/miqdadbadjuber/anti-slop).
+- `--only freefall` opts into unsigned [Freefall v0.3.0](https://github.com/walidboulanouar/freefall). It sends screen frames to the planner and TypeSafe. Its Codeg MCP server supports Mac arm64 and Windows x64.
 
-## Checks
+</details>
 
-```sh
-for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs keys.mjs install-gui.mjs update.mjs; do
-  node "$f" --selftest
-done
-```
+## Tools
 
-`update.mjs` runs all selftests in a temp worktree before fast-forwarding, then refreshes `codex-files`, `rules`, `permissions`, `routing`, `opencode`, and `codeg-hub`.
+[Model routing and Council](jev-routing/ROUTING.md) · [Pressure test](codex-pressure/) · [Paper lookup](sci-hub-mcp-server/) · [ScreenLive](screenlive/) · [Local inference](local-llm/)
