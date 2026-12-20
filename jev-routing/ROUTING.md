@@ -17,7 +17,7 @@ Close Codeg before running `node setup.mjs --only codeg-config`. Rebuild ScreenL
 
 On a Mac with Codeg's npm copy of Codex, run `node jev-routing/codeg-acp.mjs --install` from this repository. Reconnect an open chat to load the wrapper. It uses the built-in Codex agent and keeps the same session ID when it changes models.
 
-Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. It excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
+Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. The live decision excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
 
 The current settings stay in effect for `bypass jev`, acknowledgments and continuations such as `keep going`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
 
@@ -40,6 +40,17 @@ Run `node setup.mjs --only lint-check` to verify the installed hooks with a samp
 Set `TYPESAFE_API_KEY` in `jev-routing/.env` for task classification. Preview one task with `jev --pick "task"` or a checklist with `jev --tasks tasks.txt`. Mark finished lines with `[x]`.
 
 Use `jev "task"` to set the model and effort before starting an interactive Codex session. Run a checklist with `jev --run tasks.txt`. Each step resumes the first Codex thread by ID and sets its own model and effort. Add `--fresh` for independent sessions. If Jev is bypassed, unavailable or below 0.6 confidence, single tasks default to Sol medium and checklist execution stops before the first task.
+
+## Context trial
+
+Saved Desktop and Codeg ACP sessions compare Jev's normal decision with a second decision on selected short follow-ups. The comparison cannot change the live model, effort, design guidance or forwarded prompt. The threshold stays at 0.6. Standalone CLI tasks do not participate. Set `JEV_CONTEXT=off` in the launcher environment and restart the host to disable the trial.
+
+- The local matcher looks for references such as “same issue”, “apply that”, or “second option” in messages up to 300 characters. It runs independently of confidence so it can catch confident disagreements. A topic reset, unavailable baseline or missing description skips the comparison.
+- The matcher extracts an action and up to four topics from a fixed vocabulary. It recognizes explicitly numbered alternatives 1–4 in the first 8,000 characters of the previous assistant reply when the host provides it. It skips an unresolved option. It never reads transcripts.
+- A cache under `context-v1` next to the routing log uses separate hashed keys per host and session. It stores vocabulary indices, scope and time. Descriptions expire after 15 minutes without sliding renewal. Later cache activity removes stale files. A bypass clears the current description.
+- Each eligible comparison sends one extra tier request to TypeSafe containing the redacted current prompt and a locally constructed sentence. No previous message excerpts, session IDs or previous tier are included in that request. Desktop waits up to 1.5 seconds for the comparison. ACP forwards the real prompt before it starts the comparison.
+
+Inspect `contextTrial` in `node jev-routing/usage.mjs --routing --days 7`. Each host reports timings and transitions from the normal result to the contextual result. `unsure` means the score was below 0.6. Failed comparisons appear in outcomes and are excluded from paired counts. Check disagreements against the work requested before enabling any live changes. A more confident answer can still be wrong.
 
 ## Verification and measurement
 

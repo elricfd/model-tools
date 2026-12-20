@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { MODELS, QUESTION, TIERS, isFollowup, bypassJev } from './codex-bin.mjs';
 import { redact } from './redact.mjs';
 import { choiceResult, systemone } from './typesafe.mjs';
+import { background, compare, rememberOptions } from './context.mjs';
 import { emitRoute } from './usage.mjs';
 
 async function classify(text) {
@@ -23,6 +24,7 @@ async function classify(text) {
 // only hold new prompts while routing, keep replies and cancellations flowing
 function bridge(toAgent, toClient, pick = classify) {
   const pending = new Map(), starting = new Map(), active = new Map();
+  const replies = new Map();
   const prefix = randomUUID() + ':';
   let seq = 0;
   function set(sessionId, configId, value) {
@@ -46,7 +48,8 @@ function bridge(toAgent, toClient, pick = classify) {
     try {
       const text = params.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
       const started = Date.now();
-      const { status, choice, confidence } = await pick(text);
+      const baseline = await pick(text);
+      const { status, choice, confidence } = baseline;
       if (status !== 'skipped') event.ms = Date.now() - started;
       if (!current()) return;
       if (status === 'ok') {
@@ -62,6 +65,9 @@ function bridge(toAgent, toClient, pick = classify) {
       emitRoute({ ...event, status, confidence });
       active.set(id, sessionId);
       toAgent(line);
+      // The real prompt has already left. Never await a trial on the adapter path.
+      const summary = background('acp', sessionId, text);
+      void compare('acp', summary, text, baseline);
     } catch {
       if (!current()) return;
       emitRoute({ ...event, status: 'failed' });
@@ -93,11 +99,21 @@ function bridge(toAgent, toClient, pick = classify) {
     agent(line) {
       let m;
       try { m = JSON.parse(line); } catch { return toClient(line); }
+      if (m?.method === 'session/update' && process.env.JEV_CONTEXT !== 'off') {
+        const { sessionId, update } = m.params ?? {};
+        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' &&
+            typeof update.content.text === 'string' && [...active.values()].includes(sessionId)) {
+          replies.set(sessionId, ((replies.get(sessionId) ?? '') + update.content.text).slice(0, 8000));
+        }
+      }
       if (m && !m.method && m.id != null) {
         if (typeof m.id === 'string' && m.id.startsWith(prefix)) {
           pending.get(m.id)?.(m.result);
           return;
         }
+        const sid = active.get(m.id);
+        if (sid && m.result?.stopReason === 'end_turn') rememberOptions('acp', sid, replies.get(sid));
+        replies.delete(sid);
         active.delete(m.id);
       }
       toClient(line);
@@ -163,6 +179,7 @@ if (process.argv[1] === import.meta.filename) {
 }
 
 async function selftest() {
+  delete process.env.JEV_CONTEXT;
   const dir = mkdtempSync(join(tmpdir(), 'codeg-acp-'));
   process.env.JEV_ROUTING_LOG = join(dir, 'routing.jsonl');
   try {
@@ -254,6 +271,33 @@ async function selftest() {
     choice = null;
     await client(request(4));
     assert.deepEqual(sent, [request(4)]);
+    // A different trial answer must never send a configuration change or delay forwarding.
+    reply(4, { stopReason: 'end_turn' });
+    sent.length = 0;
+    const follow = (id, text) => client({ ...request(id), params: { sessionId, prompt: [{ type: 'text', text }] } });
+    await follow(6, 'Review database migration options');
+    for (const text of ['1. Rename the user guide heading\n2. Redesign ', 'cancellation across the worker queue']) {
+      proxy.agent(JSON.stringify({ method: 'session/update', params: { sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+      } } }));
+    }
+    reply(6, { stopReason: 'end_turn' });
+    let finish;
+    try {
+      globalThis.fetch = (_, init) => {
+        state = JSON.parse(init.body).state;
+        return new Promise(resolve => { finish = resolve; });
+      };
+      await follow(7, 'Try the second option.');
+      assert.match(state, /cancellation/);
+      assert.doesNotMatch(state, /heading/);
+      assert.deepEqual(sent.map(m => m.method), ['session/prompt', 'session/prompt']);
+      finish(Response.json({ answers: { tier: { choice: 'high', confidence: 0.99 } } }));
+      await tick();
+      assert.equal(sent.length, 2);
+      const trial = JSON.parse(readFileSync(process.env.JEV_ROUTING_LOG, 'utf8').trim().split('\n').at(-1));
+      assert.deepEqual([trial.kind, trial.baseline, trial.after], ['context', 'low_confidence', 'high']);
+    } finally { globalThis.fetch = fetch; }
     console.log('codeg acp selftest ok');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rememberOptions } from './context.mjs';
 import { changes } from './lint.mjs';
 import { emitRoute, ROUTING_LOG } from './usage.mjs';
 
@@ -176,6 +177,9 @@ async function hook() {
     return;
   }
   if (i.hook_event_name !== 'Stop') return;
+  if (i.transcript_path && !i.agent_id && process.env.JEV_ACP_ROUTING !== '1') {
+    rememberOptions('prompt', i.session_id, i.last_assistant_message);
+  }
   // a host with no hook per edit (codeg, for agents other than Codex) names the turn's edited files with the stop
   for (const f of Array.isArray(i.files) ? i.files : []) record(DIR, i.session_id, resolve(i.cwd || '.', String(f)));
   const r = stop(DIR, i.session_id, i.cwd);

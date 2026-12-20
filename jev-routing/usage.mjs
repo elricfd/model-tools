@@ -59,10 +59,19 @@ export function routingSummary(events) {
   }
   const accepted = rows => counts(rows.filter(e => e.status === 'ok'), e => e.tier ?? 'unknown');
   const bySession = Object.groupBy(desktop, e => e.sessionType ?? 'unknown');
+  const trials = events.filter(e => e?.kind === 'context' && e.phase === 'done');
   const ids = desktop.map(e => e.turnId).filter(Boolean);
   return {
     desktop: { ...stats(desktop), distinctTurnIds: new Set(ids).size, missingTurnIds: desktop.length - ids.length,
       recommended: accepted(desktop), activeModels: counts(desktop, e => e.activeModel ?? 'unknown') },
+    contextTrial: Object.fromEntries(Object.entries(Object.groupBy(trials, e => e.via)).map(([via, rows]) => {
+      const paired = rows.filter(e => e.status === 'ok' || e.status === 'low_confidence');
+      return [via, { ...stats(rows), paired: paired.length,
+        baselineLow: paired.filter(e => e.baseline === 'low_confidence').length,
+        contextLow: paired.filter(e => e.status === 'low_confidence').length,
+        transitions: counts(paired, e => (e.before ?? 'unsure') + ' -> ' + (e.after ?? 'unsure')),
+      }];
+    })),
     promptDiagnostics: {
       skippedEphemeral: events.filter(e => e?.kind === 'prompt_skip' && e.reason === 'ephemeral').length,
       bySession: Object.fromEntries(Object.entries(bySession).map(([type, rows]) => [type, {
@@ -154,6 +163,13 @@ async function selftest() {
   assert.equal(mixed.promptDiagnostics.skippedEphemeral, 1);
   assert.deepEqual(mixed.promptDiagnostics.bySession.saved.lowConfidencePairs, { 'medium/high': 1 });
   assert.equal(mixed.promptDiagnostics.bySession.ephemeral.outcomes.ok, 1);
+  const trial = { kind: 'context', phase: 'done', via: 'prompt', baseline: 'low_confidence', status: 'ok', after: 'high', ms: 15 };
+  const report = routingSummary([trial, { ...trial, status: 'unavailable' },
+    { ...trial, via: 'acp', baseline: 'ok', before: 'low' }]);
+  assert.deepEqual(report.contextTrial.prompt, { events: 2, outcomes: { ok: 1, unavailable: 1 }, timed: 2, p95Ms: 15,
+    paired: 1, baselineLow: 1, contextLow: 0, transitions: { 'unsure -> high': 1 } });
+  assert.equal(report.contextTrial.acp.transitions['low -> high'], 1);
+  assert.equal(report.desktop.events, 0);
   assert.deepEqual(summary.acp.confirmed, { low: 1 });
   assert.equal(summary.cli.defaults, 1);
   assert.equal(summary.gate.passedAfterRetry, 1);

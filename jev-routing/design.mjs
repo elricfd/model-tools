@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
 import { choiceResult, systemone } from './typesafe.mjs';
 import { MODELS, TIERS, QUESTION, isFollowup, bypassJev, promptId } from './codex-bin.mjs';
+import { background, compare, rememberOptions } from './context.mjs';
 import { emitRoute, load } from './usage.mjs';
 
 export const SKILLS_DIR = process.env.JEV_DESIGN_SKILLS ?? join(homedir(), '.local/share/jev/design-skills');
@@ -62,7 +63,10 @@ export const note = (picked, fs) => [
 // hook payload -> what the hook prints (empty for nothing to add)
 export async function answer(input, dir = SKILLS_DIR, key) {
   const prompt = String(input?.prompt ?? '').trim();
-  if (!/\s/.test(prompt) || isFollowup(prompt) || bypassJev(prompt) || input.agent_id) return '';
+  if (input?.agent_id) return '';
+  const desktop = input?.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ACP_ROUTING !== '1';
+  const summary = desktop && input.transcript_path ? background('prompt', input.session_id, prompt) : undefined;
+  if (!/\s/.test(prompt) || isFollowup(prompt) || bypassJev(prompt)) return '';
   // Missing metadata is common for other hosts. Only an explicit null marks a temporary turn.
   const temporary = input.hook_event_name === 'UserPromptSubmit' && input.transcript_path === null;
   if (temporary && process.env.JEV_ROUTE_EPHEMERAL !== '1') {
@@ -71,7 +75,7 @@ export async function answer(input, dir = SKILLS_DIR, key) {
   }
   const t0 = Date.now();
   const body = request(prompt);
-  if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ACP_ROUTING !== '1' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
+  if (desktop && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
     body.questions.tier = { type: 'choice', instructions: QUESTION, criteria: TIERS };
   }
   const { answers, reason } = await systemone(body, 5000, key);
@@ -79,7 +83,8 @@ export async function answer(input, dir = SKILLS_DIR, key) {
   emitRoute({ id: randomBytes(4).toString('hex'), kind: 'design', phase: 'done', status: answers ? 'ok' : 'unavailable', picks: picked.map((x) => [x.name, +x.p.toFixed(2)]), files: fs.length, ...(reason ? { reason: reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
   const notes = [];
   if (body.questions.tier) {
-    const { status, choice, confidence, probabilities } = choiceResult(answers?.tier, TIERS);
+    const baseline = choiceResult(answers?.tier, TIERS);
+    const { status, choice, confidence, probabilities } = baseline;
     const sessionType = temporary ? 'ephemeral' : input.transcript_path ? 'saved' : 'unknown';
     // Keep diagnostic candidates separate from actionable recommendations.
     const candidates = status === 'low_confidence' ? Object.keys(TIERS)
@@ -89,6 +94,7 @@ export async function answer(input, dir = SKILLS_DIR, key) {
     emitRoute({ kind: 'tier', phase: 'done', via: 'prompt', status, confidence, sessionType,
       ambiguity: candidates.length === 2 ? candidates.join('/') : undefined, tier, model: MODELS[tier],
       ms: Date.now() - t0, effort: tier, activeModel: input.model, turnId: input.turn_id });
+    await compare('prompt', summary, prompt, baseline, key);
     if (tier) notes.push(`Jev recommends model ${MODELS[tier]} and reasoning_effort ${tier} for this request. Use this pair if assigning the same work to a fresh agent. The active turn is unchanged.`);
     else notes.push(`Jev tier selection returned ${status}. Keep the current model. If delegating, choose the model and effort directly.`);
   }
@@ -98,6 +104,8 @@ export async function answer(input, dir = SKILLS_DIR, key) {
 
 async function selftest() {
   delete process.env.JEV_ACP_ROUTING;
+  delete process.env.JEV_CONTEXT;
+  delete process.env.JEV_ROUTED_PROMPT;
   const rq = request('x'.repeat(CAP + 5));
   assert.equal(rq.state.request.length, CAP);
   assert.equal(request('design with password="canary"').state.request, 'design with password=[REDACTED]');
@@ -178,6 +186,8 @@ async function selftest() {
       await answer(input, dir, 'k');
       assert.ok(!sent.questions.tier && sent.questions.ui);
       delete process.env.JEV_ACP_ROUTING;
+  delete process.env.JEV_CONTEXT;
+  delete process.env.JEV_ROUTED_PROMPT;
       process.env.JEV_ROUTED_PROMPT = promptId(input.prompt);
       await answer(input, dir, 'k');
       assert.ok(!sent.questions.tier && sent.questions.ui);
@@ -192,6 +202,58 @@ async function selftest() {
     assert.match(await answer(input, dir, 'k'), /unavailable/);
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, 'k'), '');
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, ''), '');
+    // Saved prompts share only fixed vocabulary across hook invocations.
+    const saved = (prompt, session_id = 'one') => answer({ ...input, session_id, prompt, transcript_path: '/private/file' }, dir, 'k');
+    const received = [];
+    globalThis.fetch = async (_, init) => {
+      const { state } = JSON.parse(init.body);
+      received.push(state);
+      const choice = typeof state === 'string' ? 'high' : 'low';
+      return Response.json({ answers: { tier: { choice, confidence: 0.95 } } });
+    };
+    await saved('Fix the pagination bug for ClientCanary');
+    await saved('Same problem on the other page.', 'two');
+    assert.equal(received.length, 2);
+    const realRoute = await saved('Same problem on the other page. token=secretCanary');
+    assert.match(realRoute, /reasoning_effort low/);
+    assert.equal(received.length, 4);
+    assert.match(received.at(-1), /pagination.*\nCurrent request:/);
+    assert.doesNotMatch(received.at(-1), /ClientCanary|secretCanary/);
+    const trial = load(process.env.JEV_ROUTING_LOG).at(-1);
+    assert.deepEqual([trial.kind, trial.before, trial.after], ['context', 'low', 'high']);
+    assert.doesNotMatch(JSON.stringify(trial), /pagination|Canary|problem/);
+    assert.equal(background('acp', 'one', 'Same problem again'), undefined);
+    rememberOptions('prompt', 'one', '1. Rename the heading in the guide\n2. Redesign cancellation across workers and database');
+    await saved('Try the second option.');
+    assert.match(received.at(-1), /cancellation/);
+    assert.doesNotMatch(received.at(-1), /heading|pagination/);
+    await saved('Set that aside and do this instead.');
+    await saved('Same issue again');
+    assert.equal(received.length, 8);
+    await saved('Review the authentication design');
+    await saved('bypass jev and apply this');
+    await saved('Do that again');
+    assert.equal(received.length, 10);
+    await saved('Fix the pagination bug');
+    const clock = Date.now;
+    try {
+      const expired = clock() + 900001;
+      Date.now = () => expired;
+      await saved('Same issue again');
+    } finally { Date.now = clock; }
+    assert.equal(received.length, 12);
+    await saved('Fix the pagination bug');
+    process.env.JEV_CONTEXT = 'off';
+    await saved('Same issue again');
+    delete process.env.JEV_CONTEXT;
+    assert.equal(received.length, 14);
+    await saved('Fix the pagination bug');
+    globalThis.fetch = async (_, init) => {
+      if (typeof JSON.parse(init.body).state === 'string') throw new Error('offline');
+      return Response.json({ answers: { tier: { choice: 'medium', confidence: 0.91 } } });
+    };
+    assert.match(await saved('Same issue again'), /reasoning_effort medium/);
+    assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).status, 'unavailable');
     // as a hook: input it cannot read adds nothing and never blocks the prompt
     const hook = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: 'not json', encoding: 'utf8', env: { ...process.env, JEV_DESIGN_SKILLS: dir } });
     assert.deepEqual([hook.status, hook.stdout], [0, '']);
