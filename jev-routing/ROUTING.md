@@ -13,6 +13,18 @@ From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,r
 
 Close Codeg before running `node setup.mjs --only codeg-config`. Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
 
+## Codeg
+
+On a Mac with Codeg's npm copy of Codex, run `node jev-routing/codeg-acp.mjs --install` from this repository. Reconnect an open chat to load the wrapper. It uses the built-in Codex agent and keeps the same session ID when it changes models.
+
+Before each new turn, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. It excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
+
+The current settings stay in effect for `bypass jev`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
+
+Check `via: "acp"` events in `~/.local/state/jev/routing.jsonl` for the session ID and confirmed selections. Codeg CLI's launch summary describes the settings before routing.
+
+An adapter upgrade can replace the launcher. Rerun the install command after upgrading. To restore Codeg's original launcher, run `node jev-routing/codeg-acp.mjs --uninstall`.
+
 ## ChatGPT desktop
 
 In local Codex chats, the prompt hook sends Jev up to 6,000 characters after masking credentials. It asks for a tier and checks for design work in one request. It skips one-word messages, subagents and prompts containing `bypass jev`.

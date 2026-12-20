@@ -65,7 +65,7 @@ export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
   if (!/\s/.test(prompt) || bypassJev(prompt) || input.agent_id) return '';
   const t0 = Date.now();
   const body = request(prompt);
-  if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
+  if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ACP_ROUTING !== '1' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
     body.questions.tier = { type: 'choice', instructions: QUESTION, criteria: TIERS };
   }
   const { answers, reason } = await systemone(body, 5000, key);
@@ -85,6 +85,7 @@ export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
 }
 
 async function selftest() {
+  delete process.env.JEV_ACP_ROUTING;
   const rq = request('x'.repeat(CAP + 5));
   assert.equal(rq.state.request.length, CAP);
   assert.equal(request('design with password="canary"').state.request, 'design with password=[REDACTED]');
@@ -141,6 +142,10 @@ async function selftest() {
     assert.doesNotMatch(unsure, /reasoning_effort/);
     const routed = process.env.JEV_ROUTED_PROMPT;
     try {
+      process.env.JEV_ACP_ROUTING = '1';
+      await answer(input, dir, 'k');
+      assert.ok(!sent.questions.tier && sent.questions.ui);
+      delete process.env.JEV_ACP_ROUTING;
       process.env.JEV_ROUTED_PROMPT = promptId(input.prompt);
       await answer(input, dir, 'k');
       assert.ok(!sent.questions.tier && sent.questions.ui);

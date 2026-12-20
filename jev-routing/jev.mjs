@@ -122,6 +122,7 @@ function runSet(rows, rest, spawn = spawnSync, fresh = false) {
 }
 
 function selftest() {
+  execFileSync(process.execPath, [join(import.meta.dirname, 'codeg-acp.mjs'), '--selftest'], { stdio: 'inherit' });
   const tmpLog = join(tmpdir(), `jev-routing-selftest-${process.pid}.jsonl`);
   process.env.JEV_ROUTING_LOG = tmpLog;
   try {
