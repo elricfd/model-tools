@@ -58,10 +58,17 @@ export function routingSummary(events) {
       timed: times.length, p95Ms: times[Math.ceil(times.length * 0.95) - 1] ?? null };
   }
   const accepted = rows => counts(rows.filter(e => e.status === 'ok'), e => e.tier ?? 'unknown');
+  const bySession = Object.groupBy(desktop, e => e.sessionType ?? 'unknown');
   const ids = desktop.map(e => e.turnId).filter(Boolean);
   return {
     desktop: { ...stats(desktop), distinctTurnIds: new Set(ids).size, missingTurnIds: desktop.length - ids.length,
       recommended: accepted(desktop), activeModels: counts(desktop, e => e.activeModel ?? 'unknown') },
+    promptDiagnostics: {
+      skippedEphemeral: events.filter(e => e?.kind === 'prompt_skip' && e.reason === 'ephemeral').length,
+      bySession: Object.fromEntries(Object.entries(bySession).map(([type, rows]) => [type, {
+        ...stats(rows), lowConfidencePairs: counts(rows.filter(e => e.status === 'low_confidence'), e => e.ambiguity ?? 'unknown'),
+      }])),
+    },
     acp: { ...stats(acp), confirmed: accepted(acp) },
     cli: { selections: counts(cli, e => e.tier), defaults: cli.filter(e => e.via === 'default').length },
     gate: { ...stats(gates), passedAfterRetry: gates.filter(e => e.status === 'passed' && e.rounds > 0).length },
@@ -140,6 +147,13 @@ async function selftest() {
     { ...event, via: 'acp' }, { ...event, via: 'default' }, { kind: 'gate', phase: 'done', rounds: 1, status: 'passed' }, null]);
   assert.deepEqual(summary.desktop, { events: 3, outcomes: { ok: 2, low_confidence: 1 }, timed: 2, p95Ms: 25,
     distinctTurnIds: 1, missingTurnIds: 1, recommended: { low: 2 }, activeModels: { unknown: 3 } });
+  assert.equal(summary.promptDiagnostics.bySession.unknown.events, 3);
+  const mixed = routingSummary([{ ...event, sessionType: 'saved', status: 'low_confidence', ambiguity: 'medium/high' },
+    { ...event, sessionType: 'ephemeral' }, { kind: 'prompt_skip', reason: 'ephemeral' }]);
+  assert.equal(mixed.desktop.events, 2);
+  assert.equal(mixed.promptDiagnostics.skippedEphemeral, 1);
+  assert.deepEqual(mixed.promptDiagnostics.bySession.saved.lowConfidencePairs, { 'medium/high': 1 });
+  assert.equal(mixed.promptDiagnostics.bySession.ephemeral.outcomes.ok, 1);
   assert.deepEqual(summary.acp.confirmed, { low: 1 });
   assert.equal(summary.cli.defaults, 1);
   assert.equal(summary.gate.passedAfterRetry, 1);

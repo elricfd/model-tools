@@ -12,7 +12,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
-import { apiKey, choiceResult, systemone } from './typesafe.mjs';
+import { choiceResult, systemone } from './typesafe.mjs';
 import { MODELS, TIERS, QUESTION, isFollowup, bypassJev, promptId } from './codex-bin.mjs';
 import { emitRoute, load } from './usage.mjs';
 
@@ -60,9 +60,15 @@ export const note = (picked, fs) => [
 ].join('\n');
 
 // hook payload -> what the hook prints (empty for nothing to add)
-export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
+export async function answer(input, dir = SKILLS_DIR, key) {
   const prompt = String(input?.prompt ?? '').trim();
   if (!/\s/.test(prompt) || isFollowup(prompt) || bypassJev(prompt) || input.agent_id) return '';
+  // Missing metadata is common for other hosts. Only an explicit null marks a temporary turn.
+  const temporary = input.hook_event_name === 'UserPromptSubmit' && input.transcript_path === null;
+  if (temporary && process.env.JEV_ROUTE_EPHEMERAL !== '1') {
+    emitRoute({ kind: 'prompt_skip', phase: 'done', reason: 'ephemeral' });
+    return '';
+  }
   const t0 = Date.now();
   const body = request(prompt);
   if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ACP_ROUTING !== '1' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
@@ -73,9 +79,15 @@ export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
   emitRoute({ id: randomBytes(4).toString('hex'), kind: 'design', phase: 'done', status: answers ? 'ok' : 'unavailable', picks: picked.map((x) => [x.name, +x.p.toFixed(2)]), files: fs.length, ...(reason ? { reason: reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
   const notes = [];
   if (body.questions.tier) {
-    const { status, choice, confidence } = choiceResult(answers?.tier, TIERS);
+    const { status, choice, confidence, probabilities } = choiceResult(answers?.tier, TIERS);
+    const sessionType = temporary ? 'ephemeral' : input.transcript_path ? 'saved' : 'unknown';
+    // Keep diagnostic candidates separate from actionable recommendations.
+    const candidates = status === 'low_confidence' ? Object.keys(TIERS)
+      .filter(k => Number.isFinite(probabilities?.[k]) && probabilities[k] > 0)
+      .sort((a, b) => probabilities[b] - probabilities[a]).slice(0, 2) : [];
     const tier = status === 'ok' ? choice : undefined;
-    emitRoute({ kind: 'tier', phase: 'done', via: 'prompt', status, confidence, tier, model: MODELS[tier],
+    emitRoute({ kind: 'tier', phase: 'done', via: 'prompt', status, confidence, sessionType,
+      ambiguity: candidates.length === 2 ? candidates.join('/') : undefined, tier, model: MODELS[tier],
       ms: Date.now() - t0, effort: tier, activeModel: input.model, turnId: input.turn_id });
     if (tier) notes.push(`Jev recommends model ${MODELS[tier]} and reasoning_effort ${tier} for this request. Use this pair if assigning the same work to a fresh agent. The active turn is unchanged.`);
     else notes.push(`Jev tier selection returned ${status}. Keep the current model. If delegating, choose the model and effort directly.`);
@@ -126,6 +138,15 @@ async function selftest() {
     assert.equal(await answer({ ...input, agent_id: 'child' }, dir, 'k'), '');
     assert.equal(await answer({ ...input, prompt: 'Bypass Jev and search files' }, dir, 'k'), '');
     assert.equal(calls, 2);
+    const temporary = { ...input, transcript_path: null };
+    delete process.env.JEV_ROUTE_EPHEMERAL;
+    assert.equal(await answer(temporary, dir, 'k'), '');
+    assert.equal(calls, 2);
+    assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).kind, 'prompt_skip');
+    process.env.JEV_ROUTE_EPHEMERAL = '1';
+    assert.match(await answer(temporary, dir, 'k'), /jev_check/);
+    assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).sessionType, 'ephemeral');
+    delete process.env.JEV_ROUTE_EPHEMERAL;
     let sent;
     const tier = { choice: 'low', confidence: 0.6 };
     globalThis.fetch = async (_, init) => {
@@ -140,8 +161,15 @@ async function selftest() {
     const logged = load(process.env.JEV_ROUTING_LOG).at(-1);
     assert.equal(logged.activeModel, MODELS.high);
     assert.ok(logged.ms >= 0);
+    assert.equal(logged.sessionType, 'unknown');
     tier.confidence = 0.59;
-    const unsure = await answer(input, dir, 'k');
+    tier.probabilities = { high: 0.07, medium: 0.34, low: 0.59 };
+    const unsure = await answer({ ...input, transcript_path: '/private/example' }, dir, 'k');
+    const info = load(process.env.JEV_ROUTING_LOG).at(-1);
+    assert.equal(info.sessionType, 'saved');
+    assert.equal(info.ambiguity, 'low/medium');
+    assert.equal(info.tier, undefined);
+    assert.doesNotMatch(JSON.stringify(info), /private|canary|search files/);
     assert.match(unsure, /low_confidence/);
     assert.doesNotMatch(unsure, /reasoning_effort/);
     const routed = process.env.JEV_ROUTED_PROMPT;

@@ -29,6 +29,8 @@ An adapter upgrade can replace the launcher. Rerun the install command after upg
 
 In local Codex chats, the prompt hook sends Jev up to 6,000 characters after masking credentials. It asks for a tier and checks for design work in one request. It skips one-word messages, standalone acknowledgments and continuations, subagents and prompts containing `bypass jev`.
 
+The submit hook skips both tier and design requests when Codex explicitly reports a null transcript path. This also affects deliberate `codex exec --ephemeral` use. Set `JEV_ROUTE_EPHEMERAL=1` for that invocation to opt in. The installer does this for its temporary test session. Hosts that omit the field still get the normal checks.
+
 The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, a missing recommendation or confidence below 0.6, the main agent chooses directly. A follow-up with new instructions, such as “continue with the security review”, still goes through classification.
 
 Run `node setup.mjs --only lint-check` to verify the installed hooks with a sample Codex prompt and patch. In `~/.local/state/jev/routing.jsonl`, a tier event with `via: "prompt"` records the recommendation and the active model separately.
@@ -54,6 +56,8 @@ The stop hook records edits, including multi-file patches. It checks JavaScript 
 Missing files or tools produce a warning. Failed checks can request up to three corrections before the hook warns and lets the turn end. Run relevant project tests separately. Prose revision and research verification remain agent instructions. The hook does not forward final answers to a second model.
 
 Run `node jev-routing/usage.mjs --routing` for a local JSON summary, optionally with `--days 7`. It reads only the retained routing log, which rotates by size. Desktop counts events and distinct known turn IDs separately. ACP confirms settings, while CLI selections can include previews. None of these counts establish task success.
+
+Use `promptDiagnostics.bySession.saved` for saved Desktop sessions. Temporary skips are counted separately from requests. Older events and hosts without transcript metadata appear under `unknown`. For low-confidence responses, `lowConfidencePairs` counts the top two positive tier scores in descending order when supplied. These pairs are diagnostic only. No transcript paths or prompt text are added to the report.
 
 The 95th percentile covers timed samples only. Desktop timing includes the combined design and tier request. ACP timing excludes adapter configuration. Gate events count verification attempts, including retries and incomplete checks. They record counts and elapsed time without file names or diagnostics.
 

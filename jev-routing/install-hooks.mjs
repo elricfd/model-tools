@@ -94,7 +94,7 @@ async function verifyLint(bin) {
     const provider = 'model_providers.linttest={name="linttest",wire_api="responses",base_url="http://127.0.0.1:' + server.address().port + '/v1"}';
     const child = spawn(bin, ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'workspace-write',
       '-c', 'model_provider="linttest"', '-c', provider, 'Write 17 simple constants to example.js.'],
-    { cwd: dir, env: { ...process.env, JEV_ROUTING_LOG: log }, windowsHide: true, stdio: 'ignore', timeout: 60000 });
+    { cwd: dir, env: { ...process.env, JEV_ROUTING_LOG: log, JEV_ROUTE_EPHEMERAL: '1' }, windowsHide: true, stdio: 'ignore', timeout: 60000 });
     const [code] = await once(child, 'close');
     if (code !== 0) throw new Error('Codex test session failed or timed out. Check codex exec and rerun node setup.mjs --only lint-check');
     const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
