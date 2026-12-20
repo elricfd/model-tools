@@ -2,6 +2,8 @@
 
 Set up Codex, Codeg and Jev on a Mac, Fedora desktop or Windows PC. The Jev CLI and Codeg adapter select the model and effort. In Codex desktop, Jev recommends them for delegated work. [How routing works](jev-routing/ROUTING.md)
 
+The [shared writing rules](jev-routing/stances.mjs) cut excess prose and common AI writing patterns such as canned openings, forced contrasts and repetitive summaries. [ChatGPT desktop preferences](jev-routing/chatgpt-desktop-writing-preferences.md) cover the same defaults.
+
 ## Install
 
 The installer adds missing prerequisites, checks out the repo in `~/Documents/Github/model-tools` and opens the setup window. It may ask for an administrator password or approval.
@@ -30,7 +32,7 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 |---|---|
 | Open the installer | `node installer/install-gui.mjs` |
 | Preview changes | `node setup.mjs --dry-run` |
-| Refresh [writing preferences](jev-routing/stances.mjs) for new sessions | `node setup.mjs --only rules` |
+| Refresh writing preferences for new sessions | `node setup.mjs --only rules` |
 | Rebuild and install the [Codeg extension](codeg-jev-routing/) | `node setup.mjs --only update` |
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
