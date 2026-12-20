@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // node doctor.mjs             -> check the routing end to end; changes nothing, exits 1 on any failure
 // node doctor.mjs --live      -> also make one tiny call per model, to prove the route answers
-// node doctor.mjs --live=ergo,neon  -> just those
+// node doctor.mjs --live=sol,astra  -> just those
 // node doctor.mjs --selftest
 // Reads keys the way council does (environment, then jev-routing/.env), so it needs none of its own.
 // A failure here is a real failure: a missing key, or a relative filename that does not resolve.
@@ -10,7 +10,8 @@ import { MODELS, FALLBACK, pick, rows, chat, fileRoots, resolveFile, inferStance
 
 const argv = process.argv.slice(2);
 const liveArg = argv.find((a) => a === '--live' || a.startsWith('--live='));
-const liveSet = liveArg?.includes('=') ? new Set(liveArg.split('=')[1].split(',')) : null;
+const aliases = liveArg?.startsWith('--live=') ? [...new Set(liveArg.slice(7).split(','))] : Object.keys(MODELS);
+const missing = (names, providers) => names.filter((a) => !Object.hasOwn(MODELS, a) || !pick(providers, MODELS[a][1]));
 
 let failed = 0;
 const chk = (name, ok, detail = '') => {
@@ -20,6 +21,9 @@ const chk = (name, ok, detail = '') => {
 };
 
 async function selftest() {
+  const codex = [{ base: 'codex:', bin: 'codex' }];
+  assert.deepEqual(missing(['sol-low', 'sol', 'astra', 'astra-xhigh'], codex), []);
+  assert.deepEqual(missing(['sol', 'hyd', 'unknown'], codex), ['hyd', 'unknown']);
   // the fallback table must only point at real aliases, and never at itself
   for (const [from, to] of Object.entries(FALLBACK)) {
     assert.ok(MODELS[from], `fallback from unknown alias ${from}`);
@@ -44,9 +48,8 @@ if (argv[0] === '--selftest') {
   await selftest();
 } else {
   // every alias must have a provider with a key, or the router is advertising a dead route
-  const r = rows();
-  const dead = Object.entries(MODELS).filter(([, [, via]]) => !pick(r, via)).map(([alias]) => alias);
-  chk('every model alias has a provider', dead.length === 0, dead.length ? `missing provider for ${dead.join(', ')}` : `${Object.keys(MODELS).length} aliases`);
+  const dead = missing(aliases, rows());
+  chk('each selected alias has a provider', dead.length === 0, dead.length ? `missing provider for ${dead.join(', ')}` : `${aliases.length} aliases`);
 
   // a relative filename has to resolve to something, or the files feature is a trap
   const probe = await resolveFile('stances.mjs');
@@ -54,8 +57,8 @@ if (argv[0] === '--selftest') {
   chk('workspace roots known', (await fileRoots()).length > 0);
 
   if (liveArg) {
-    const aliases = Object.keys(MODELS).filter((a) => !liveSet || liveSet.has(a));
     for (const a of aliases) {
+      if (dead.includes(a)) continue;
       const t = Date.now();
       const res = await chat(a, 'Reply with exactly: OK', undefined, undefined, false);
       const ms = Date.now() - t;

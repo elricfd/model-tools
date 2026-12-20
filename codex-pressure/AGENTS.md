@@ -1,10 +1,10 @@
 
 ## Jev
-jev_decide (mcp server jev) sees only the text you send it, never the session. Use it to classify a request that fits in a few lines: the Sci-Hub gate, or a tier when I ask for one. Decide approach questions yourself. Never call it from a subagent. Describe every option in neutral words. Status low_confidence or unavailable is no answer: decide yourself. Skip when I say "bypass jev".
+jev_decide (mcp server jev) sees only the text you send it, never the session. Use it for the Sci-Hub gate and model selection. Decide approach questions yourself. Never call it from a subagent. Describe every option in neutral words. On low_confidence or unavailable, decide yourself. Skip when I say "bypass jev".
 For writing/editing prose, keep style checklists out of memory: call jev_check (mcp server jev) with mode:"brief" before starting and mode:"check" on the draft before delivering; skip when I say "bypass jev".
 
 ## Model routing
-Choose a tier without calling Jev. Use the higher tier when two fit, reserving xhigh for extreme tasks.
+The desktop prompt hook asks Jev for a tier. The current turn keeps its model and effort. Use the recommendation for a fresh agent doing that task. For a different assignment or a missing recommendation, call jev_decide once before choosing a fresh agent's model and effort. Give it a short task summary without secrets and the four effort options below. Use the returned choice on status ok. On bypass, failure or low confidence, use the table yourself. Respect explicit model and effort requests.
 
 | Work | Model | Reasoning effort |
 |---|---|---|
@@ -13,7 +13,7 @@ Choose a tier without calling Jev. Use the higher tier when two fit, reserving x
 | Design, ambiguous debugging, security and high-stakes work | `gpt-6.3-astra` | high |
 | Extreme long-running or computational work | `gpt-6.3-astra` | xhigh |
 
-Give each fresh subagent an explicit `model` and `reasoning_effort`. Work of about 10 tool calls or fewer on files already read stays inline. Searches and reading across many files go to a Sol subagent. On an Astra xhigh session, read-only work below xhigh and over about 10 tool calls goes to a subagent. Edits stay in the session that read the code, whatever their tier: a subagent starts from a summary and reads the code again. Ask each subagent to return evidence (file:line, command output, URL) with every claim, and check what matters before repeating it. Start shell subagents after entering a worktree, not before.
+Give each fresh subagent explicit `fork_turns: "none"`, `model` and `reasoning_effort`. Work of about 10 tool calls or fewer on files already read stays inline. Delegate searches and reading across many files. On an Astra xhigh session, read-only work below xhigh and over about 10 tool calls goes to a subagent. Edits stay in the session that read the code. Ask each subagent to return evidence (file:line, command output, URL) with every claim, and check what matters before repeating it. Start shell subagents after entering a worktree.
 
 Sessions: never ask me to switch model mid-task. When a task is done and the next one is unrelated, tell me in one line to /new or start a new session.
 

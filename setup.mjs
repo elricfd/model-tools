@@ -77,7 +77,7 @@ const CODEX_ROUTE = {
       // stop gate: each edited file is noted here and checked when Codex stops (syntax, then its own --selftest), see jev-routing/gate.mjs
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs') }] }],
     Stop: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/gate.mjs'), timeout: 300 }] }],
-    // design skills reach a session only when Jev reads its prompt as design work, see jev-routing/design.mjs
+    // one jev request for tier and design checks
     UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd(REPO, 'jev-routing/design.mjs'), timeout: 10 }] }] } };
 // design skills for jev-routing/design.mjs, each at a commit whose skills/ was audited (scripts, hooks, instructions to the agent) before it was pinned here
 const DESIGN = { 'taste-skill': ['https://github.com/Leonxlnx/taste-skill', '7de35f0ae302b709f3d3e402d637288bd0298632'] };
@@ -1195,7 +1195,7 @@ function selftest() {
 
 async function main() {
   const known = { codex, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
-    'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check a Codex patch with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
+    'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;
   for (const n of names.filter((x) => !o.skip.has(x))) {

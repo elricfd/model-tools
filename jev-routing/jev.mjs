@@ -5,26 +5,18 @@
 // jev --tasks [file|-]        -> route a checklist (one task per line, [x] = finished), print table + xhigh verdict
 // jev --run file [--fresh] [codex args...] -> same table, then run each task in order in one conversation, switching model per task; --fresh = a new codex process per task, no carried history
 // jev --selftest
-// picker order: jev -> higher of its two likeliest tiers (when jev is unsure) -> medium (when jev can't answer)
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import { STANCES, VOICE } from './stances.mjs';
-import { findCodex, MODELS } from './codex-bin.mjs';
+import { redact } from './redact.mjs';
+import { findCodex, MODELS, TIERS, QUESTION, bypassJev, promptId } from './codex-bin.mjs';
 import { emitRoute } from './usage.mjs';
 
 const CODEX = findCodex() ?? 'codex';
 
-
-const TIERS = {
-  low: 'mechanical or read-only: search, lookup, summarise, rename, format, boilerplate, simple question',
-  medium: 'ordinary engineering: implement a clearly specified change, fix a localised bug, write tests, routine refactor',
-  high: 'hard or high-stakes: architecture and design, ambiguous or cross-cutting debugging, security review, long multi-step planning',
-  xhigh: 'extreme only: very large computational or long-horizon work that high effort would likely not finish well, such as a whole-codebase migration, a multi-hour autonomous run, or heavy numerical or research analysis',
-};
-const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
 const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [codex args...] | jev --tasks [file|-] | jev --run file [--fresh] [codex args...]';
 // standing is prepended to every task, so the work arrives with its permission question already answered;
 let standing = '';
@@ -36,7 +28,7 @@ const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filt
 function ask(batch) {
   // shortcut: all tasks go out at once; chunk if 429s appear
   const out = execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'], {
-    input: batch.map((args, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { arguments: args } })).join('\n') + '\n',
+    input: batch.map((args, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'jev_decide', arguments: args } })).join('\n') + '\n',
     encoding: 'utf8',
     timeout: 60000,
   });
@@ -48,45 +40,28 @@ function ask(batch) {
   });
 }
 
-const args = (task) => ({ question: QUESTION, options: TIERS, context: task });
+const args = (task) => ({ question: QUESTION, options: TIERS, context: redact(task) });
 const modelArgs = (t) => ['--model', MODELS[t], '-c', `model_reasoning_effort="${t}"`];
 
 function settle(r) {
   if (r.status === 'ok' && Object.hasOwn(MODELS, r.choice)) return { tier: r.choice, via: 'jev' };
-  // an unsure pick takes the higher of its two likeliest tiers: a redo costs more than one tier step.
-  // never bumped into xhigh
-  if (r.status === 'low_confidence' && Object.hasOwn(MODELS, r.choice)) {
-    const p = r.probabilities ?? {};
-    const top2 = Object.keys(MODELS).filter((t) => t !== 'xhigh' || t === r.choice).sort((x, y) => (p[y] ?? 0) - (p[x] ?? 0)).slice(0, 2);
-    const tier = r.choice === 'xhigh' ? 'xhigh' : Object.keys(MODELS).findLast((t) => top2.includes(t) && (p[t] ?? 0) > 0) ?? r.choice;
-    return { tier, via: tier === r.choice ? 'jev' : 'jev-unsure' };
-  }
-  console.error(`[jev] jev skipped: ${r.reason || `unknown choice ${r.choice}`}`);
+  console.error(`[jev] jev skipped: ${r.reason || (r.status === 'low_confidence' ? 'low confidence' : 'unknown choice ' + r.choice)}`);
   return { tier: 'medium', via: 'default' };
 }
 
-function route(task, picker = (a) => ask([a])[0]) {
-  let r;
-  try {
-    r = settle(picker(args(task)));
-  } catch (e) {
-    r = settle({ reason: e.message.split('\n')[0] });
-  }
-  emitRoute({ kind: 'tier', phase: 'done', tier: r.tier, model: MODELS[r.tier], effort: r.tier, via: r.via, task: String(task).slice(0, 100) });
-  return r;
-}
-
 function routeSet(tasks, picker = ask) {
-  if (!tasks.length) return [];
+  const pending = tasks.filter((task) => !bypassJev(task));
   let rs;
   try {
-    rs = picker(tasks.map(args));
+    rs = pending.length ? picker(pending.map(args)) : [];
   } catch (e) {
-    rs = tasks.map(() => ({ reason: e.message.split('\n')[0] }));
+    rs = pending.map(() => ({ reason: e.message.split('\n')[0] }));
   }
-  return tasks.map((task, i) => {
-    const r = { task, ...settle(rs[i] ?? {}), probabilities: rs[i]?.probabilities };
-    emitRoute({ kind: 'tier', phase: 'done', tier: r.tier, model: MODELS[r.tier], effort: r.tier, via: r.via, task: String(task).slice(0, 100) });
+  let i = 0;
+  return tasks.map((task) => {
+    const result = bypassJev(task) ? { reason: 'bypassed' } : rs[i++] ?? {};
+    const r = { task, ...settle(result), probabilities: result.probabilities };
+    emitRoute({ kind: 'tier', phase: 'done', tier: r.tier, model: MODELS[r.tier], effort: r.tier, via: r.via, task: redact(String(task)).slice(0, 100) });
     return r;
   });
 }
@@ -127,7 +102,7 @@ function runSet(rows, rest, spawn = spawnSync, fresh = false) {
     const capture = !fresh && !i && rows.length > 1;
     const args = ['exec', ...modelArgs(r.tier), ...rest, ...(id ? ['resume'] : []),
       ...(capture ? ['--json'] : []), '--', ...(id ? [id] : []), withStanding(r.task)];
-    const s = spawn(CODEX, args, { stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const s = spawn(CODEX, args, { env: { ...process.env, JEV_ROUTED_PROMPT: promptId(args.at(-1)) }, stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     if (capture) {
       for (const line of (s.stdout ?? '').split('\n')) {
         let e;
@@ -152,16 +127,16 @@ function selftest() {
   try {
   const ok = (choice) => ({ status: 'ok', choice });
   const un = { status: 'unavailable', reason: 'test' };
+  const route = (task, picker) => {
+    const [{ tier, via }] = routeSet([task], (batch) => batch.map(picker));
+    return { tier, via };
+  };
   assert.deepEqual(route('t', () => ok('low')), { tier: 'low', via: 'jev' });
   assert.deepEqual(route('t', () => ({ status: 'unavailable', reason: 'test' })), { tier: 'medium', via: 'default' });
   assert.deepEqual(route('t', () => ok('gpt')), { tier: 'medium', via: 'default' });
-  // unsure pick: higher of the two likeliest tiers, never into xhigh, and a lone likely tier stays
-  const unsure = (choice, probabilities) => ({ status: 'low_confidence', choice, probabilities });
-  assert.deepEqual(route('t', () => unsure('low', { low: 0.48, medium: 0.42, high: 0.06, xhigh: 0.04 })), { tier: 'medium', via: 'jev-unsure' });
-  assert.deepEqual(route('t', () => unsure('medium', { low: 0.45, medium: 0.46, high: 0.09, xhigh: 0 })), { tier: 'medium', via: 'jev' });
-  assert.deepEqual(route('t', () => unsure('high', { low: 0, medium: 0.1, high: 0.5, xhigh: 0.4 })), { tier: 'high', via: 'jev' });
-  assert.deepEqual(route('t', () => unsure('low', { low: 1, medium: 0, high: 0, xhigh: 0 })), { tier: 'low', via: 'jev' });
-  assert.deepEqual(route('t', () => unsure('low')), { tier: 'low', via: 'jev' });
+  assert.deepEqual(route('t', () => ({ status: 'low_confidence', choice: 'xhigh', probabilities: { xhigh: 0.52 } })), { tier: 'medium', via: 'default' });
+  assert.deepEqual(Object.keys(TIERS), Object.keys(MODELS));
+  assert.equal(args('check password="canary"').context, 'check password=[REDACTED]');
   for (const t of ['low', 'medium', 'high', 'xhigh']) {
     assert.deepEqual(modelArgs(t), ['--model', ['low', 'medium'].includes(t) ? 'gpt-6.2-sol' : 'gpt-6.3-astra', '-c', `model_reasoning_effort="${t}"`]);
   }
@@ -169,6 +144,11 @@ function selftest() {
   // fake picker: first word of the task is the tier it "chooses"
   let seen;
   const pk = (b) => { seen = b.map((a) => a.context); return b.map((a) => ok(a.context.split(' ')[0])); };
+  let called = false;
+  assert.deepEqual(route('bypass jev', () => { called = true; }), { tier: 'medium', via: 'default' });
+  assert.equal(called, false);
+  assert.deepEqual(routeSet(['low a', 'bypass jev b', 'high c'], pk).map((r) => r.tier), ['low', 'medium', 'high']);
+  assert.deepEqual(seen, ['low a', 'high c']);
   const list = '- [ ] low rename\n2. xhigh migrate\n# c\n\n* medium fix\n1) high design\n';
   let rows = routeSet(parseTasks(list), pk);
   assert.deepEqual(rows.map((r) => r.tier), ['low', 'xhigh', 'medium', 'high']);
@@ -226,7 +206,7 @@ function selftest() {
   const bad = decide('', `{oops\nnull\n${line(7, 'ping')}`); // bad lines must not kill it
   assert.deepEqual(bad.map((m) => m.id), [null, 7]);
   assert.equal(bad[0].error.code, -32700);
-  const call = line(1, 'tools/call', { arguments: { question: 'q', options: { a: null } } });
+  const call = line(1, 'tools/call', { name: 'jev_decide', arguments: args('test') });
   const res = (mock) => { const r = decide(mock, call)[0].result; return { isError: r.isError, ...JSON.parse(r.content[0].text) }; };
   for (const mock of ['return new Response("bad", { status: 422 })', 'return new Response("nope")', 'return new Response(\'{"answers":{"d":{}}}\')',
     'return new Response(new ReadableStream({ start: (c) => c.error(new Error("drop")) }))']) {
@@ -234,7 +214,9 @@ function selftest() {
     assert.equal(r.status, 'unavailable', mock);
     assert.ok(!r.isError, mock);
   }
-  assert.deepEqual(res('return new Response(\'{"answers":{"d":{"choice":"high"}}}\')'), { isError: undefined, status: 'ok', source: 'jev', choice: 'high' });
+  for (const d of [{ choice: 'high' }, { choice: 'other', confidence: 1 }, { choice: 'high', confidence: '0.8' }]) {
+    assert.equal(res(`return Response.json({answers:{d:${JSON.stringify(d)}}})`).status, 'unavailable');
+  }
   assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"high","confidence":0.3}}}\')').status, 'low_confidence');
   assert.equal(res('return new Response(\'{"answers":{"d":{"choice":"high","confidence":0.6}}}\')').status, 'ok');
   // tools/list exposes both jev_decide and jev_check; jev_check works over MCP stdio
@@ -277,10 +259,13 @@ else if (argv[0] === '--tasks' || argv[0] === '--run') {
   const pick = argv[0] === '--pick';
   const [task, ...rest] = pick ? argv.slice(1) : argv;
   if (!task) usage();
-  const { tier, via } = route(task);
+  const [{ tier, via }] = routeSet([task]);
   if (pick) console.log(MODELS[tier], tier);
   else {
     console.error(`[jev] ${MODELS[tier]} ${tier} via ${via}`);
-    process.exit(spawnSync(CODEX, [...modelArgs(tier), ...rest, '--', withStanding(task)], { stdio: 'inherit' }).status ?? 1);
+    const prompt = withStanding(task);
+    process.exit(spawnSync(CODEX, [...modelArgs(tier), ...rest, '--', prompt], {
+      env: { ...process.env, JEV_ROUTED_PROMPT: promptId(prompt) }, stdio: 'inherit',
+    }).status ?? 1);
   }
 }

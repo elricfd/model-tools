@@ -3,6 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+export function choiceResult(answer, options) {
+  const { choice, confidence, probabilities } = answer ?? {};
+  if (typeof choice !== 'string' || !Object.hasOwn(options, choice) ||
+      !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+    return { status: 'unavailable', reason: 'invalid Jev choice or confidence' };
+  }
+  return { status: confidence < 0.6 ? 'low_confidence' : 'ok', source: 'jev', choice, confidence, probabilities };
+}
+
 // key from env, else .env beside this file (apps started from Dock or menu have no shell env), else user env in registry
 export function apiKey() {
   if (process.env.TYPESAFE_API_KEY) return process.env.TYPESAFE_API_KEY;

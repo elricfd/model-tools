@@ -2,7 +2,7 @@
 // node decider.mjs jev -> jev_decide (typed choice) and jev_check (writing no-ai-slop, design anti-slop, code lint + WCAG contrast)
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
-import { apiKey } from './typesafe.mjs';
+import { apiKey, choiceResult } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
 import { jevCheck } from './lint.mjs';
 
@@ -39,9 +39,6 @@ if (process.env.JEV_FETCH_STUB) {
   globalThis.fetch = async () => new Function(`return (async () => { ${body} })()`)();
 }
 
-// measured 2026-12-15 over 319 logged calls: jev agreed with the caller's first option at median confidence 0.96
-// and overrode it at 0.64, 17 of 48 overrides under 0.5, so a pick under MIN_CONF is flagged as no answer
-const MIN_CONF = 0.6;
 const TOOLS = [
   { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev, from the text you send only (it never sees the session). Returns {status:"ok", choice, probabilities, confidence}; {status:"low_confidence", ...} when confidence is under 0.6; or {status:"unavailable", reason} when Jev cannot answer (credits, key, network). On low_confidence or unavailable, decide yourself.', inputSchema: decideSchema },
   { name: 'jev_check', description: 'Writing (no-ai-slop), UI design (anti-slop), and code review via TypeSafe Jev without keeping rulebooks in agent memory. Call mode:"brief" before starting writing or UI design to get compact task-specific principles (Jev selects relevant design modules from context). Call mode:"check" (default) on draft text, UI code, or a file path to run Jev noul checks and return only triggered flags with fixes; pass contrast:[["#fg","#bg"],...] for exact WCAG AA ratios.', inputSchema: checkSchema },
@@ -78,8 +75,7 @@ async function jev({ question, options, context }) {
     if (res.ok) {
       let d;
       try { d = JSON.parse(body).answers.d; } catch {}
-      if (!d?.choice) return finish({ status: 'unavailable', reason: `bad response: ${body.slice(0, 300)}` });
-      return finish({ status: d.confidence < MIN_CONF ? 'low_confidence' : 'ok', source: 'jev', choice: d.choice, probabilities: d.probabilities, confidence: d.confidence });
+      return finish(choiceResult(d, options));
     }
     reason = `http ${res.status}: ${body.slice(0, 300)}`;
     if (res.status !== 429 && res.status < 500) break;

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { findCodex } from './codex-bin.mjs';
+import { findCodex, MODELS } from './codex-bin.mjs';
 import { apiKey } from './typesafe.mjs';
 
 // use codex's own hashes and config writer, preserving other hook state
@@ -64,8 +64,8 @@ export async function installHooks(home, want) {
   }
   const trusted = hooks.length + ' model-tools hooks trusted. ';
   if (!apiKey()) return ['needs', trusted + 'Set TYPESAFE_API_KEY and rerun node setup.mjs --only lint-check'];
-  const ms = await verifyLint(bin);
-  return [pending.length ? 'done' : 'ok', trusted + 'Codex patch checked by Jev in ' + ms + ' ms'];
+  const { route, ms } = await verifyLint(bin);
+  return [pending.length ? 'done' : 'ok', trusted + `Jev recommended ${route.model} ${route.effort} and checked the Codex patch in ${ms} ms`];
 }
 
 // local responses fixture drives native apply_patch without a model login
@@ -93,15 +93,20 @@ async function verifyLint(bin) {
     await once(server, 'listening');
     const provider = 'model_providers.linttest={name="linttest",wire_api="responses",base_url="http://127.0.0.1:' + server.address().port + '/v1"}';
     const child = spawn(bin, ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'workspace-write',
-      '-c', 'model_provider="linttest"', '-c', provider, 'Create example.js for the semantic lint check'],
+      '-c', 'model_provider="linttest"', '-c', provider, 'Write 17 simple constants to example.js.'],
     { cwd: dir, env: { ...process.env, JEV_ROUTING_LOG: log }, windowsHide: true, stdio: 'ignore', timeout: 60000 });
     const [code] = await once(child, 'close');
     if (code !== 0) throw new Error('Codex test session failed or timed out. Check codex exec and rerun node setup.mjs --only lint-check');
-    const event = existsSync(log) && readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-      .find((e) => e.kind === 'lint' && e.source === 'hook' && e.file === 'example.js' && e.added === 17);
+    const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
+    const route = events.find((e) => e.kind === 'tier' && e.via === 'prompt');
+    if (!route) throw new Error('No Jev tier event for Codex prompt. Check Settings > Hooks');
+    if (route.status !== 'ok' || !Object.hasOwn(MODELS, route.effort) || route.model !== MODELS[route.effort]) {
+      throw new Error('No verified Jev tier for Codex prompt (' + route.status + ')');
+    }
+    const event = events.find((e) => e.kind === 'lint' && e.source === 'hook' && e.file === 'example.js' && e.added === 17);
     if (!event || !existsSync(join(dir, 'example.js'))) throw new Error('No lint event for Codex patch. Check Settings > Hooks');
     if (event.status !== 'ok') throw new Error('Jev unavailable. Check TYPESAFE_API_KEY and network access');
-    return event.ms;
+    return { route, ms: event.ms };
   } finally {
     server.close();
     server.closeAllConnections();

@@ -9,15 +9,23 @@
 
 ## Existing installations
 
-From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,rules,routing`. Sign in with `codex login` if prompted. Set `CODEX_BIN` if the executable lives outside the usual locations. Restart existing sessions to load the updated MCP servers and instructions.
+From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,rules,routing,lint-check`. Sign in with `codex login` if prompted. Set `CODEX_BIN` if the executable lives outside the usual locations. Start a new session to load updated MCP servers and instructions.
 
 Close Codeg before running `node setup.mjs --only codeg-config`. Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
 
-## Jev
+## ChatGPT desktop
+
+In local Codex chats, the prompt hook sends Jev up to 6,000 characters after masking credentials. It asks for a tier and checks for design work in one request. It skips one-word messages, subagents and prompts containing `bypass jev`.
+
+The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, the main agent calls `jev_decide` with a short summary. If Jev is unavailable or confidence falls below 0.6, the main agent uses the table above.
+
+Run `node setup.mjs --only lint-check` to verify the installed hooks with a sample Codex prompt and patch. In `~/.local/state/jev/routing.jsonl`, a tier event with `via: "prompt"` records the recommendation and the active model separately.
+
+## Jev CLI
 
 Set `TYPESAFE_API_KEY` in `jev-routing/.env` for task classification. Preview one task with `jev --pick "task"` or a checklist with `jev --tasks tasks.txt`. Mark finished lines with `[x]`.
 
-Use `jev "task"` to start an interactive Codex session. Run a checklist with `jev --run tasks.txt`. Each step resumes the first Codex thread by ID and sets its own model and effort. Add `--fresh` for independent sessions. If the classifier is unavailable, single tasks default to Sol medium and checklist execution stops before the first task.
+Use `jev "task"` to set the model and effort before starting an interactive Codex session. Run a checklist with `jev --run tasks.txt`. Each step resumes the first Codex thread by ID and sets its own model and effort. Add `--fresh` for independent sessions. If Jev is bypassed, unavailable or below 0.6 confidence, single tasks default to Sol medium and checklist execution stops before the first task.
 
 ## Council
 

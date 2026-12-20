@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Codex UserPromptSubmit hook: Jev decides from prompt alone whether it is design work
+// codex prompt hook for tier selection and design checks
 // yes above FLAG adds one note: call jev_check (decider.mjs) for anti-slop brief; whole-site or copy work also names
 // taste-skill SKILL.md files, which setup.mjs step design keeps outside every skills folder so no session lists them
-// Jev failure or one-word prompt adds nothing
 // skipped: taste-skill's Stop gate for 2.5 kit builds (it lives in SKILL.md frontmatter, which only a listed skill registers), add when a kit build is wanted
 // node design.mjs --selftest
 import assert from 'node:assert';
@@ -13,8 +12,9 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
-import { apiKey, systemone } from './typesafe.mjs';
-import { emitRoute } from './usage.mjs';
+import { apiKey, choiceResult, systemone } from './typesafe.mjs';
+import { MODELS, TIERS, QUESTION, bypassJev, promptId } from './codex-bin.mjs';
+import { emitRoute, load } from './usage.mjs';
 
 export const SKILLS_DIR = process.env.JEV_DESIGN_SKILLS ?? join(homedir(), '.local/share/jev/design-skills');
 // same starting threshold as lint.mjs; tune against the kind:'design' events in the routing log
@@ -62,13 +62,26 @@ export const note = (picked, fs) => [
 // hook payload -> what the hook prints (empty for nothing to add)
 export async function answer(input, dir = SKILLS_DIR, key = apiKey()) {
   const prompt = String(input?.prompt ?? '').trim();
-  // single word names no design task, so it costs no Jev call
-  if (!/\s/.test(prompt)) return '';
+  if (!/\s/.test(prompt) || bypassJev(prompt) || input.agent_id) return '';
   const t0 = Date.now();
-  const { answers, reason } = await systemone(request(prompt), 5000, key);
+  const body = request(prompt);
+  if (input.hook_event_name === 'UserPromptSubmit' && process.env.JEV_ROUTED_PROMPT !== promptId(prompt)) {
+    body.questions.tier = { type: 'choice', instructions: QUESTION, criteria: TIERS };
+  }
+  const { answers, reason } = await systemone(body, 5000, key);
   const picked = answers ? picks(answers) : [], fs = files(picked, dir);
   emitRoute({ id: randomBytes(4).toString('hex'), kind: 'design', phase: 'done', status: answers ? 'ok' : 'unavailable', picks: picked.map((x) => [x.name, +x.p.toFixed(2)]), files: fs.length, ...(reason ? { reason: reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
-  return picked.length ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: note(picked, fs) } }) : '';
+  const notes = [];
+  if (body.questions.tier) {
+    const { status, choice, confidence } = choiceResult(answers?.tier, TIERS);
+    const tier = status === 'ok' ? choice : undefined;
+    emitRoute({ kind: 'tier', phase: 'done', via: 'prompt', status, confidence, tier, model: MODELS[tier],
+      effort: tier, activeModel: input.model, turnId: input.turn_id });
+    if (tier) notes.push(`Jev recommends model ${MODELS[tier]} and reasoning_effort ${tier} for this request. Use this pair if assigning the same work to a fresh agent. The active turn is unchanged.`);
+    else notes.push(`Jev tier selection returned ${status}. Choose from the routing table without retrying this task.`);
+  }
+  if (picked.length) notes.push(note(picked, fs));
+  return notes.length ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: notes.join('\n') } }) : '';
 }
 
 async function selftest() {
@@ -106,9 +119,40 @@ async function selftest() {
     // no Jev call for one word
     assert.equal(await answer({ prompt: 'yes' }, dir, 'k'), '');
     assert.equal(calls, 2);
+    const input = { hook_event_name: 'UserPromptSubmit', prompt: 'search files with token=canary', model: MODELS.high };
+    assert.equal(await answer({ ...input, agent_id: 'child' }, dir, 'k'), '');
+    assert.equal(await answer({ ...input, prompt: 'Bypass Jev and search files' }, dir, 'k'), '');
+    assert.equal(calls, 2);
+    let sent;
+    const tier = { choice: 'low', confidence: 0.6 };
+    globalThis.fetch = async (_, init) => {
+      sent = JSON.parse(init.body);
+      return Response.json({ answers: { tier, ui: { noul: 0.9 } } });
+    };
+    const context = JSON.parse(await answer(input, dir, 'k')).hookSpecificOutput.additionalContext;
+    assert.match(context, /gpt-6\.2-sol and reasoning_effort low/);
+    assert.match(context, /jev_check/);
+    assert.deepEqual(sent.questions.tier, { type: 'choice', instructions: QUESTION, criteria: TIERS });
+    assert.doesNotMatch(JSON.stringify(sent), /canary/);
+    assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).activeModel, MODELS.high);
+    tier.confidence = 0.59;
+    const unsure = await answer(input, dir, 'k');
+    assert.match(unsure, /low_confidence/);
+    assert.doesNotMatch(unsure, /reasoning_effort/);
+    const routed = process.env.JEV_ROUTED_PROMPT;
+    try {
+      process.env.JEV_ROUTED_PROMPT = promptId(input.prompt);
+      await answer(input, dir, 'k');
+      assert.ok(!sent.questions.tier && sent.questions.ui);
+      await answer({ ...input, prompt: 'another task' }, dir, 'k');
+      assert.ok(sent.questions.tier);
+    } finally {
+      if (routed === undefined) delete process.env.JEV_ROUTED_PROMPT; else process.env.JEV_ROUTED_PROMPT = routed;
+    }
     globalThis.fetch = async () => new Response(JSON.stringify({ answers: { ui: { noul: 0.2 } } }));
     assert.equal(await answer({ prompt: 'fix the sql migration' }, dir, 'k'), '');
     globalThis.fetch = async () => { throw new Error('offline'); };
+    assert.match(await answer(input, dir, 'k'), /unavailable/);
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, 'k'), '');
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, ''), '');
     // as a hook: input it cannot read adds nothing and never blocks the prompt
