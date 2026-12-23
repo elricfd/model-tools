@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { defineExtension } from "@spacering-net/codeg-extension"
 import { createTestHost } from "@spacering-net/codeg-extension/testing"
 import { committed, registerHooks, runScript, type Ran, type Run } from "../src/hooks.js"
@@ -15,6 +15,7 @@ const temp = () => {
   return dir
 }
 afterEach(() => {
+  vi.unstubAllEnvs()
   delete process.env.JEV_ROUTING_LOG
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true })
 })
@@ -136,6 +137,7 @@ describe("the checkout's own scripts", () => {
     process.env.JEV_ROUTING_LOG = join(dir, "state", "routing.jsonl")
     const bad = join(dir, "bad.mjs")
     writeFileSync(bad, "export const a = ;\n")
+    vi.stubEnv("MODEL_TOOLS_CHECKED", "1")
     const run = runScript(REPO)
     const sent = await run("gate.mjs", { hook_event_name: "Stop", session_id: "codeg-t", cwd: dir, files: [bad] }, 60000)
     expect(sent.code).toBe(2)

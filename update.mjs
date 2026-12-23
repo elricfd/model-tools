@@ -42,7 +42,15 @@ function fileLogger(path, quiet) {
 
 const readState = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
-// wx create is the lock; older than 30 min = a crashed run, take it over
+// Hosts can kill a router during startup. Recover its lock without waiting 30 minutes.
+function abandoned(path) {
+  try {
+    const pid = Number(readFileSync(path, 'utf8').split(' ')[0]);
+    if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, 0);
+  } catch (e) { return e.code === 'ESRCH'; }
+  return false;
+}
+
 function lock(path) {
   for (let i = 0; i < 2; i++) {
     try {
@@ -54,7 +62,7 @@ function lock(path) {
       if (e.code !== 'EEXIST') throw e;
       let age;
       try { age = Date.now() - statSync(path).mtimeMs; } catch { continue; } // vanished: retry
-      if (age <= 30 * 60e3) return false;
+      if (age <= 30 * 60e3 && !abandoned(path)) return false;
       rmSync(path, { force: true });
     }
   }
@@ -93,7 +101,6 @@ export function update(o = {}) {
   const steps = o.startup ? LOCAL : SYNC;
   const log = o.log ?? fileLogger(o.logPath ?? join(home, '.model-tools-update.log'), o.startup);
   const statePath = o.statePath ?? join(home, '.model-tools-update.json');
-  const lockPath = o.lockPath ?? join(tmpdir(), `${NAME}.lock`);
   const tests = o.tests ?? TESTS;
   const runTest = o.runTest ?? realTest;
   const exists = o.exists ?? existsSync;
@@ -106,23 +113,26 @@ export function update(o = {}) {
   };
   const g = (args, x) => git(args, { cwd: repo, ...x });
 
+  // 1. main working tree only
+  const gd = g(['rev-parse', '--git-dir']);
+  const cd = g(['rev-parse', '--git-common-dir']);
+  if (gd.code || cd.code) { log(`skip: not a git checkout (${firstLine(gd.err || cd.err)})`); return 'not-git'; }
+  if (linked(repo, gd.out, cd.out)) { log('skip: linked worktree, only the main checkout updates itself'); return 'linked-worktree'; }
+  // Desktop apps and shells can have different temporary directories.
+  const lockPath = o.lockPath ?? resolve(repo, gd.out, `${NAME}.lock`);
   if (!lock(lockPath)) {
     if (!o.startup) { log('already running, skipping'); return 'locked'; }
     // A second host starting during verification must wait for the same checkout.
     const until = Date.now() + (o.waitMs ?? 30000);
     const pause = new Int32Array(new SharedArrayBuffer(4));
-    while (existsSync(lockPath) && Date.now() < until) Atomics.wait(pause, 0, 0, 50);
+    while (existsSync(lockPath) && Date.now() < until && !abandoned(lockPath)) Atomics.wait(pause, 0, 0, 100);
     if (!existsSync(lockPath)) return 'joined';
-    log('startup wait timed out, using the local checkout');
-    return 'locked';
+    if (!lock(lockPath)) {
+      log('startup wait timed out, using the local checkout');
+      return 'locked';
+    }
   }
   try {
-    // 1. main working tree only
-    const gd = g(['rev-parse', '--git-dir']);
-    const cd = g(['rev-parse', '--git-common-dir']);
-    if (gd.code || cd.code) { log(`skip: not a git checkout (${firstLine(gd.err || cd.err)})`); return 'not-git'; }
-    if (linked(repo, gd.out, cd.out)) { log('skip: linked worktree, only the main checkout updates itself'); return 'linked-worktree'; }
-
     // 2. on the default branch, clean tracked files (untracked such as .codex/ are fine)
     const hd = g(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
     const branch = hd.code === 0 && hd.out.startsWith('origin/') ? hd.out.slice(7) : 'main';
@@ -132,7 +142,7 @@ export function update(o = {}) {
     if (st.code || st.out) { log('skip: tracked changes in the working tree'); return 'dirty'; }
 
     // 3. fetch; failing (offline, expired credentials) is normal
-    const f = g(['fetch', '--quiet', 'origin'], { env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }, timeout: o.startup ? Math.min(o.waitMs ?? 10000, 10000) : 60000 });
+    const f = g(['fetch', '--quiet', 'origin'], { env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }, timeout: o.startup ? (o.fetchMs ?? 10000) : 60000 });
     if (f.code) { log(`fetch failed, nothing done: ${firstLine(f.err)}`); return 'offline'; }
 
     // 4. only a pure fast-forward proceeds
@@ -475,12 +485,17 @@ function selftest() {
     // lock: a fresh lock blocks, a stale one is taken over, and the lock is released afterwards
     writeFileSync(lockPath, 'x');
     x = go();
-    assert.equal(x.r, 'locked'); assert.equal(x.seen.length, 0);
+    assert.equal(x.r, 'locked'); assert.ok(!has(x, /^fetch/));
     x = go({}, { startup: true, waitMs: 1 });
     assert.equal(x.r, 'locked'); assert.ok(existsSync(lockPath)); assert.match(x.text, /timed out/);
     utimesSync(lockPath, 1, 1);
     x = go();
     assert.equal(x.r, 'updated'); assert.ok(!existsSync(lockPath));
+
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    writeFileSync(lockPath, `${exited.pid} exited`);
+    assert.equal(go({}, { startup: true, waitMs: 10 }).r, 'updated');
+    assert.ok(!existsSync(lockPath));
 
     // (c) real git: bare remote, B pushes, A updates
     const gi = (cwd, ...a) => {
@@ -526,6 +541,13 @@ function selftest() {
     const route = () => spawnSync(process.execPath, [join(Ad, 'route.mjs'), 'two words'], {
       cwd: T, env, encoding: 'utf8', input: 'request', timeout: 30000,
     });
+    // Same checkout, different temporary directory: join the owner's check.
+    const stuckRouter = gi(Ad, 'rev-parse', 'HEAD');
+    const shared = join(Ad, '.git', NAME + '.lock');
+    writeFileSync(shared, `${process.pid} active`);
+    assert.equal(update({ repo: Ad, home, startup: true, waitMs: 1, log: () => {} }), 'locked');
+    assert.equal(gi(Ad, 'rev-parse', 'HEAD'), stuckRouter);
+    rmSync(shared);
     const first = route();
     assert.equal(first.status, 7, first.stderr);
     assert.equal(first.stdout.trim(), 'new two words request');
@@ -551,7 +573,7 @@ if (direct) {
   const argv = process.argv.slice(2);
   const actions = ['--install', '--uninstall', '--status'].filter((a) => argv.includes(a));
   const dry = argv.includes('--dry-run');
-  if (argv.length === 1 && argv[0] === '--startup') {
+  if ((argv.length === 1 && argv[0] === '--startup') || (!argv.length && process.env.CODEG_EXTENSION_ID === 'model-tools.jev-routing')) {
     try {
       const result = update({ startup: true });
       // Codeg used to run these too. A slow hub must not hold up the first prompt.
