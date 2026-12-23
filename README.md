@@ -1,6 +1,6 @@
 # model-tools
 
-Set up [DeskFleet](https://www.deskfleet.org/guide/), Codex and Jev on a Mac, Fedora desktop or Windows PC. The Jev CLI and the **Jev (Codex)** agent in DeskFleet select the model and effort. In Codex desktop, Jev recommends them for delegated work. [How routing works](jev-routing/ROUTING.md)
+Set up [Sheprd](https://github.com/sheprd-labs/sheprd), Codex and Jev on a Mac, Fedora desktop or Windows PC. The Jev CLI and **Jev (Codex)** in Sheprd select the model and effort. In Codex desktop, Jev recommends them for delegated work. [How routing works](jev-routing/ROUTING.md)
 
 The [shared writing rules](jev-routing/stances.mjs) cut excess prose and common AI writing patterns such as canned openings, forced contrasts and repetitive summaries. [ChatGPT desktop preferences](jev-routing/chatgpt-desktop-writing-preferences.md) cover the same defaults.
 
@@ -22,14 +22,13 @@ For terminal setup, replace `| sh` with `| sh -s -- --cli`.
 irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 ```
 
-## DeskFleet and agent accounts
+## Sheprd and agent accounts
 
-Run `node setup.mjs --only deskfleet,update` from an existing checkout on each computer. The installer verifies the DeskFleet 0.35.0 download and installs the Jev adapter. On Fedora the AppImage requires FUSE. If you already installed the official RPM, setup can use it.
+On a Mac, Fedora desktop or Windows PC, run `node setup.mjs --only jev,sheprd,update` from this checkout. Setup verifies the Sheprd 20261220.350 download and installs the Jev adapter. It keeps an existing Sheprd installation.
 
-1. Open DeskFleet. Choose a server before signing in. [DeskFleet syncs conversation and tool history](https://www.deskfleet.org/privacy) to that server. Agent logins stay on the computer running the agent.
-2. Select a team and choose **Add machine → This computer**. Repeat on each host. On [iPhone or iPad](https://apps.apple.com/us/app/deskfleet/id6833434060), sign in to the same server and team.
-3. Under **Settings → Agents**, test **Jev (Codex)**. For a fresh desktop profile, setup prepares this agent and the installed Codex, Claude Code, Antigravity and OpenCode CLIs. Existing profiles stay intact. See [manual agent setup](jev-routing/ROUTING.md#deskfleet).
-4. Use **Import Workspaces** on a built-in provider to register project directories. [DeskFleet skips past conversations](https://www.deskfleet.org/guide/agents). Keep the old agent data for CLI resume. For desktop control, choose **Remote control → Desktop** on an enrolled machine.
+1. Open a project in Sheprd. Run `jev --sheprd` in a new Herdr 2 terminal for [Jev routing](jev-routing/ROUTING.md#sheprd). Use **New Chat** for built-in agents.
+2. To use your [iPhone or iPad](https://apps.apple.com/us/app/sheprd-assistant/id6828536568), open **Settings → Remote control** on the computer and pair your phone over your local network or Tailscale. [Pairing guide](https://github.com/sheprd-labs/sheprd/blob/main/website/docs/remote-control.md)
+3. For fewer controls, choose **View → Layout → Minimal**. On Mac, press **⌘B** to toggle the sidebar or **⌃⌘Z** for Zen Mode.
 
 Run `node installer/install-gui.mjs` to check Claude Code, Codex and Antigravity sign-ins. The API keys step connects Claude, OpenAI, Gemini, OpenUncensored and OpenRouter through OpenCode. It accepts environment variables and a Bitwarden `.env` block. Keep custom providers in OpenCode. Review existing provider settings and commented JSONC files if the installer reports a pending sync.
 
@@ -44,11 +43,11 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Open the installer | `node installer/install-gui.mjs` |
 | Preview changes | `node setup.mjs --dry-run` |
 | Refresh writing preferences for new sessions | `node setup.mjs --only rules` |
-| Install DeskFleet, Jev ACP and the scheduled updater | `node setup.mjs --only deskfleet,update` |
+| Install Sheprd, Jev and the scheduled updater | `node setup.mjs --only jev,sheprd,update` |
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-Jev CLI, the Codex prompt hook, the DeskFleet Jev adapter and the Jev and Council servers check for updates when they start. Already running servers load changes on restart. Setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
+Jev CLI, the Codex prompt hook, the Jev ACP adapter and the Jev and Council servers check for updates when they start. Already running servers load changes on restart. Setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
 
 The [updater](update.mjs) tests the incoming commit in a temporary worktree before fast-forwarding. Offline, failed checks and tracked local edits leave the current checkout in use. Check `~/.model-tools-update.log` for the result. The [CI workflow](.github/workflows/setup.yml) lists the platform checks.
 
@@ -57,7 +56,6 @@ The [updater](update.mjs) tests the incoming commit in a temporary worktree befo
 
 Use `node setup.mjs --only a,b` to select steps or `--skip a,b` to omit them.
 
-- On Mac, grant DeskFleet Screen Recording and Accessibility for remote desktop control. On Fedora Wayland, desktop sharing requires the XDG portal, PipeWire and a supported GPU driver.
 - Sign in to Gmail and Calendar separately. Start recording manually with `screenpipe record`.
 - For Gmail in Antigravity, enable the Gmail and Gmail MCP APIs in Google Cloud with `gmail.readonly`, `gmail.compose` and `gmail.modify`. Create an AI-agent Web OAuth client with redirect `https://antigravity.google/oauth-callback`. Add its ID and secret to `jev-routing/.env` on each machine and rerun `node setup.mjs --only agent-mcp`. Key transfer excludes those credentials.
 - `--only design` installs pinned [taste-skill](https://github.com/Leonxlnx/taste-skill) guidance for Jev’s [design checks](https://github.com/miqdadbadjuber/anti-slop).

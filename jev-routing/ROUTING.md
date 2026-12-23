@@ -13,11 +13,11 @@ From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,r
 
 Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
 
-## DeskFleet
+## Sheprd
 
-On Mac, Fedora desktop or Windows PC, run `node setup.mjs --only deskfleet`. In DeskFleet, choose **Jev (Codex)** for per-task routing. The built-in Codex provider keeps its own model controls.
+On Mac, Fedora desktop or Windows PC, run `node setup.mjs --only jev,sheprd` from the repository root. In Sheprd, open your project and run `jev --sheprd` in a new Herdr 2 terminal. The built-in Codex chat uses its own model controls.
 
-If the agent is missing, go to **Settings → Agents** and add a custom ACP provider. Use the absolute path to `~/.local/bin/jev-acp` on Mac or Fedora, or `%USERPROFILE%\.local\bin\jev-acp.cmd` on Windows. Select **Test connection**. For OpenCode, setup creates an `opencode-acp` launcher in the same folder when it finds the CLI. On Windows the launcher ends in `.cmd`.
+The command labels the terminal so Sheprd can show **Jev (Codex)** as a native chat. On Windows and Node builds without `process.execve`, the chat may stay in the terminal. Custom agents lack [automatic continuation and switching](https://github.com/sheprd-labs/sheprd/blob/v20261220.350/crates/sheprd-acp/README.md). To start a new session, use another Herdr 2 terminal.
 
 Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. The live decision excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
 
@@ -56,7 +56,7 @@ Inspect `contextTrial` in `node jev-routing/usage.mjs --routing --days 7`. Each 
 
 ## Verification and measurement
 
-The prompt hook and Jev ACP wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In DeskFleet, the prompt hook can still check for design work after ACP selects a tier.
+The prompt hook and Jev ACP wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In Sheprd, the prompt hook can still check for design work after ACP selects a tier.
 
 The stop hook records edits, including multi-file patches. It checks JavaScript modules (`.mjs` and `.cjs`) for syntax and runs their supported self-tests within the session folder. In this model-tools checkout it also runs these checks when the corresponding files change.
 

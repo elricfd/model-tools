@@ -19,7 +19,7 @@ or **Astra xhigh** for extreme cases. ScreenLive starts on **Sol medium**.
 
 ## Codex and screenpipe
 
-- ScreenLive creates regular Codex sessions. Run `codex resume` in the project directory from a terminal, including a DeskFleet terminal.
+- ScreenLive creates regular Codex sessions. Run `codex resume` in the project directory from a terminal, including a Sheprd terminal.
 - ScreenLive gives Codex access to screenpipe's search tool when you have configured the server in Codex.
   Start recording with `screenpipe record --disable-audio --disable-telemetry`.
 

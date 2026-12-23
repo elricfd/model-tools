@@ -1,7 +1,7 @@
 #!/bin/sh
 # model-tools on macOS or Fedora in one line:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 # installs whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, and on Fedora
-# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, DeskFleet).
+# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Sheprd).
 # Pass --cli or setup.mjs args for terminal mode:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --dry-run
 # MODEL_TOOLS_DIR picks the folder (default ~/Documents/Github/model-tools)
 set -eu

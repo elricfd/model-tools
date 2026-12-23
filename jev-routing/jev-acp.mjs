@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { beforeRouting } from './startup.mjs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -158,7 +158,7 @@ export async function start(adapter) {
   output.on('line', proxy.agent);
   input.on('close', () => child.stdin.end());
   child.stdin.on('error', (err) => { if (err.code !== 'EPIPE') throw err; });
-  // DeskFleet closes the discovery probe before the last notifications arrive.
+  // A client can close its discovery probe before the last notifications arrive.
   process.stdout.on('error', (err) => {
     if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') throw err;
     input.close();
@@ -174,6 +174,37 @@ const version = '2.17.0';
 const prefix = (home) => join(home, '.local/share/jev-acp');
 const adapter = (home) => join(prefix(home), 'node_modules', pkg, 'dist/index.js');
 const bin = (home) => join(home, '.local/bin', process.platform === 'win32' ? 'jev-acp.cmd' : 'jev-acp');
+
+// Herdr 2 discovers a native chat by matching the pane label to its ACP endpoint.
+function runChat(dir, pane, run = spawnSync, replace = process.platform !== 'win32' && process.execve) {
+  const exe = (name) => join(dir, name + (process.platform === 'win32' ? '.exe' : ''));
+  const endpoint = randomUUID().replaceAll('-', '');
+  const label = (value) => {
+    const result = run(exe('herdr-core'), ['label', pane, 'acp=' + value], { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (result.status !== 0) throw result.error ?? new Error('Cannot set the Sheprd pane label');
+  };
+  label(endpoint);
+  try {
+    const program = exe('sheprd-acp');
+    const args = ['--name', 'Jev (Codex)', '--', process.execPath, import.meta.filename];
+    const env = { ...process.env, HERDR_PANE_ID: '', HERDR_ACP_ENDPOINT: endpoint };
+    // Sheprd checks the foreground program before opening its native chat view.
+    if (replace) replace(program, [program, ...args], env);
+    const chat = run(program, args, { stdio: 'inherit', env });
+    if (chat.error) throw chat.error;
+    return chat.status ?? 1;
+  } finally { label(''); }
+}
+
+export async function openSheprd() {
+  const pane = process.env.HC_TERMINAL_ID;
+  if (!pane) throw new Error('Run jev --sheprd in a new Herdr 2 terminal in Sheprd.');
+  const { sheprdExecutable } = await import('../setup.mjs');
+  const app = sheprdExecutable();
+  if (!app || !installed(homedir())) throw new Error('Run node setup.mjs --only sheprd from model-tools first.');
+  const dir = process.platform === 'darwin' ? join(app, 'Contents/MacOS') : dirname(realpathSync(app));
+  return runChat(dir, pane);
+}
 
 function installed(home) {
   try {
@@ -223,6 +254,27 @@ if (process.argv[1] === import.meta.filename) {
 
 async function selftest() {
   delete process.env.JEV_CONTEXT;
+  const calls = [];
+  assert.equal(runChat('test dir', 't2', (exe, args, options) => {
+    calls.push({ exe, args, options });
+    return { status: calls.length === 2 ? 7 : 0 };
+  }, false), 7);
+  const endpoint = calls[1].options.env.HERDR_ACP_ENDPOINT;
+  assert.match(endpoint, /^[0-9a-f]{32}$/);
+  assert.deepEqual(calls[0].args, ['label', 't2', 'acp=' + endpoint]);
+  assert.deepEqual(calls[1].args, ['--name', 'Jev (Codex)', '--', process.execPath, import.meta.filename]);
+  assert.deepEqual(calls[2].args, ['label', 't2', 'acp=']);
+  const labels = [];
+  assert.throws(() => runChat('test dir', 't4', (_, args) => {
+    labels.push(args[2]);
+    return { status: 0 };
+  }, (program, argv, env) => {
+    assert.equal(argv[0], program);
+    assert.equal(env.HERDR_PANE_ID, '');
+    assert.equal(labels[0], 'acp=' + env.HERDR_ACP_ENDPOINT);
+    throw new Error('failed exec');
+  }), /failed exec/);
+  assert.equal(labels[1], 'acp=');
   const dir = mkdtempSync(join(tmpdir(), 'jev-acp-'));
   process.env.JEV_ROUTING_LOG = join(dir, 'routing.jsonl');
   try {

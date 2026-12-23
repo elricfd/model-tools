@@ -4,7 +4,7 @@
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -22,16 +22,17 @@ export { findCodex };
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'deskfleet', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'sheprd', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 // each sha256 is the digest GitHub reports for the release asset
-const DESKFLEET = { base: 'https://github.com/yet-another-ai/deskfleet/releases/download/v0.35.0/', files: {
-  'win32-x64': ['deskfleet-0.35.0-win-x64.exe', '2500a59fae4b39741013146c0d07e9337bbc1e0100309a0e21c750ac48160f67'],
-  'darwin-arm64': ['deskfleet-0.35.0-mac-arm64.zip', '06416dd052bf707df69c1be9c3b81900a3895c540fff9ceabd31e4b4958bb2b6'],
-  'darwin-x64': ['deskfleet-0.35.0-mac-x64.zip', '2d72ff8a6c86c5c8a1e9fccd8efe3e97addaaefceabee978f5e4f0a8fe0236c5'],
-  'linux-x64': ['deskfleet-0.35.0-linux-x86_64.AppImage', 'f7bd9f702602600a2bc20e276ccf776761769e96e5badf17fab42b67c18283c7'],
-  'linux-arm64': ['deskfleet-0.35.0-linux-arm64.AppImage', '82caf030d643406abc687b967ec7298d6cd49abc1d7418d032a6a6c5adbf9562'],
+const macSheprd = ['Sheprd-20261220.350-universal-apple-darwin.dmg', '6e18af2e6e4b381508594fda3f43d5c4a375a8b4cd1e6ce5ff21889642a642b9'];
+const SHEPRD = { base: 'https://github.com/sheprd-labs/sheprd/releases/download/v20261220.350/', files: {
+  'darwin-arm64': macSheprd, 'darwin-x64': macSheprd,
+  'win32-x64': ['Sheprd-20261220.350-x86_64-pc-windows-msvc-setup.exe', '0bc1482fd4615f3074122dc06c820a769faf20c546645f157ddde44f1c588ab2'],
+  'win32-arm64': ['Sheprd-20261220.350-aarch64-pc-windows-msvc-setup.exe', '7f2d47463f005b7a40af134bffda4f3fd2e3b28f4139c2650f88419cf2fbb2c9'],
+  'linux-x64': ['Sheprd-20261220.350-x86_64-unknown-linux-gnu.tar.gz', '65a593fcc7e0c6981cadfa05a2f9792cc0c60e675925ab93685f055320fb36cb'],
+  'linux-arm64': ['Sheprd-20261220.350-aarch64-unknown-linux-gnu.tar.gz', '4b5111d998ee6cb1e2f4c71932754c0c7a0b30f5d35e89e9782191fcf9df29f1'],
 } };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
@@ -95,7 +96,7 @@ function releaseAsset(release, plat, arch) {
   const f = release.files[`${plat}-${arch}`];
   return f ? { name: f[0], url: release.base + f[0], sha256: f[1] } : null;
 }
-export const deskfleetAsset = (plat, arch) => releaseAsset(DESKFLEET, plat, arch);
+export const sheprdAsset = (plat, arch) => releaseAsset(SHEPRD, plat, arch);
 export const freefallAsset = (plat, arch) => releaseAsset(FREEFALL, plat, arch);
 export const freefallToml = () => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
 provider = "gemini:gemini-3.1-flash-lite"
@@ -390,123 +391,91 @@ async function tmux() {
   return r.ok && which('tmux', bins) ? ['done', 'installed tmux'] : ['needs', `${r.err || 'tmux not found afterwards'}; by hand: ${by}`];
 }
 
-function deskfleetPaths(plat, env, home) {
-  if (plat === 'darwin') return ['/Applications', join(home, 'Applications')].map((dir) => join(dir, 'deskfleet.app'));
-  if (plat === 'win32') {
-    // NSIS strips the slash from the scoped package name @deskfleet/desktop.
-    const programs = join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Programs');
-    return [join(programs, '@deskfleetdesktop/deskfleet.exe'), join(programs, 'DeskFleet/deskfleet.exe')];
-  }
-  return [join(home, '.local/bin/deskfleet.AppImage'), '/usr/bin/deskfleet', '/usr/local/bin/deskfleet'];
+function sheprdPaths(plat, env, home) {
+  if (plat === 'darwin') return ['/Applications', join(home, 'Applications')].map((dir) => join(dir, 'Sheprd.app'));
+  if (plat === 'win32') return [join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Programs/Herdr UI/sheprd-launcher.exe')];
+  return [join(home, '.local/bin/sheprd'), '/usr/bin/sheprd', '/usr/local/bin/sheprd', join(home, '.local/opt/sheprd/bin/sheprd')];
 }
 
-export function deskfleetExecutable() {
-  return deskfleetPaths(process.platform, process.env, HOME).find((path) => {
-    const bin = process.platform === 'darwin' ? join(path, 'Contents/MacOS/deskfleet') : path;
+export function sheprdExecutable() {
+  return sheprdPaths(process.platform, process.env, HOME).find((path) => {
+    const bin = process.platform === 'darwin' ? join(path, 'Contents/MacOS/sheprd') : path;
     try { accessSync(bin, constants.X_OK); return statSync(bin).isFile(); } catch { return false; }
   });
 }
-export const deskfleetInstalled = () => !!deskfleetExecutable();
+export const sheprdInstalled = () => !!sheprdExecutable();
 
-async function installDeskfleet(a) {
-  const tmp = mkdtempSync(join(tmpdir(), 'deskfleet-'));
+async function installSheprd(a) {
+  const tmp = mkdtempSync(join(tmpdir(), 'sheprd-'));
   const file = join(tmp, a.name);
   try {
     const bad = await fetchChecked(a, file);
     if (bad) return ['failed', bad];
     if (WIN) {
-      const r = run([file, '/S'], { timeout: 300000 });
-      if (!r.ok) return ['failed', `DeskFleet installer: ${r.err}`];
+      const r = run([file, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], { timeout: 300000 });
+      if (!r.ok) return ['failed', `Sheprd installer: ${r.err}`];
     } else if (process.platform === 'darwin') {
-      const [systemApp, userApp] = deskfleetPaths('darwin', process.env, HOME);
-      let dest = systemApp;
-      try { accessSync(dirname(dest), constants.W_OK); } catch { dest = userApp; }
-      mkdirSync(dirname(dest), { recursive: true });
-      // Stage on the destination volume so a failed extraction never leaves a partial app.
-      const stage = mkdtempSync(join(dirname(dest), '.deskfleet-'));
-      try {
-        const unpack = run(['/usr/bin/ditto', '-x', '-k', file, stage], { timeout: 300000 });
-        if (!unpack.ok) return ['failed', `ditto: ${unpack.err}`];
-        const app = join(stage, 'deskfleet.app');
-        accessSync(join(app, 'Contents/MacOS/deskfleet'), constants.X_OK);
-        if (existsSync(dest)) return ['failed', `existing bundle left untouched: ${dest}`];
-        renameSync(app, dest);
-      } finally { rmSync(stage, { recursive: true, force: true }); }
+      const result = macInstall(file, tmp, 'Sheprd.app');
+      if (result[0] === 'failed') return result;
     } else {
-      const [dest] = deskfleetPaths('linux', process.env, HOME);
+      const dest = join(HOME, '.local/opt/sheprd');
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(file, dest, constants.COPYFILE_EXCL);
-      chmodSync(dest, 0o755);
+      const stage = mkdtempSync(join(dirname(dest), '.sheprd-'));
+      try {
+        const unpack = run(['tar', '-xzf', file, '--strip-components=1', '-C', stage], { timeout: 300000 });
+        if (!unpack.ok) return ['failed', `tar: ${unpack.err}`];
+        for (const bin of ['sheprd', 'sheprd-acp', 'herdr-core']) accessSync(join(stage, 'bin', bin), constants.X_OK);
+        if (existsSync(dest)) return ['failed', `existing directory left untouched: ${dest}`];
+        renameSync(stage, dest);
+      } finally { rmSync(stage, { recursive: true, force: true }); }
+      const [cli] = sheprdPaths('linux', process.env, HOME);
+      mkdirSync(dirname(cli), { recursive: true });
+      symlinkSync(join(dest, 'bin/sheprd'), cli);
       const apps = join(process.env.XDG_DATA_HOME || join(HOME, '.local/share'), 'applications');
       mkdirSync(apps, { recursive: true });
-      const entry = join(apps, 'io.github.yet_another_ai.deskfleet.desktop');
-      if (!existsSync(entry)) writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=DeskFleet\nExec="${dest}"\nTerminal=false\nCategories=Development;\n`, { flag: 'wx' });
+      const entry = join(apps, 'org.sheprd.Sheprd.desktop');
+      if (!existsSync(entry)) writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=Sheprd\nExec="${cli}"\nIcon=${dest}/share/icons/hicolor/scalable/apps/sheprd.svg\nTerminal=false\nCategories=Development;\n`, { flag: 'wx' });
     }
-    const installed = deskfleetExecutable();
-    return installed ? ['done', `installed ${installed}${process.platform === 'linux' ? ' (AppImage requires FUSE)' : ''}`] : ['failed', 'DeskFleet executable not found after installation'];
+    const installed = sheprdExecutable();
+    return installed ? ['done', `installed ${installed}`] : ['failed', 'Sheprd executable not found after installation'];
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// First desktop profile only. DeskFleet owns subsequent edits and additional team registrations.
-function seedDeskfleet(dir, agents) {
-  const config = join(dir, 'machine/agent-providers.json');
-  if (existsSync(config) || existsSync(join(dir, 'machine-registrations.json'))) return ['ok', 'existing DeskFleet profile left intact'];
-  mkdirSync(dirname(config), { recursive: true, mode: 0o700 });
-  const providers = agents.filter((a) => a.binaryPath).map((agent) => ({ ...agent, env: {} }));
-  const stage = mkdtempSync(join(dirname(config), '.agents-'));
-  try {
-    const tmp = join(stage, 'providers.json');
-    writeFileSync(tmp, JSON.stringify({ providers }, null, 2) + '\n', { mode: 0o600 });
-    try { linkSync(tmp, config); }
-    catch (e) { if (e.code === 'EEXIST') return ['ok', 'existing DeskFleet profile left intact']; throw e; }
-  } finally { rmSync(stage, { recursive: true, force: true }); }
-  return ['done', 'prepared local agents: ' + providers.map((a) => a.name).join(', ')];
-}
-
-function deskfleetAgents() {
-  const base = WIN ? process.env.APPDATA || join(HOME, 'AppData/Roaming')
-    : process.platform === 'darwin' ? join(HOME, 'Library/Application Support') : process.env.XDG_CONFIG_HOME || join(HOME, '.config');
-  const local = join(HOME, '.local/bin');
-  const agents = [
-    { id: 'jev-codex', name: 'Jev (Codex)', template: 'acp', binaryPath: join(local, WIN ? 'jev-acp.cmd' : 'jev-acp') },
-    { id: 'codex', name: 'Codex', template: 'codex', binaryPath: findCodex() },
-    { id: 'claude-code', name: 'Claude Code', template: 'claude-code', binaryPath: findClaude() },
-    { id: 'antigravity', name: 'Antigravity', template: 'antigravity', binaryPath: which('agy', [local, join(HOME, 'AppData/Local/agy/bin')]) },
-  ];
-  const oc = which('opencode', [join(HOME, '.opencode/bin'), local, '/opt/homebrew/bin', '/usr/local/bin']);
-  if (oc) {
-    const file = join(local, WIN ? 'opencode-acp.cmd' : 'opencode-acp');
-    const script = WIN ? '@setlocal DisableDelayedExpansion\r\n@"' + oc.replaceAll('%', '%%') + '" acp\r\n' : '#!/bin/sh\nexec ' + shq(oc) + ' acp\n';
-    if (!existsSync(file)) writeFileSync(file, script, { flag: 'wx', mode: 0o755 });
-    if (lstatSync(file).isFile() && readFileSync(file, 'utf8') === script) agents.push({ id: 'opencode', name: 'OpenCode', template: 'acp', binaryPath: file });
-  }
-  return seedDeskfleet(join(base, 'deskfleet/daemon'), agents);
-}
-
-async function deskfleet() {
-  const installed = deskfleetExecutable();
-  const asset = deskfleetAsset(process.platform, process.arch);
-  if (!installed && !asset) return ['skipped', `no DeskFleet build for ${process.platform}-${process.arch}`];
+async function sheprd() {
+  const installed = sheprdExecutable();
+  const asset = sheprdAsset(process.platform, process.arch);
+  if (!installed && !asset) return ['skipped', `no Sheprd build for ${process.platform}-${process.arch}`];
   if (DRY) return ['would', `${installed ? 'keep ' + installed : 'download ' + asset.name + ', verify SHA-256 and install'}, install the Jev ACP launcher`];
-  const app = installed ? ['ok', `installed: ${installed}`] : await installDeskfleet(asset);
+  const app = installed ? ['ok', `installed: ${installed}`] : await installSheprd(asset);
   if (app[0] === 'failed') return app;
   const acp = run([process.execPath, join(REPO, 'jev-routing/jev-acp.mjs'), '--install'], { timeout: 300000 });
   if (!acp.ok) return ['failed', `Jev ACP: ${acp.err}`];
-  return merge([app, [acp.stdout.startsWith('Unchanged ') ? 'ok' : 'done', acp.stdout], deskfleetAgents()]);
+  return merge([app, [acp.stdout.startsWith('Unchanged ') ? 'ok' : 'done', acp.stdout]]);
 }
 
-function macInstall(dmg, tmp) {
+function macInstall(dmg, tmp, expected) {
   const mnt = join(tmp, 'mnt');
   mkdirSync(mnt);
   const at = run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', mnt, dmg], { timeout: 180000 });
   try {
     if (!at.ok) return ['failed', `hdiutil attach: ${at.err}`];
     const app = readdirSync(mnt).find((n) => n.endsWith('.app'));
-    if (!app) return ['failed', 'no .app inside the dmg'];
+    if (!app || (expected && app !== expected)) return ['failed', 'expected application missing from dmg'];
     let dir = '/Applications';
     try { accessSync(dir, constants.W_OK); } catch { dir = join(HOME, 'Applications'); mkdirSync(dir, { recursive: true }); }
-    const r = run(['ditto', join(mnt, app), join(dir, app)], { timeout: 300000 });
-    return r.ok ? ['done', `installed ${join(dir, app)}; first launch: right-click > Open if Gatekeeper asks`] : ['failed', `copy: ${r.err}`];
+    const dest = join(dir, app);
+    if (existsSync(dest)) return ['failed', `existing bundle left untouched: ${dest}`];
+    const stage = mkdtempSync(join(dir, '.model-tools-'));
+    try {
+      const r = run(['ditto', join(mnt, app), join(stage, app)], { timeout: 300000 });
+      if (!r.ok) return ['failed', `copy: ${r.err}`];
+      if (expected) {
+        const check = run(['codesign', '--verify', '--strict', '--deep', join(stage, app)]);
+        if (!check.ok) return ['failed', `signature: ${check.err}`];
+      }
+      renameSync(join(stage, app), dest);
+      return ['done', `installed ${dest}`];
+    } finally { rmSync(stage, { recursive: true, force: true }); }
   } finally { if (at.ok && !run(['hdiutil', 'detach', mnt], { timeout: 60000 }).ok) run(['hdiutil', 'detach', '-force', mnt], { timeout: 60000 }); }
 }
 
@@ -839,8 +808,8 @@ async function update() {
 // ---------- selftest ----------
 
 function selftest() {
-  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=deskfleet']);
-  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('deskfleet') && !a.selftest);
+  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=sheprd']);
+  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('sheprd') && !a.selftest);
   assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
@@ -855,29 +824,18 @@ function selftest() {
   ]) assert.equal(findCodex({ ...winCodex, exists: (file) => file === exe }), exe);
   const nativeCodex = 'D:\\Codex CLI\\codex.exe';
   assert.equal(findCodex({ ...winCodex, env: { PATH: 'C:\\Tools;D:\\Codex CLI' }, exists: (file) => file === nativeCodex }), nativeCodex);
-  for (const [p, ar, name] of [['win32', 'x64', 'win-x64.exe'], ['darwin', 'arm64', 'mac-arm64.zip'], ['darwin', 'x64', 'mac-x64.zip'], ['linux', 'x64', 'linux-x86_64.AppImage'], ['linux', 'arm64', 'linux-arm64.AppImage']]) {
-    const c = deskfleetAsset(p, ar);
-    assert.ok(c.name === `deskfleet-0.35.0-${name}` && c.url === DESKFLEET.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `${p}-${ar}`);
+  for (const plat of ['darwin', 'linux', 'win32']) for (const arch of ['arm64', 'x64']) {
+    const c = sheprdAsset(plat, arch);
+    const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
+    const suffix = { darwin: 'universal-apple-darwin.dmg', linux: cpu + '-unknown-linux-gnu.tar.gz', win32: cpu + '-pc-windows-msvc-setup.exe' };
+    assert.equal(c.name, 'Sheprd-20261220.350-' + suffix[plat]);
+    assert.equal(c.url, SHEPRD.base + c.name);
+    assert.match(c.sha256, /^[0-9a-f]{64}$/);
   }
-  const profile = mkdtempSync(join(tmpdir(), 'deskfleet-test-'));
-  try {
-    const agents = [{ id: 'jev-codex', name: 'Jev (Codex)', template: 'acp', binaryPath: '/bin/jev-acp' }, { id: 'absent' }];
-    const file = join(profile, 'machine/agent-providers.json');
-    assert.equal(seedDeskfleet(profile, agents)[0], 'done');
-    assert.deepEqual(JSON.parse(readFileSync(file)), { providers: [{ ...agents[0], env: {} }] });
-    writeFileSync(file, 'custom settings');
-    assert.equal(seedDeskfleet(profile, agents)[0], 'ok');
-    assert.equal(readFileSync(file, 'utf8'), 'custom settings');
-    rmSync(file);
-    writeFileSync(join(profile, 'machine-registrations.json'), '[]');
-    assert.equal(seedDeskfleet(profile, agents)[0], 'ok');
-    assert.ok(!existsSync(file));
-  } finally { rmSync(profile, { recursive: true, force: true }); }
-  assert.equal(deskfleetAsset('win32', 'arm64'), null);
-  assert.equal(deskfleetAsset('freebsd', 'x64'), null);
-  assert.ok(deskfleetPaths('win32', { LOCALAPPDATA: '/local' }, '/h').includes(join('/local', 'Programs/@deskfleetdesktop/deskfleet.exe')));
-  assert.deepEqual(deskfleetPaths('darwin', {}, '/h'), [join('/Applications', 'deskfleet.app'), join('/h', 'Applications/deskfleet.app')]);
-  assert.equal(deskfleetPaths('linux', {}, '/h')[0], join('/h', '.local/bin/deskfleet.AppImage'));
+  assert.equal(sheprdAsset('freebsd', 'x64'), null);
+  assert.equal(sheprdPaths('win32', { LOCALAPPDATA: '/local' }, '/h')[0], join('/local', 'Programs/Herdr UI/sheprd-launcher.exe'));
+  assert.deepEqual(sheprdPaths('darwin', {}, '/h'), [join('/Applications', 'Sheprd.app'), join('/h', 'Applications/Sheprd.app')]);
+  assert.equal(sheprdPaths('linux', {}, '/h')[0], join('/h', '.local/bin/sheprd'));
   for (const prefix of ['', 'codex-files,rules,permissions,routing,']) {
     assert.deepEqual([...parseArgs(['--only', prefix + 'opencode,codeg-hub']).only], (prefix + 'opencode,update').split(','));
   }
@@ -1049,7 +1007,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { codex, jev, env, screenpipe, scihub, mcp, deskfleet, tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
+  const known = { codex, jev, env, screenpipe, scihub, mcp, sheprd, tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
     'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;

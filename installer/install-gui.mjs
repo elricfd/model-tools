@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // node installer/install-gui.mjs [--no-open] [--port N]   |   node installer/install-gui.mjs --selftest
 // Zero-dependency local web GUI installer: paste API keys, run setup.mjs, sign in to GitHub, Codex,
-// Google Antigravity and Claude, sync OpenCode and install DeskFleet.
+// Google Antigravity and Claude, sync OpenCode and install Sheprd.
 // Binds to 127.0.0.1 only; guards every route with Host, Origin, HttpOnly session cookie and CSRF token.
 import { createServer as httpServer } from 'node:http';
 import { execFile, spawn, spawnSync } from 'node:child_process';
@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline';
 import assert from 'node:assert';
 import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, OPENCODE_API_PROVIDERS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { NPM, STEPS, claudeAuth, configuredOpenCodeApiProviders, deskfleetExecutable, deskfleetInstalled, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
+import { NPM, STEPS, claudeAuth, configuredOpenCodeApiProviders, sheprdExecutable, sheprdInstalled, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
 
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
@@ -258,8 +258,8 @@ async function inspectSystem(ctx) {
   const keys = keyInventory(ctx.repo, ctx.envLookup);
   const adapter = join(ctx.home, '.local/bin', WIN ? 'jev-acp.cmd' : 'jev-acp');
   const adapterFile = statSync(adapter, { throwIfNoEntry: false });
-  const deskfleet = {
-    installed: ctx.probe ? ctx.probe.deskfleetInstalled() : deskfleetInstalled(),
+  const sheprd = {
+    installed: ctx.probe ? ctx.probe.sheprdInstalled() : sheprdInstalled(),
     adapter: adapterFile?.isFile() && (WIN || (adapterFile.mode & 0o111)) ? adapter : '',
   };
 
@@ -323,7 +323,7 @@ async function inspectSystem(ctx) {
     meta: { repo: ctx.repo, platform: process.platform, arch: process.arch, node: process.version, steps: STEPS },
     keys,
     agents: { claude, codex, antigravity, opencode, github },
-    deskfleet,
+    sheprd,
     config: inspectConfig(ctx.repo, ctx.home, ocCfg, codexMcp),
     summary: buildConnectionSummary({ claude, codex, antigravity, opencode }),
     job: ctx.jobSnapshot(),
@@ -396,22 +396,22 @@ async function openElectron(url) {
   } catch { return null; }
 }
 
-function deskfleetArgv(exe, plat = process.platform) {
+function sheprdArgv(exe, plat = process.platform) {
   if (!exe) return null;
   return plat === 'darwin' ? ['open', [exe]] : [exe, []];
 }
 
-async function launchDeskFleet(exe) {
-  const argv = deskfleetArgv(exe);
-  if (!argv) return { ok: false, error: 'Run the deskfleet setup step first.' };
+async function launchSheprd(exe) {
+  const argv = sheprdArgv(exe);
+  if (!argv) return { ok: false, error: 'Run the sheprd setup step first.' };
   const [bin, args] = argv;
   if (process.platform === 'darwin') {
     const { ok } = await probeCli(bin, args);
-    return ok ? { ok } : { ok, error: 'macOS could not open DeskFleet.' };
+    return ok ? { ok } : { ok, error: 'macOS could not open Sheprd.' };
   }
   return new Promise((done) => {
     const child = spawn(bin, args, { detached: true, stdio: 'ignore' });
-    child.once('error', () => done({ ok: false, error: 'Could not launch DeskFleet.' }));
+    child.once('error', () => done({ ok: false, error: 'Could not launch Sheprd.' }));
     child.once('spawn', () => { child.unref(); done({ ok: true }); });
   });
 }
@@ -815,7 +815,7 @@ function renderHtml(csrfToken, cls = '') {
         </div>
       </div>
       <div class="row">
-        <button id="btn-open-deskfleet" class="ghost" type="button" disabled>Open DeskFleet</button>
+        <button id="btn-open-sheprd" class="ghost" type="button" disabled>Open Sheprd</button>
         <button id="btn-quit" class="ghost" type="button">Done</button>
         <button id="btn-close" class="ghost" type="button" aria-label="Close window" title="Close">&#x2715;</button>
       </div>
@@ -835,7 +835,7 @@ const WIZARD = [
   { id: 'codex', nav: 'OpenAI', title: 'ChatGPT subscription' },
   { id: 'antigravity', nav: 'Google', title: 'Google account for Antigravity' },
   { id: 'keys', nav: 'API keys', title: 'Optional API keys' },
-  { id: 'install', nav: 'Install', title: 'Install model-tools and DeskFleet' },
+  { id: 'install', nav: 'Install', title: 'Install model-tools and Sheprd' },
 ];
 
 const KEY_LABELS = {
@@ -895,8 +895,8 @@ function stepDone(id) {
   if (id === 'install') {
     const job = state.job;
     return Boolean(job?.kind === 'setup' && job.totalSteps === state.meta.steps.length && !job.running && job.ok
-      && state.deskfleet.installed && state.deskfleet.adapter
-      && job.steps.some((s) => s.step === 'deskfleet' && ['ok', 'done'].includes(s.status))
+      && state.sheprd.installed && state.sheprd.adapter
+      && job.steps.some((s) => s.step === 'sheprd' && ['ok', 'done'].includes(s.status))
       && !job.steps.some((s) => ['needs', 'failed', 'would'].includes(s.status)));
   }
   return false;
@@ -1003,18 +1003,17 @@ function installGuide(agent) {
   return '<a class="btn" href="' + url + '" target="_blank" rel="noopener noreferrer">Install ' + name + '</a>';
 }
 
-function deskfleetStatus() {
-  if (!state.deskfleet.installed) return 'Desktop app not found';
-  return state.deskfleet.adapter ? 'App and Jev adapter installed' : 'App installed · Jev adapter missing';
+function sheprdStatus() {
+  if (!state.sheprd.installed) return 'Desktop app not found';
+  return state.sheprd.adapter ? 'App and Jev adapter installed' : 'App installed · Jev adapter missing';
 }
 
-function renderDeskFleet() {
-  const { installed, adapter } = state.deskfleet;
-  return '<div class="warn-note"><strong>DeskFleet</strong> · ' + deskfleetStatus() + '<br>'
-    + (!installed || !adapter ? 'Run the deskfleet setup step. ' : '')
-    + 'Open DeskFleet, sign in and select a team. Choose <strong>Add machine → This computer</strong> to enroll this machine. '
-    + 'In <strong>Settings → Agents</strong>, check the prepared agents, add missing providers and use <strong>Test connection</strong>. '
-    + (adapter ? 'If Jev (Codex) is missing, add a custom ACP provider with executable <code>' + esc(adapter) + '</code>.' : '')
+function renderSheprd() {
+  const { installed, adapter } = state.sheprd;
+  return '<div class="warn-note"><strong>Sheprd</strong> · ' + sheprdStatus() + '<br>'
+    + (!installed || !adapter ? 'Run the sheprd setup step. ' : '')
+    + 'Open a project in Sheprd. Run <code>jev --sheprd</code> in a new Herdr 2 terminal for Jev (Codex). '
+    + 'For iPhone access, pair the phone under <strong>Settings → Remote control</strong>.'
     + '</div>';
 }
 
@@ -1075,7 +1074,7 @@ function renderGuided() {
     const job = state.job;
     const isSetup = job?.kind === 'setup';
     if (isSetup) {
-      body = (job.running ? '' : renderDeskFleet()) + renderProgressBlock(job);
+      body = (job.running ? '' : renderSheprd()) + renderProgressBlock(job);
     } else {
       const c = state.config;
       const mcp = [
@@ -1097,7 +1096,7 @@ function renderGuided() {
       body = '<div class="review-list">' + rows.map(([k, v, ok]) =>
         '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v' + (ok ? ' ready' : '') + '">' + esc(v) + '</span></div>'
       ).join('') + '</div>';
-      body += renderDeskFleet();
+      body += renderSheprd();
     }
     if (!isSetup || !job.running) body += renderRulesPreview();
   }
@@ -1168,9 +1167,9 @@ function renderAdvanced() {
     ).join('') + '</div>'
     + '<div class="row">' + installGuide('antigravity') + installGuide('opencode') + '</div>'
     + '</section><section class="adv-sec"><div class="sec-head"><h2>Desktop app</h2>'
-    + '<button type="button" data-sync="deskfleet"' + (busy ? ' disabled' : '') + '>'
-    + (state.deskfleet.installed ? 'Sync DeskFleet' : 'Install DeskFleet') + '</button></div>'
-    + renderDeskFleet()
+    + '<button type="button" data-sync="sheprd"' + (busy ? ' disabled' : '') + '>'
+    + (state.sheprd.installed ? 'Sync Sheprd' : 'Install Sheprd') + '</button></div>'
+    + renderSheprd()
     + '</section>';
 
   h += '<section class="adv-sec"><div class="sec-head"><h2>API keys</h2>'
@@ -1211,7 +1210,7 @@ function renderAdvanced() {
 
 function render() {
   if (!state) return;
-  $('btn-open-deskfleet').disabled = !state.deskfleet.installed || Boolean(state.job?.running);
+  $('btn-open-sheprd').disabled = !state.sheprd.installed || Boolean(state.job?.running);
   $('mode-guided').classList.toggle('active', mode === 'guided');
   $('mode-guided').setAttribute('aria-selected', String(mode === 'guided'));
   $('mode-advanced').classList.toggle('active', mode === 'advanced');
@@ -1287,7 +1286,7 @@ function bindDynamic() {
 
 $('mode-guided').onclick = () => { captureInputs(); mode = 'guided'; render(); };
 $('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
-$('btn-open-deskfleet').onclick = () => api('/api/open-deskfleet', {}).then(() => toast('Opening DeskFleet...')).catch((e) => toast(e.message));
+$('btn-open-sheprd').onclick = () => api('/api/open-sheprd', {}).then(() => toast('Opening Sheprd...')).catch((e) => toast(e.message));
 $('btn-close').onclick = () => window.close();
 $('btn-quit').onclick = async () => {
   try { await api('/api/quit', {}); } catch {}
@@ -1473,8 +1472,8 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           openBrowser(target);
           return json(res, 200, { ok: true });
         }
-        if (url.pathname === '/api/open-deskfleet') {
-          const r = await launchDeskFleet(ctx.probe ? null : deskfleetExecutable());
+        if (url.pathname === '/api/open-sheprd') {
+          const r = await launchSheprd(ctx.probe ? null : sheprdExecutable());
           return json(res, r.ok ? 200 : 400, r);
         }
         if (url.pathname === '/api/job/input') {
@@ -1548,7 +1547,7 @@ async function selftest() {
   assert.equal(parseAgyAuth('Not signed in', '', true).loggedIn, false);
   assert.deepEqual(parseGhAuth('', '  ✓ Logged in to github.com account octo (keyring)\n', true), { loggedIn: true, account: 'octo' });
   assert.deepEqual(parseGhAuth('Logged in to github.com as octo', '', true), { loggedIn: true, account: 'octo' });
-  assert.deepEqual(parseSetupLine('done    deskfleet installed app'), { status: 'done', step: 'deskfleet', message: 'installed app' });
+  assert.deepEqual(parseSetupLine('done    sheprd installed app'), { status: 'done', step: 'sheprd', message: 'installed app' });
   assert.equal(parseSetupLine('   continuation line'), null);
   assert.equal(isValidHost('127.0.0.1:4321', 4321), true);
   assert.equal(isValidHost('evil.example:4321', 4321), false);
@@ -1558,11 +1557,11 @@ async function selftest() {
   const { Script } = await import('node:vm');
   assert.doesNotThrow(() => new Script(renderHtml('fake-token', '').match(/<script>([\s\S]+)<\/script>/)[1]));
 
-  assert.equal(deskfleetArgv(''), null);
-  const app = '/Applications/deskfleet.app';
-  assert.deepEqual(deskfleetArgv(app, 'darwin'), ['open', [app]]);
-  for (const [plat, exe] of [['linux', '/opt/deskfleet'], ['win32', 'C:/Program Files/deskfleet.exe']]) {
-    assert.deepEqual(deskfleetArgv(exe, plat), [exe, []]);
+  assert.equal(sheprdArgv(''), null);
+  const app = '/Applications/Sheprd.app';
+  assert.deepEqual(sheprdArgv(app, 'darwin'), ['open', [app]]);
+  for (const [plat, exe] of [['linux', '/opt/sheprd'], ['win32', 'C:/Program Files/sheprd.exe']]) {
+    assert.deepEqual(sheprdArgv(exe, plat), [exe, []]);
   }
   const tmp = mkdtempSync(join(tmpdir(), 'inst-gui-'));
   try {
@@ -1574,7 +1573,7 @@ async function selftest() {
       copyFileSync(join(REPO, d, '.env.example'), join(fakeRepo, d, '.env.example'));
     }
     const adapter = join(fakeHome, '.local/bin', WIN ? 'jev-acp.cmd' : 'jev-acp');
-    const srv = createInstallerServer({ repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { deskfleetInstalled: () => existsSync(adapter) } });
+    const srv = createInstallerServer({ repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { sheprdInstalled: () => existsSync(adapter) } });
     const { port, url } = await srv.listen(0);
     const base = `http://127.0.0.1:${port}`;
     try {
@@ -1607,11 +1606,11 @@ async function selftest() {
         method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      assert.ok(html.includes('Open DeskFleet') && html.includes('Add machine → This computer'));
-      assert.equal((await post('/api/open-deskfleet', { exe: '/untrusted' })).status, 400);
+      assert.ok(html.includes('Open Sheprd') && html.includes('jev --sheprd') && html.includes('Settings → Remote control'));
+      assert.equal((await post('/api/open-sheprd', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/setup', { only: ['removed-step'] })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
-      assert.deepEqual(initial.deskfleet, { installed: false, adapter: '' });
+      assert.deepEqual(initial.sheprd, { installed: false, adapter: '' });
       mkdirSync(join(fakeHome, '.local/bin'), { recursive: true });
       writeFileSync(adapter, '', { mode: 0o755 });
 
@@ -1625,7 +1624,7 @@ async function selftest() {
       const saveText = await saveRes.text();
       assert.ok(!saveText.includes('ts-secret-123') && !saveText.includes('ou-secret-456'), 'secrets must never be echoed');
       const saved = JSON.parse(saveText);
-      assert.deepEqual(saved.state.deskfleet, { installed: true, adapter });
+      assert.deepEqual(saved.state.sheprd, { installed: true, adapter });
       assert.deepEqual(saved.state.summary, { localReady: 0, total: 4 });
       assert.deepEqual(saved.added.sort(), ['OPENUNCENSORED_API_KEY', 'TYPESAFE_API_KEY']);
       assert.deepEqual(saved.bad, ['OPENAI_API_KEY']);

@@ -16,11 +16,11 @@ import { redact } from './redact.mjs';
 import { findCodex, MODELS, TIERS, QUESTION, bypassJev, promptId } from './codex-bin.mjs';
 import { emitRoute } from './usage.mjs';
 
-if (process.argv[2] !== '--selftest') await beforeRouting();
+if (!['--selftest', '--sheprd'].includes(process.argv[2])) await beforeRouting();
 
 const CODEX = findCodex() ?? 'codex';
 
-const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [codex args...] | jev --tasks [file|-] | jev --run file [--fresh] [codex args...]';
+const USAGE = 'usage: jev [--pick] [--stance NAME] [--no-voice] "task" [codex args...] | jev --sheprd | jev --tasks [file|-] | jev --run file [--fresh] [codex args...]';
 // standing is prepended to every task, so the work arrives with its permission question already answered;
 let standing = '';
 const rules = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'AGENTS.md');
@@ -250,6 +250,12 @@ if (si >= 0) {
 }
 const usage = () => { console.error(USAGE); process.exit(2); };
 if (argv[0] === '--selftest') selftest();
+else if (argv[0] === '--sheprd') {
+  if (raw.length !== 1) usage();
+  const { openSheprd } = await import('./jev-acp.mjs');
+  try { process.exitCode = await openSheprd(); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}
 else if (argv[0] === '--tasks' || argv[0] === '--run') {
   const run = argv[0] === '--run';
   const fresh = run && argv.includes('--fresh');
