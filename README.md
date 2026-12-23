@@ -1,30 +1,32 @@
 # model-tools
 
-Set up [OpenCode Desktop](https://opencode.ai/download) with [Jev model routing](jev-routing/opencode/) and local desktop control. The installer also has **Guided** and **Advanced** modes for the full model-tools setup.
+Set up [OpenCode Desktop](https://opencode.ai/download) with [Jev model routing](jev-routing/opencode/) and local desktop control. The installer opens in **Guided install**. Choose **Custom install** on the first screen to select individual tools.
 
 The [shared writing rules](jev-routing/stances.mjs) cut excess prose and common AI writing patterns such as canned openings, forced contrasts and repetitive summaries. [ChatGPT desktop preferences](jev-routing/chatgpt-desktop-writing-preferences.md) cover the same defaults.
 
 ## Install
 
-The commands below install missing OpenCode prerequisites and open the installer. They use `~/Documents/Github/model-tools` by default. Your computer may ask for an administrator password or permission to install software.
+The commands below install missing prerequisites, including the ScreenLive build tools, and open the installer. They use `~/Documents/Github/model-tools` by default. Your computer may ask for an administrator password or permission to install software.
 
 **Mac or Fedora desktop**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --desktop
+curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 ```
 
 **Windows PC, PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1))) -Desktop
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1)))
 ```
 
-Omit `--desktop` or `-Desktop` to install prerequisites for the full toolkit, including the ScreenLive build tools. Use `--cli` for the full terminal setup.
+Choose **Continue**, skip any accounts you don’t use, then choose **Install all**. Guided includes the desktop control tool for your system, ScreenLive, OpenCode Buddy and RustDesk. Screen recording, live sharing and phone pairing stay off until you start them.
+
+For OpenCode alone, pass `--desktop` to install.sh or `-Desktop` to install.ps1. Use `--cli` for terminal setup. Terminal setup and automatic updates keep their existing tool selection.
 
 ## OpenCode Desktop
 
-1. Choose **Set up OpenCode**. The installer verifies downloads, keeps existing apps and adds the local Jev plugin and desktop tools to OpenCode. Leave this checkout in place. On Mac, allow Documents access for the default checkout.
+1. After installation, choose **OpenCode settings** to manage desktop tools. In the OpenCode-only installer, choose **Set up OpenCode**. The installer verifies downloads, keeps existing apps and adds the local Jev plugin and desktop tools to OpenCode. Leave this checkout in place. On Mac, allow Documents access for the default checkout.
 2. If Codex is signed in with ChatGPT and OpenCode has no OpenAI connection, setup offers **Sign in with ChatGPT**. Choose **Not now** to skip it. You can connect **OpenAI** later in OpenCode. The installer never copies your Codex credentials. Check the active connection before use. An API key bills the API account. [OpenCode providers](https://opencode.ai/docs/providers/)
 3. For automatic routing, save your TypeSafe key in the installer and select **GPT-6.2 Sol → jev** in OpenCode. Jev gets up to 6,000 characters of the current prompt after credential masking. Keep secrets out. Choose a normal effort to stop routing.
 4. To test control, open an empty editor window and ask OpenCode to type `test` in it without saving. Review each tool request. A screenshot or window text may reach your active model provider.
@@ -42,12 +44,12 @@ The installer adds an OpenCode [ask rule](https://opencode.ai/docs/permissions/)
 
 **Gemini.** [OpenCode](https://opencode.ai/docs/providers/#google) supports API billing or a Google AI Ultra sign-in. For Google AI Pro, sign in to Antigravity and run `agy` in a terminal. On Mac, use **Antigravity → Open in Terminal**. That sign-in only applies to Antigravity.
 
-### Optional tools
+### Desktop tools
 
 - **OpenCode remote.** Connect both devices to the same Tailscale network. Open OpenCode Desktop and choose **Enable and pair** in the installer. Scan the code in [OpenCode for iPhone](https://opencode.ai/mobile). Anyone with the code and network access can pair. The installer forwards TCP port 49374 through Tailscale Serve to the authenticated local server. **Turn off** removes this route. Paired devices stay authorized.
-- **RustDesk.** Install [RustDesk on iPhone](https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015). On a Mac with a fresh RustDesk profile, choose **Install RustDesk**, then **Allow iPhone** before opening RustDesk. This requires one iOS peer on your Tailscale account. Grant RustDesk Screen Recording and Accessibility, leave its window open and connect to the address shown in the installer. Approve each session on the Mac. The listener binds all interfaces on TCP 21118 and limits logins to that phone's Tailscale IPv4 address. Public ID registration is disabled. On Windows, Linux or an existing profile, configure [direct IP access](https://tailscale.com/blog/tailscale-rustdesk-remote-desktop-access) and the allowlist manually.
-- **Screen sharing.** Choose **Install** next to Screen sharing, then click the monitor icon in a local chat. [ScreenLive](screenlive/#share-in-opencode-desktop) uses your Gemini API key. Mic starts off. Displays are view-only. For a Mac window, enable **Control** to approve each action. Try “Add a MIDI track” in Ableton Live.
-- **OpenCode Buddy.** Choose **Install Buddy** and reload OpenCode. Click the pet to change it. Use `/buddy-pet` to toggle it or `/buddy-move` to switch sides. The native overlay uses [Buddy](https://github.com/atlasmarkz/opencode-buddy) 1.1.2's six built-in pets. Custom packs and the stats panel require the older desktop plugin.
+- **RustDesk.** Install [RustDesk on iPhone](https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015). On a Mac with a fresh RustDesk profile, choose **Allow iPhone** before opening RustDesk. This requires one iOS peer on your Tailscale account. Grant RustDesk Screen Recording and Accessibility, leave its window open and connect to the address shown in the installer. Approve each session on the Mac. The listener binds all interfaces on TCP 21118 and limits logins to that phone's Tailscale IPv4 address. Public ID registration is disabled. On Windows, Linux or an existing profile, configure [direct IP access](https://tailscale.com/blog/tailscale-rustdesk-remote-desktop-access) and the allowlist manually.
+- **Screen sharing.** Click the monitor icon in a local chat. [ScreenLive](screenlive/#share-in-opencode-desktop) uses your Gemini API key. Mic starts off. Displays are view-only. For a Mac window, enable **Control** to approve each action. Try “Add a MIDI track” in Ableton Live.
+- **OpenCode Buddy.** Reload OpenCode and click the pet to change it. Use `/buddy-pet` to toggle it or `/buddy-move` to switch sides. The native overlay uses [Buddy](https://github.com/atlasmarkz/opencode-buddy) 1.1.2's six built-in pets. Custom packs and the stats panel require the older desktop plugin.
 
 Run `node installer/install-gui.mjs` to check Claude Code, Codex and Antigravity sign-ins. The API keys step connects Claude, OpenAI, Gemini, OpenUncensored and OpenRouter through OpenCode. It accepts environment variables and a Bitwarden `.env` block. Keep custom providers in OpenCode. Review existing provider settings and commented JSONC files if the installer reports a pending sync.
 

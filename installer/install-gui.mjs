@@ -24,6 +24,8 @@ import { NPM, STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, findCla
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
 const WIN = process.platform === 'win32';
+// Desktop extras belong to interactive installs. Keep unattended updates and CLI defaults unchanged.
+const GUI_STEPS = [...STEPS, ...EXTRAS];
 const CORE_KEYS = new Set(['TYPESAFE_API_KEY', 'OPENUNCENSORED_API_KEY', 'GEMINI_API_KEY']);
 const OPENCODE_KEYS = new Set(Object.values(OPENCODE_API_PROVIDERS).map(({ key }) => key));
 const SETUP_STATUSES = new Set(['ok', 'done', 'needs', 'would', 'skipped', 'failed']);
@@ -389,7 +391,7 @@ async function inspectSystem(ctx) {
   const github = { installed: Boolean(ghBin), ...ghAuth };
 
   return {
-    meta: { repo: ctx.repo, platform: process.platform, arch: process.arch, node: process.version, steps: STEPS },
+    meta: { repo: ctx.repo, platform: process.platform, arch: process.arch, node: process.version, steps: GUI_STEPS },
     keys,
     agents: { claude, codex, antigravity, opencode, github },
     desktop,
@@ -467,7 +469,7 @@ function createJobManager(ctx, broadcast) {
     id: current.id, kind: current.kind, label: current.label, running: current.running,
     ok: current.ok, authUrl: current.authUrl, deviceCode: current.deviceCode,
     needsInput: current.needsInput, totalSteps: current.totalSteps,
-    steps: current.steps, log: current.log.slice(-120), reopen: Boolean(current.reopen),
+    steps: current.steps, log: current.log.slice(-120), reopen: Boolean(current.reopen), cancelled: current.cancelled,
   } : null;
 
   const pushLog = (text, captureAuth = false) => {
@@ -585,17 +587,17 @@ function createJobManager(ctx, broadcast) {
     runSetup({ dry = false, skip = [], only = [] } = {}) {
       const args = [join(ctx.repo, 'setup.mjs')];
       if (dry) args.push('--dry-run');
-      const allowed = [...STEPS, ...EXTRAS, ...(WIN ? ['windows-mcp', 'backdesk'] : [])];
+      const allowed = [...GUI_STEPS, ...(WIN ? ['windows-mcp', 'backdesk'] : [])];
       if ([...only, ...skip].some((s) => !allowed.includes(s))) return { ok: false, error: 'Unknown setup step' };
-      if (only.length) args.push('--only', only.join(','));
-      else if (skip.length) args.push('--skip', skip.join(','));
-      const total = only.length || STEPS.filter((s) => !skip.includes(s)).length;
+      const selected = [...new Set(only.length ? only : GUI_STEPS)].filter(s => !skip.includes(s));
+      if (!selected.length) return { ok: false, error: 'Select at least one step' };
+      args.push('--only', selected.join(','));
       return start('setup', dry ? 'Dry run' : 'Installing', async () => {
         const r = await spawnStep([process.execPath, ...args]);
         if (!dry && !current.cancelled && current.steps.some(s => s.status === 'done' &&
           ['opencode', 'oc-jev', 'oc-buddy', 'oc-live', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
         return r.ok;
-      }, total);
+      }, selected.length);
     },
     runLogin(agent) {
       if (agent === 'opencode-chatgpt') {
@@ -704,7 +706,7 @@ function readJson(req) {
 
 export const appClass = (v) => v === '1' ? 'app' : '';
 
-function renderHtml(csrfToken, cls = '') {
+function renderHtml(csrfToken, cls = '', desktopOnly = false) {
   return `<!doctype html>
 <html lang="en"${cls ? ` class="${cls}"` : ''}>
 <head>
@@ -739,16 +741,9 @@ function renderHtml(csrfToken, cls = '') {
     display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between;
     padding: 12px 16px; background: var(--surface);
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
+  [hidden] { display: none !important; }
   h1 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); }
   h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); }
-  .mode-switch { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; padding: 2px; gap: 2px; }
-  .mode-btn {
-    appearance: none; border: none; background: transparent; color: var(--muted); cursor: pointer;
-    font: 13px/1.2 var(--font); font-weight: 600; padding: 5px 11px; border-radius: 2px; min-height: 30px;
-  }
-  .mode-btn:hover { color: var(--text); }
-  .mode-btn.active, button.mode-btn.active:hover:not(:disabled) { background: var(--inv-bg); color: var(--inv-fg); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, .btn {
     appearance: none; font: 13.5px/1.25 var(--font); font-weight: 600; cursor: pointer; text-decoration: none;
@@ -766,6 +761,13 @@ function renderHtml(csrfToken, cls = '') {
   }
 
   /* Guided wizard layout */
+  .overview { width: min(100%, 660px); margin: 0 auto; padding: 26px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .overview h2 { font-size: 22px; letter-spacing: -.4px; }
+  .components { margin: 0; }
+  .components > div { display: grid; grid-template-columns: 34% 1fr; gap: 5px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .components dt { font-weight: 600; }
+  .components dd, .step-checks small { margin: 0; color: var(--muted); }
+  .overview .pane-foot { margin-top: auto; }
   .wizard { display: grid; grid-template-columns: 204px minmax(0, 1fr); min-height: 460px; }
   /* app window: the installer is the whole window, no frame or margin around it */
   .app .shell-wrap { display: block; padding: 0; }
@@ -848,13 +850,14 @@ function renderHtml(csrfToken, cls = '') {
   .steps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .steps-table td { padding: 4px 10px 4px 0; vertical-align: top; }
   .steps-table td:first-child { width: 92px; font-weight: 700; white-space: nowrap; }
-  .steps-table td:nth-child(2) { width: 108px; font-weight: 600; white-space: nowrap; color: var(--text); }
+  .steps-table td:nth-child(2) { width: 130px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
   .steps-table td:last-child { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
   .verdict-ok { color: var(--text); }
   .verdict-fix { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   .verdict-bad { color: var(--inv-fg); background: var(--inv-bg); padding: 1px 5px; border-radius: 2px; display: inline-block; }
   .verdict-skip { color: var(--muted); font-weight: 500; }
-  .step-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px 10px; padding: 2px; }
+  .step-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px 12px; }
+  .step-checks small { display: block; font-size: 12.5px; }
   .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); cursor: pointer; min-height: 28px; }
   .chk input { accent-color: #ffffff; cursor: pointer; }
   details { margin-top: 2px; }
@@ -874,7 +877,8 @@ function renderHtml(csrfToken, cls = '') {
     .item-val { grid-column: 1 / -1; order: 3; }
     .key-row, .review-row, .oc .review-row { grid-template-columns: 1fr; }
     .oc { padding: 14px; }
-    .brand { flex-wrap: wrap; }
+    .overview { padding: 18px 16px; }
+    .components > div { grid-template-columns: 1fr; gap: 1px; }
     .oc .review-row { gap: 7px; padding: 12px 0; }
   }
 </style>
@@ -883,21 +887,21 @@ function renderHtml(csrfToken, cls = '') {
 <div class="shell-wrap">
   <div class="window">
     <header class="topbar">
-      <div class="brand">
-        <h1>model-tools</h1>
-        <div class="mode-switch" role="tablist" aria-label="Installer mode">
-          <button type="button" class="mode-btn active" id="mode-desktop" role="tab" aria-selected="true">OpenCode</button>
-          <button type="button" class="mode-btn" id="mode-guided" role="tab" aria-selected="false">Guided</button>
-          <button type="button" class="mode-btn" id="mode-advanced" role="tab" aria-selected="false">Advanced</button>
-        </div>
-      </div>
+      <h1>model-tools</h1>
       <div class="row">
-        <button id="btn-open-desktop" class="ghost" type="button" disabled>Launch OpenCode</button>
+        <button id="mode-guided" class="ghost" type="button" hidden>Guided install</button>
+        <button id="mode-desktop" class="ghost" type="button" hidden>OpenCode settings</button>
+        <button id="btn-open-desktop" class="ghost" type="button" hidden>Launch OpenCode</button>
         <button id="btn-quit" class="ghost" type="button">Done</button>
 
       </div>
     </header>
-    <div id="app-body"></div>
+    <div id="app-body">
+      <main class="overview">
+        <p id="boot-status" role="status">Checking installed tools…</p>
+        <div><button type="button" id="btn-retry" hidden>Try again</button></div>
+      </main>
+    </div>
     <dialog id="chatgpt-offer" aria-labelledby="chatgpt-title" aria-describedby="chatgpt-detail">
       <h2 id="chatgpt-title">Connect ChatGPT to OpenCode?</h2>
       <p id="chatgpt-detail">You're signed in to Codex. Sign in separately to use your ChatGPT plan in OpenCode.</p>
@@ -921,6 +925,7 @@ const csrf = document.querySelector('meta[name="csrf"]').content;
 const $ = (id) => document.getElementById(id);
 
 const WIZARD = [
+  { id: 'overview', nav: 'Overview', title: 'Guided install' },
   { id: 'github', nav: 'GitHub', title: 'Connect GitHub' },
   { id: 'claude', nav: 'Claude', title: 'Claude subscription' },
   { id: 'codex', nav: 'Codex', title: 'Codex sign-in' },
@@ -941,8 +946,43 @@ const KEY_LABELS = {
 
 const API_PROVIDERS = ${JSON.stringify(Object.values(OPENCODE_API_PROVIDERS))};
 
+const COMPONENTS = {
+  'oc-desktop': ['OpenCode Desktop', 'Coding workspace and chats'],
+  codex: ['Codex', 'Terminal coding agent'],
+  jev: ['Jev', 'Model selection per prompt'],
+  'computer-use': ['Desktop control', 'App actions with approval'],
+  'oc-live': ['ScreenLive', 'Screen sharing with Gemini Live'],
+  'oc-buddy': ['OpenCode Buddy', 'Animated pet in OpenCode'],
+  rustdesk: ['RustDesk', 'Remote desktop, off by default'],
+  screenpipe: ['Screenpipe', 'Searchable screen history, recording off'],
+  env: ['Key files', 'Local API key storage'],
+  scihub: ['Sci-Hub', 'Research paper lookup'],
+  mcp: ['Codex tools', 'Routing, research and screen history'],
+  tmux: ['tmux', 'Persistent terminal sessions'],
+  screenlive: ['ScreenLive service', 'Local screen capture engine'],
+  'codex-files': ['Codex extensions', 'Pressure tests and commit checks'],
+  rules: ['Agent instructions', 'Shared coding and writing preferences'],
+  'agent-mcp': ['Agent tools', 'Jev, Council and research connectors'],
+  opencode: ['Model providers', 'Saved API keys in OpenCode'],
+  permissions: ['Permissions', 'Default agent access rules'],
+  'oc-jev': ['Jev for OpenCode', 'Automatic model routing in chats'],
+  design: ['Design skills', 'Interface design guidance'],
+  routing: ['Codex hooks', 'Model routing and code checks'],
+  'lint-check': ['Hook verification', 'Hook approval and lint test'],
+  update: ['Updates', 'Automatic checks every six hours'],
+};
+
+function component(step) {
+  if (step === 'computer-use') {
+    if (state.meta.platform === 'darwin') return ['Peekaboo', 'Mac app control with approval'];
+    if (state.meta.platform === 'win32') return [state.desktop.control || 'Backdesk', 'Windows app control with approval'];
+    if (state.meta.platform === 'linux') return [state.desktop.control || 'Wayland', 'Linux app control with approval'];
+  }
+  return COMPONENTS[step] || [step, ''];
+}
+
 let state = null;
-let mode = 'desktop';
+let mode = '${desktopOnly ? 'desktop' : 'guided'}';
 let stepIdx = 0;
 let drafts = {};
 let bulkDraft = '';
@@ -986,9 +1026,9 @@ function stepDone(id) {
   if (id === 'keys') return state.keys.some((key) => key.set);
   if (id === 'install') {
     const job = state.job;
-    return Boolean(job?.kind === 'setup' && job.totalSteps === state.meta.steps.length && !job.running && job.ok
+    return Boolean(job?.kind === 'setup' && job.label !== 'Dry run' && job.totalSteps === state.meta.steps.length && !job.running && job.ok
       && state.desktop.installed && state.desktop.plugin && state.desktop.control && state.desktop.approval
-      && job.steps.some((s) => s.step === 'oc-desktop' && ['ok', 'done'].includes(s.status))
+      && state.meta.steps.every(id => job.steps.some(s => s.step === id))
       && !job.steps.some((s) => ['needs', 'failed', 'would'].includes(s.status)));
   }
   return false;
@@ -1043,7 +1083,7 @@ function renderProgressBlock(job) {
 
   let h = '<div class="prog-wrap"><div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div class="prog-fill" style="width:' + pct + '%"></div></div>';
   if (job.running) {
-    const last = steps.length ? steps[steps.length - 1].step : 'starting';
+    const last = steps.length ? component(steps[steps.length - 1].step)[0] : 'Starting';
     h += '<div class="prog-summary"><span>' + esc(job.label) + '... ' + steps.length + ' / ' + total + '</span>'
       + '<span class="muted">' + esc(last) + '</span></div>';
   } else {
@@ -1062,7 +1102,7 @@ function renderProgressBlock(job) {
     const clsMap = { ok: 'verdict-ok', done: 'verdict-ok', needs: 'verdict-fix', failed: 'verdict-bad', skipped: 'verdict-skip', would: 'verdict-skip' };
     h += '<table class="steps-table"><tbody>' + shown.map((s) =>
       '<tr><td><span class="' + (clsMap[s.status] || '') + '">' + esc(labelMap[s.status] || s.status) + '</span></td>'
-      + '<td>' + esc(s.step) + '</td><td>' + esc(s.message) + '</td></tr>'
+      + '<td>' + esc(component(s.step)[0]) + '</td><td>' + esc(s.message) + '</td></tr>'
     ).join('') + '</tbody></table>';
   }
   if (job.log?.length) {
@@ -1183,9 +1223,22 @@ function renderGuided() {
   const busy = Boolean(state.job?.running);
   const a = state.agents;
 
+  if (step.id === 'overview') {
+    const featured = ['oc-desktop', 'codex', 'jev', 'computer-use', 'oc-live', 'oc-buddy', 'rustdesk', 'screenpipe'];
+    const list = steps => '<dl class="components">' + steps.map(id => {
+      const [name, detail] = component(id);
+      return '<div><dt>' + esc(name) + '</dt><dd>' + esc(detail) + '</dd></div>';
+    }).join('') + '</dl>';
+    return '<main class="overview"><h2>' + esc(step.title) + '</h2>'
+      + list(featured.filter(id => state.meta.steps.includes(id)))
+      + '<details><summary>Other included tools</summary>' + list(state.meta.steps.filter(id => !featured.includes(id))) + '</details>'
+      + '<footer class="pane-foot"><button id="mode-advanced" type="button">Custom install</button>'
+      + '<button id="btn-next" class="primary" type="button">Continue</button></footer></main>';
+  }
+
   const rail = '<nav class="rail" aria-label="Install steps">' + WIZARD.map((w, i) => {
     const ok = stepDone(w.id);
-    return '<button type="button" class="step-tab' + (i === stepIdx ? ' active' : '') + '" data-step="' + i + '"' + (busy ? ' disabled' : '') + '>'
+    return '<button type="button" class="step-tab' + (i === stepIdx ? ' active' : '') + '" data-step="' + i + '"' + (i === stepIdx ? ' aria-current="step"' : '') + (busy ? ' disabled' : '') + '>'
       + '<span>' + (i + 1) + '. ' + esc(w.nav) + '</span>'
       + (ok ? '<span class="step-mark" aria-label="ready">&#10003;</span>' : '') + '</button>';
   }).join('') + '</nav>';
@@ -1202,7 +1255,6 @@ function renderGuided() {
   } else if (step.id === 'keys') {
     const modelKeys = new Set(API_PROVIDERS.map((provider) => provider.key));
     body = '<p class="muted">OpenCode uses each API provider’s billing.</p>'
-      + installGuide('opencode')
       + '<div class="opt-grid">' + API_PROVIDERS.map((provider) => renderKeyField(keyInfo(provider.key))).join('') + '</div>'
       + '<details><summary>Tool keys and bulk import</summary><div class="opt-grid">'
       + state.keys.filter((key) => !modelKeys.has(key.name)).map(renderKeyField).join('')
@@ -1212,17 +1264,10 @@ function renderGuided() {
       + '</div></details>';
   } else {
     const job = state.job;
-    const isSetup = job?.kind === 'setup';
+    const isSetup = job?.kind === 'setup' && job.totalSteps === state.meta.steps.length;
     if (isSetup) {
       body = renderProgressBlock(job);
     } else {
-      const c = state.config;
-      const mcp = [
-        c?.mcp?.codex?.length && ('Codex: ' + c.mcp.codex.join(', ')),
-        c?.mcp?.antigravity?.length && ('Antigravity: ' + c.mcp.antigravity.join(', ')),
-        c?.mcp?.opencode?.length && ('OpenCode: ' + c.mcp.opencode.join(', ')),
-      ].filter(Boolean).join(' · ') || 'Will configure jev, council, pubmed, scihub, screenpipe';
-      const rulesCount = c ? [c.rules.codexMd, c.rules.pressureTest, c.rules.geminiMd, c.rules.agentsMd].filter(Boolean).length : 0;
       const rows = [
         ['GitHub', a.github.loggedIn ? '@' + a.github.account : 'Not signed in', a.github.loggedIn],
         ['Claude subscription', accountStatus(a.claude), a.claude.subscription],
@@ -1230,13 +1275,12 @@ function renderGuided() {
         ['Google account', accountStatus(a.antigravity), a.antigravity.subscription],
         ['OpenCode API providers', a.opencode.providers.join(', ') || 'No keys synced', a.opencode.ready],
         ['TypeSafe', keyInfo('TYPESAFE_API_KEY').set ? 'Key set' : 'Not set', keyInfo('TYPESAFE_API_KEY').set],
-        ['MCP servers', mcp, Boolean(c?.mcp?.codex?.includes('jev'))],
-        ['Rules and hooks', rulesCount + '/4 rule files, ' + (c?.hooks?.active?.length || 0) + ' hooks, ' + (c?.hooks?.lintRules || 0) + ' lint rules', rulesCount === 4],
+        ['Desktop control', component('computer-use')[0], true],
+        ['Included', 'ScreenLive, OpenCode Buddy, RustDesk', true],
       ];
       body = '<div class="review-list">' + rows.map(([k, v, ok]) =>
         '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v' + (ok ? ' ready' : '') + '">' + esc(v) + '</span></div>'
       ).join('') + '</div>';
-      body += '<button type="button" data-desktop>OpenCode setup</button>';
     }
     if (!isSetup || !job.running) body += renderRulesPreview();
   }
@@ -1253,8 +1297,7 @@ function renderGuided() {
     rightFoot = '<button type="button" class="primary" id="btn-next"' + (busy ? ' disabled' : '') + '>Save and continue</button>';
   } else {
     const done = stepDone(step.id);
-    rightFoot = (!done ? '<button type="button" class="ghost" id="btn-skip"' + (busy ? ' disabled' : '') + '>Skip</button>' : '')
-      + '<button type="button" class="' + (done ? 'primary' : '') + '" id="btn-next"' + (busy ? ' disabled' : '') + '>Next</button>';
+    rightFoot = '<button type="button" class="' + (done ? 'primary' : '') + '" id="btn-next"' + (busy ? ' disabled' : '') + '>' + (done ? 'Next' : 'Skip') + '</button>';
   }
 
   return '<div class="wizard">' + rail
@@ -1299,6 +1342,20 @@ function renderAdvanced() {
 
   let h = '<main class="adv">' + renderAuthJob(state.job, '');
 
+  h += '<section class="adv-sec"><div class="sec-head"><h2>Custom install</h2>'
+    + '<div class="row">'
+    + '<button type="button" class="ghost" id="btn-sel-all"' + (busy ? ' disabled' : '') + '>All</button>'
+    + '<button type="button" class="ghost" id="btn-sel-none"' + (busy ? ' disabled' : '') + '>None</button>'
+    + '<button type="button" class="ghost" id="btn-adv-dry"' + (busy ? ' disabled' : '') + '>Dry run</button>'
+    + (busy ? '<button type="button" id="btn-cancel-job">Cancel</button>' : '<button type="button" class="primary" id="btn-adv-run">Install selected</button>')
+    + '</div></div>'
+    + renderProgressBlock(state.job)
+    + '<div class="step-checks">' + state.meta.steps.map(id => {
+      const [name, detail] = component(id);
+      return '<label class="chk"><input type="checkbox" data-step-chk="' + esc(id) + '"' + (selectedSteps.has(id) ? ' checked' : '')
+        + (busy ? ' disabled' : '') + '><span>' + esc(name) + '<small>' + esc(detail) + '</small></span></label>';
+    }).join('') + '</div></section>';
+
   h += '<section class="adv-sec"><div class="sec-head"><h2>Local accounts</h2></div>'
     + '<div class="list">' + accRows.map((r) =>
       '<div class="item"><span class="item-label">' + esc(r.name) + '</span>'
@@ -1331,31 +1388,18 @@ function renderAdvanced() {
       + '<button type="button" class="ghost" data-sync="' + esc(r.steps) + '"' + (busy ? ' disabled' : '') + '>Sync</button></div>'
     ).join('') + '</div>' + renderRulesPreview() + '</section>';
 
-  h += '<section class="adv-sec"><div class="sec-head"><h2>Setup steps</h2>'
-    + '<div class="row">'
-    + '<button type="button" class="ghost" id="btn-sel-all"' + (busy ? ' disabled' : '') + '>All</button>'
-    + '<button type="button" class="ghost" id="btn-sel-none"' + (busy ? ' disabled' : '') + '>None</button>'
-    + '<button type="button" class="ghost" id="btn-adv-dry"' + (busy ? ' disabled' : '') + '>Dry run</button>'
-    + (busy ? '<button type="button" id="btn-cancel-job">Cancel</button>' : '<button type="button" class="primary" id="btn-adv-run">OK</button>')
-    + '</div></div>'
-    + '<div class="step-checks">' + state.meta.steps.map((s) =>
-      '<label class="chk"><input type="checkbox" data-step-chk="' + esc(s) + '"' + (selectedSteps.has(s) ? ' checked' : '') + (busy ? ' disabled' : '') + '> ' + esc(s) + '</label>'
-    ).join('') + '</div>'
-    + renderProgressBlock(state.job) + '</section></main>';
-
-  return h;
+  return h + '</main>';
 }
 
 function render() {
   if (!state) return;
-  $('btn-open-desktop').disabled = !state.desktop.installed || Boolean(state.job?.running);
-  for (const name of ['desktop', 'guided', 'advanced']) {
-    $('mode-' + name).classList.toggle('active', mode === name);
-    $('mode-' + name).setAttribute('aria-selected', String(mode === name));
-  }
+  $('mode-guided').hidden = mode === 'guided';
+  $('mode-desktop').hidden = mode === 'desktop' || !state.desktop.installed;
+  $('btn-open-desktop').hidden = !state.desktop.installed;
+  for (const id of ['mode-guided', 'mode-desktop', 'btn-open-desktop']) $(id).disabled = Boolean(state.job?.running);
   $('app-body').innerHTML = mode === 'desktop' ? renderDesktop() : mode === 'guided' ? renderGuided() : renderAdvanced();
   bindDynamic();
-  if (state.desktop.offerChatGPT && !offeredChatGPT && !state.job?.running && !state.job?.cancelled
+  if ((mode === 'desktop' || state.job?.kind === 'setup') && state.desktop.offerChatGPT && !offeredChatGPT && !state.job?.running && !state.job?.cancelled
       && state.job?.label !== 'Dry run' && !$('phone-code').open) {
     offeredChatGPT = true;
     $('chatgpt-offer').showModal();
@@ -1400,6 +1444,7 @@ function runAdvancedSetup(dry) {
 }
 
 function bindDynamic() {
+  if ($('mode-advanced')) $('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
   if ($('btn-recheck')) $('btn-recheck').onclick = async () => {
     $('btn-recheck').disabled = true;
     try { const s = await api('/api/state'); captureInputs(); state = s; }
@@ -1419,7 +1464,6 @@ function bindDynamic() {
     } catch (e) { toast(e.message); }
   };
   if ($('btn-back')) $('btn-back').onclick = () => { captureInputs(); stepIdx = Math.max(0, stepIdx - 1); render(); };
-  if ($('btn-skip')) $('btn-skip').onclick = () => { captureInputs(); stepIdx = Math.min(WIZARD.length - 1, stepIdx + 1); render(); };
   if ($('btn-next')) $('btn-next').onclick = async () => {
     try {
       if (WIZARD[stepIdx].id === 'keys') {
@@ -1439,8 +1483,12 @@ function bindDynamic() {
       render();
     } catch (e) { toast(e.message); }
   };
-  if ($('btn-sel-all')) $('btn-sel-all').onclick = () => { selectedSteps = new Set(state.meta.steps); render(); };
-  if ($('btn-sel-none')) $('btn-sel-none').onclick = () => { selectedSteps = new Set(); render(); };
+  for (const id of ['btn-sel-all', 'btn-sel-none']) {
+    if ($(id)) $(id).onclick = () => {
+      for (const input of document.querySelectorAll('input[data-step-chk]')) input.checked = id === 'btn-sel-all';
+      captureInputs();
+    };
+  }
   if ($('btn-adv-run')) $('btn-adv-run').onclick = () => runAdvancedSetup(false);
   if ($('btn-adv-dry')) $('btn-adv-dry').onclick = () => runAdvancedSetup(true);
   if ($('btn-cancel-job')) $('btn-cancel-job').onclick = () => api('/api/job/cancel', {}).catch((e) => toast(e.message));
@@ -1453,7 +1501,6 @@ function bindDynamic() {
 
 $('mode-desktop').onclick = () => { captureInputs(); mode = 'desktop'; render(); };
 $('mode-guided').onclick = () => { captureInputs(); mode = 'guided'; render(); };
-$('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
 $('btn-open-desktop').onclick = () => api('/api/open-desktop', {}).then(() => toast('Opening OpenCode…')).catch((e) => toast(e.message));
 $('btn-quit').onclick = async () => {
   try { await api('/api/quit', {}); } catch {}
@@ -1534,7 +1581,23 @@ document.addEventListener('click', (e) => {
   if (sync) api('/api/setup', { dry: false, only: sync.dataset.sync.split(',') }).catch((err) => toast(err.message));
 });
 
-api('/api/state').then((s) => { state = s; render(); }).catch((e) => toast(e.message));
+async function loadInstaller() {
+  $('btn-retry').hidden = true;
+  $('boot-status').textContent = 'Checking installed tools…';
+  try {
+    const initial = await api('/api/state');
+    if (state) return;
+    if (!initial.meta?.steps?.length) throw new Error('Missing install steps');
+    state = initial;
+    render();
+  } catch {
+    if (state) return;
+    $('boot-status').textContent = 'Could not load setup. Retry or reopen the installer.';
+    $('btn-retry').hidden = false;
+  }
+}
+$('btn-retry').onclick = loadInstaller;
+loadInstaller();
 const es = new EventSource('/api/events');
 es.addEventListener('state', (ev) => { captureInputs(); state = JSON.parse(ev.data); render(); });
 es.addEventListener('job', (ev) => {
@@ -1548,7 +1611,7 @@ es.addEventListener('job', (ev) => {
 </html>`;
 }
 
-export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fromEnv, probe = null } = {}) {
+export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fromEnv, probe = null, desktopOnly = false } = {}) {
   const bootToken = randomBytes(24).toString('hex');
   const sessionToken = randomBytes(24).toString('hex');
   const csrfToken = randomBytes(24).toString('hex');
@@ -1595,6 +1658,10 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
         return res.end('Open the launch URL printed in your terminal to access the installer.\n');
       }
 
+      if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+        res.writeHead(204);
+        return res.end();
+      }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -1602,7 +1669,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
         });
-        return res.end(renderHtml(csrfToken, appClass(url.searchParams.get('app'))));
+        return res.end(renderHtml(csrfToken, appClass(url.searchParams.get('app')), desktopOnly));
       }
 
       if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -1668,8 +1735,12 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
         }
 
         if (url.pathname === '/api/setup') {
-          const r = jobs.runSetup({ dry: Boolean(body.dry), only: Array.isArray(body.only) ? body.only : [], skip: Array.isArray(body.skip) ? body.skip : [] });
-          return json(res, r.ok ? 202 : r.error === 'Unknown setup step' ? 400 : 409, r);
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              ('only' in body && (!Array.isArray(body.only) || !body.only.length)) || ('skip' in body && !Array.isArray(body.skip))) {
+            return json(res, 400, { error: 'Invalid setup selection' });
+          }
+          const r = jobs.runSetup({ dry: Boolean(body.dry), only: body.only, skip: body.skip });
+          return json(res, r.ok ? 202 : r.error.startsWith('Already') ? 409 : 400, r);
         }
         if (url.pathname === '/api/login') {
           const r = jobs.runLogin(String(body.agent ?? ''));
@@ -1858,13 +1929,33 @@ async function selftest() {
       assert.ok(html.includes('data-sync="oc-live"'));
       assert.ok(html.includes('Launch OpenCode') && html.includes('iPhone setup') && html.includes('Set up OpenCode') && html.includes('oc-desktop,opencode,oc-jev,computer-use'));
       assert.ok(html.includes('mode-desktop') && html.includes('Sign in with ChatGPT'));
+      assert.ok(html.includes("let mode = 'guided'") && html.includes('Custom install'));
+      assert.ok(renderHtml('test', '', true).includes("let mode = 'desktop'"));
       assert.equal((await post('/api/login', { agent: 'opencode-chatgpt', exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/open-desktop', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/setup', { only: ['removed-step'] })).status, 400);
+      assert.equal((await post('/api/setup', { only: [] })).status, 400);
+      assert.equal((await post('/api/setup', { skip: GUI_STEPS })).status, 400);
       assert.equal((await post('/api/remote', { action: 'pair', url: 'http://evil.example' })).status, 400);
       assert.equal((await post('/api/open-agy', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/open-rustdesk', { exe: '/untrusted' })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
+      assert.deepEqual(initial.meta.steps, [...STEPS, 'oc-live', 'oc-buddy', 'rustdesk']);
+      // Exercise the same child command as the real installer without touching the host.
+      writeFileSync(join(fakeRepo, 'setup.mjs'), "import { writeFileSync } from 'node:fs'; writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));");
+      const checkSetup = async (request, steps) => {
+        assert.equal((await post('/api/setup', request)).status, 202);
+        for (let i = 0; i < 200 && srv.busy(); i++) await new Promise(resolve => setTimeout(resolve, 25));
+        const { job } = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
+        assert.ok(job.ok && !job.running);
+        assert.equal(job.totalSteps, steps.length);
+        assert.deepEqual(JSON.parse(readFileSync(join(fakeRepo, 'args.json'), 'utf8')),
+          [...(request.dry ? ['--dry-run'] : []), '--only', steps.join(',')]);
+      };
+      await checkSetup({ dry: true }, initial.meta.steps);
+      await checkSetup({ dry: false }, initial.meta.steps);
+      await checkSetup({ only: ['computer-use', 'oc-buddy'] }, ['computer-use', 'oc-buddy']);
+      await checkSetup({ skip: ['rustdesk'] }, initial.meta.steps.filter(id => id !== 'rustdesk'));
       assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null, openAI: null, offerChatGPT: false,
         live: false, buddy: false, tailscale: false, rust: false, phone: false, restricted: false, geminiApi: false, geminiPlan: false });
       assert.equal((await post('/api/open-peekaboo', { exe: '/untrusted' })).status, 400);
@@ -1925,10 +2016,10 @@ if (direct) {
     const pi = args.indexOf('--port');
     const wantPort = pi >= 0 ? Number(args[pi + 1]) : 0;
     if (Number.isNaN(wantPort) || wantPort < 0 || wantPort > 65535) {
-      console.error('usage: node installer/install-gui.mjs [--no-open] [--port N] | --selftest');
+      console.error('usage: node installer/install-gui.mjs [--desktop] [--no-open] [--port N] | --selftest');
       process.exit(2);
     }
-    const srv = createInstallerServer();
+    const srv = createInstallerServer({ desktopOnly: args.includes('--desktop') });
     const { url } = await srv.listen(wantPort);
     console.log(`model-tools installer running at:\n  ${url}\nPress Ctrl-C or click Done in the page to stop.`);
     const stop = () => srv.close().then(() => process.exit(0));

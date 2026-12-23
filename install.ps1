@@ -67,7 +67,8 @@ $installer = if (Test-Path installer/install-gui.mjs) { "installer" } else { "."
 
 if ($setupArgs.Count -eq 0) {
   Say 'Opening the GUI installer window'
-  node "$installer/install-gui.mjs"
+  if ($desktopOnly) { node "$installer/install-gui.mjs" --desktop }
+  else { node "$installer/install-gui.mjs" }
   if ($LASTEXITCODE -ne 0) { throw 'install-gui.mjs failed' }
   Say 'Done. Open a new terminal so the PATH changes apply.'
   return

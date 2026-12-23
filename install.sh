@@ -59,7 +59,8 @@ main() {
 
   if [ "$use_gui" = 1 ]; then
     say "Opening the GUI installer window"
-    node "$installer/install-gui.mjs" </dev/tty
+    if [ "$DESKTOP" = 1 ]; then set -- --desktop; fi
+    node "$installer/install-gui.mjs" "$@" </dev/tty
     say "Done. Open a new terminal so the PATH changes apply."
     return
   fi
