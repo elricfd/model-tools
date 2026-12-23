@@ -90,6 +90,15 @@ const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean
 // a linked worktree has git-dir != common-dir; only the main checkout may update itself (or install the job)
 const linked = (repo, gd, cd) => resolve(repo, gd) !== resolve(repo, cd);
 
+// A desktop session can restart a cached MCP server after its hooks were uninstalled.
+function hasRoutingHook(repo, codexHome) {
+  const command = `node "${join(repo, 'jev-routing/design.mjs').replaceAll('\\', '/')}"`;
+  try {
+    const { hooks } = JSON.parse(readFileSync(join(codexHome, 'hooks.json'), 'utf8').replace(/^\uFEFF/, ''));
+    return hooks.UserPromptSubmit.some(group => group.hooks?.some(hook => hook.type === 'command' && hook.command === command));
+  } catch { return false; }
+}
+
 // ---------- the update ----------
 
 // every piece is injectable: repo, git(args,{cwd,env,timeout}) -> {code,out,err}, tests, runTest, exists, log, home, logPath, statePath, lockPath
@@ -107,6 +116,7 @@ export function update(o = {}) {
   const sync = o.sync ?? realSync;
   // steps that changed nothing print "ok" and stay out of the log
   const syncHome = () => {
+    if (o.startup && !hasRoutingHook(repo, o.codexHome ?? (process.env.CODEX_HOME || join(home, '.codex')))) return;
     const r = sync(repo, steps);
     for (const l of String(r.out).split('\n').filter((x) => x.trim() && !/^ok\b/.test(x))) log(`setup: ${l.trim().replace(/\s+/g, ' ')}`);
     if (r.code) log(`setup --only ${steps.join(',')} exited ${r.code}; home copies may be stale`);
@@ -444,6 +454,18 @@ function selftest() {
     assert.equal(x.r, 'offline'); assert.ok(!has(x, /^worktree add/) && !has(x, /^merge /));
     x = go({ orig: A });
     assert.equal(x.r, 'up-to-date'); assert.ok(!has(x, /^merge /)); assert.equal(x.synced, 1);
+    const codexHome = join(T, 'codex-profile');
+    mkdirSync(codexHome);
+    const startup = { startup: true, codexHome };
+    assert.equal(go({ orig: A }, startup).synced, 0);
+    const register = command => writeFileSync(join(codexHome, 'hooks.json'), JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command }] }] },
+    }));
+    register('node "/another-project/jev-routing/design.mjs"');
+    assert.equal(go({}, startup).synced, 0);
+    register(`node "${repo.replaceAll('\\', '/')}/jev-routing/design.mjs"`);
+    assert.equal(go({ orig: A }, startup).synced, 1);
+    assert.equal(go({}, startup).synced, 1);
     x = go({ anc: [`${B} ${A}`] });
     assert.equal(x.r, 'ahead'); assert.ok(!has(x, /^merge /) && !has(x, /^worktree add/)); assert.equal(x.synced, 0);
     x = go({ anc: [] });

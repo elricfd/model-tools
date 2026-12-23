@@ -70,7 +70,7 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-The Jev CLI, the Codex prompt hook and the Jev and Council servers check for updates when they start. Already running servers load changes on restart. Full setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
+The Jev CLI, the Codex prompt hook and the Jev and Council servers check for updates when they start. Startup refreshes local settings only when this checkout’s Codex prompt hook is installed. Already running servers load changes on restart. Full setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
 
 The [updater](update.mjs) tests the incoming commit in a temporary worktree before fast-forwarding. Offline, failed checks and tracked local edits leave the current checkout in use. Check `~/.model-tools-update.log` for the result. The [CI workflow](.github/workflows/setup.yml) lists the platform checks.
 
