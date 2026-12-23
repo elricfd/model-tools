@@ -1,5 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod codex;
+mod control;
+mod service;
+mod source;
+#[cfg(target_os = "macos")]
+mod hotkey;
 mod live;
 mod media;
 
@@ -21,6 +26,7 @@ pub enum Ev {
     Interrupted,
     Audio(Vec<i16>),
     Ask { id: String, task: String },
+    Action { id: String, action: serde_json::Value },
     AskCancelled(String),
     CodexDone { id: Option<String>, report: codex::Report },
 }
@@ -228,6 +234,7 @@ impl App {
                     self.speaker_rs.push(s as f32 / 32768.0, |x| queue.push_back(x));
                 }
             }
+            Ev::Action { .. } => {}
             Ev::Ask { id, task } => self.asks.push_back((id, task)),
             Ev::AskCancelled(id) => self.asks.retain(|a| a.0 != id),
             Ev::CodexDone { id, report } => {
@@ -400,6 +407,16 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--service" && std::env::args_os().len() == 2 {
+            service::run();
+            return Ok(());
+        }
+        if !cfg!(target_os = "macos") || !arg.to_string_lossy().starts_with("-psn_") {
+            eprintln!("Usage: ScreenLive [--service]");
+            std::process::exit(2);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 720.0]).with_min_inner_size([420.0, 400.0]),
         ..Default::default()

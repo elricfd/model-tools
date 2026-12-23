@@ -15,6 +15,7 @@ import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, OPENCODE_API_PROVIDERS, fromEnv, hints, homes, importKeys } from './keys.mjs';
 import { desktopExecutable, peekabooApp } from './desktop.mjs';
 import { desktopStatus } from './opencode-config.mjs';
+import { liveStatus } from './oc-live.mjs';
 import { buddyStatus } from './oc-buddy.mjs';
 import { findRustDesk, rustDeskPrivate } from './rustdesk.mjs';
 import { remoteAction, remoteStatus } from './remote.mjs';
@@ -319,6 +320,7 @@ async function inspectSystem(ctx) {
     tailscale: Boolean(ts), access, ip, phone: Boolean(peerIP),
     rust: !ctx.probe && Boolean(findRustDesk()),
     restricted: Boolean(peerIP && rustDeskPrivate({ peerIP })),
+    live: liveStatus(doc, opencodeConfig(ctx.home), ctx.repo),
     buddy: buddyStatus(doc),
     installed: ctx.probe ? ctx.probe.desktopInstalled() : Boolean(desktopExecutable()),
     peekaboo: !ctx.probe && process.platform === 'darwin' && Boolean(peekabooApp()),
@@ -591,7 +593,7 @@ function createJobManager(ctx, broadcast) {
       return start('setup', dry ? 'Dry run' : 'Installing', async () => {
         const r = await spawnStep([process.execPath, ...args]);
         if (!dry && !current.cancelled && current.steps.some(s => s.status === 'done' &&
-          ['opencode', 'oc-jev', 'oc-buddy', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
+          ['opencode', 'oc-jev', 'oc-buddy', 'oc-live', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
         return r.ok;
       }, total);
     },
@@ -1137,6 +1139,8 @@ function renderDesktop() {
     + row('Jev routing', routing)
     + row(tool, control ? (approval ? 'Ask before use' : 'Review permissions') : 'Not configured',
       peekaboo ? button('id="btn-peekaboo"', 'Open Peekaboo') : switchTool || button('data-sync="computer-use"', control ? 'Sync' : 'Install'))
+    + row('Screen sharing', !keyInfo('GEMINI_API_KEY').set ? 'Add a Gemini API key' : d.live ? 'Installed · Gemini API' : 'Gemini Live API',
+      button('data-sync="oc-live"', d.live ? 'Sync' : 'Install'))
     + row('OpenCode remote', phone, phoneActions)
     + row('RustDesk', host, hostActions)
     + row('OpenCode Buddy', d.buddy ? 'Installed' : 'Not installed', d.buddy ? '' : button('data-sync="oc-buddy"', 'Install Buddy'))
@@ -1851,6 +1855,7 @@ async function selftest() {
         method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      assert.ok(html.includes('data-sync="oc-live"'));
       assert.ok(html.includes('Launch OpenCode') && html.includes('iPhone setup') && html.includes('Set up OpenCode') && html.includes('oc-desktop,opencode,oc-jev,computer-use'));
       assert.ok(html.includes('mode-desktop') && html.includes('Sign in with ChatGPT'));
       assert.equal((await post('/api/login', { agent: 'opencode-chatgpt', exe: '/untrusted' })).status, 400);
@@ -1861,7 +1866,7 @@ async function selftest() {
       assert.equal((await post('/api/open-rustdesk', { exe: '/untrusted' })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
       assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null, openAI: null, offerChatGPT: false,
-        buddy: false, tailscale: false, rust: false, phone: false, restricted: false, geminiApi: false, geminiPlan: false });
+        live: false, buddy: false, tailscale: false, rust: false, phone: false, restricted: false, geminiApi: false, geminiPlan: false });
       assert.equal((await post('/api/open-peekaboo', { exe: '/untrusted' })).status, 400);
       mkdirSync(join(fakeHome, '.local/bin'), { recursive: true });
       writeFileSync(fakeApp, '', { mode: 0o755 });

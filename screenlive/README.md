@@ -3,7 +3,19 @@
 A small native app for Windows, macOS and Linux. Gemini watches your screen live and talks with you.
 Codex handles coding and file tasks after you approve them.
 
-## Set up
+## Share in OpenCode Desktop
+
+1. On your Mac, Windows PC or Linux desktop, install Rust and the build dependencies below. Save a Gemini API key in the installer. Under **OpenCode Desktop**, choose **Screen sharing → Install**. From this checkout you can also run `node setup.mjs --only oc-live`. Reopen OpenCode if necessary and allow ScreenLive to run its helper.
+2. In a local chat, choose **Share**, pick a display or Mac window, then **Start**. On Mac, allow Screen Recording for OpenCode in System Settings. Mic starts off. Enabling it may prompt for Microphone access.
+3. Type in **Message Gemini Live** or speak with Mic on. **Stop** ends the share. On Mac, Control + Option + Escape also stops it when the shortcut appears. Switching chats or losing the connection ends the session.
+
+The helper sends the selected view, Live messages and optional mic audio to the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live). API charges can apply separately from your Google AI plan. It samples about once a second, skips unchanged frames for up to ten seconds and opens no listening port. Display sharing includes everything visible on that display. The Live conversation stays separate from the regular chat.
+
+Displays are view-only. On macOS 14 or later, a single window can also accept clicks and scrolling through Peekaboo 4.11. Enable control for that share and review each action. Approval expires after 20 seconds. Check the target before approving. An input already sent can take effect after Stop. Peekaboo uses a private temporary snapshot folder for approved actions. A forced quit may leave it behind.
+
+Windows and Linux X11 support displays only. The helper disables sharing on Wayland because the capture backend can grab other displays before cropping.
+
+## Standalone setup
 
 1. Copy `.env.example` to `.env` and paste your key from https://aistudio.google.com/api-keys.
    On Google's free tier your screen can be used to improve their products, so use the paid tier for private work.
@@ -25,7 +37,7 @@ or **Astra xhigh** for extreme cases. ScreenLive starts on **Sol medium**.
 
 ## Build and test
 
-`cargo build --release`, `cargo test`. Run the live tests with `cargo test -- --ignored`. They use your Codex plan and Gemini quota.
+`cargo build --release`, `cargo test`. The default tests use synthetic inputs. Only run `cargo test -- --ignored` when ready for real display capture, audio device access, Codex use and Gemini API charges.
 If linking fails with LNK1104, the folder path is too long: set `CARGO_TARGET_DIR` to a short one.
 
 ## macOS and Linux

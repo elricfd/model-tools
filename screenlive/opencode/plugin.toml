@@ -1,0 +1,8 @@
+id = "screenlive"
+name = "ScreenLive"
+version = "1.0.0"
+contract = "1.23"
+entry = "init.ts"
+os = ["macos", "linux", "windows"]
+capabilities = ["process"]
+description = "Share a screen or window with Gemini Live from the composer."

@@ -160,6 +160,7 @@ mod tests {
 
     /// Needs a desktop session. Nothing is saved or sent.
     #[test]
+    #[ignore = "captures the live display"]
     fn captures_a_real_frame() {
         let began = Instant::now();
         let jpeg = capture(0, Some(FRAME_WIDTH)).unwrap();
@@ -169,6 +170,7 @@ mod tests {
 
     /// Plays silence, and only reads the microphone's settings without opening it.
     #[test]
+    #[ignore = "requires real audio devices"]
     fn audio_devices_are_usable() {
         let shared = Arc::<Shared>::default();
         let _stream = open_speaker(shared.clone()).unwrap();

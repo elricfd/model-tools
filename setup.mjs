@@ -8,6 +8,7 @@ import { accessSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { desktopAsset, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
+import { installLive } from './installer/oc-live.mjs';
 import { installBuddy } from './installer/oc-buddy.mjs';
 import { installRustDesk } from './installer/rustdesk.mjs';
 import { configureDesktop, configureJev, desktopStatus } from './installer/opencode-config.mjs';
@@ -25,7 +26,7 @@ const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
 export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
-export const EXTRAS = ['oc-buddy', 'rustdesk'];
+export const EXTRAS = ['oc-live', 'oc-buddy', 'rustdesk'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
@@ -487,8 +488,15 @@ async function screenlive() {
   if (!r.ok) return ['failed', `cargo build: ${r.err}${process.platform === 'linux' ? '; Linux needs dev packages, see screenlive/README.md' : ''}`];
   const built = join(resolve(sl, process.env.CARGO_TARGET_DIR || 'target'), 'release', exeName('screenlive'));
   // a Windows copy keeps the old date, and cargo does not relink for every edit, so stamp it or it looks stale forever
-  try { copyFileSync(built, dest); utimesSync(dest, new Date(), new Date()); if (!WIN) chmodSync(dest, 0o755); }
+  const staged = dest + '.' + randomBytes(8).toString('hex');
+  try {
+    copyFileSync(built, staged, constants.COPYFILE_EXCL);
+    utimesSync(staged, new Date(), new Date());
+    if (!WIN) chmodSync(staged, 0o755);
+    renameSync(staged, dest);
+  }
   catch (e) { return /EBUSY|EPERM|EACCES/.test(e.code) ? ['needs', `${dest} is in use; close ScreenLive and rerun`] : ['failed', `copy ${built}: ${e.message}`]; }
+  finally { rmSync(staged, { force: true }); }
   return ['done', 'built and copied screenlive/ScreenLive'];
 }
 
@@ -953,6 +961,7 @@ function selftest() {
     assert.equal(test.status, 0, test.error?.message ?? script);
   }
   const desktopTests = spawnSync(process.execPath, ['--test', '--test-reporter=dot',
+    'installer/oc-live.test.mjs', 'screenlive/opencode/init.test.mjs',
     'installer/oc-buddy.test.mjs', 'installer/rustdesk.test.mjs', 'installer/remote.test.mjs',
     'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
     'jev-routing/opencode/route.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
@@ -965,6 +974,7 @@ function selftest() {
 async function main() {
   const known = { codex, jev, env, screenpipe, scihub, mcp,
     'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
+    'oc-live': () => installLive({ dry: DRY, file: ocFile(), repo: REPO, build: screenlive }),
     'oc-buddy': () => installBuddy({ dry: DRY, file: ocFile() }), rustdesk: () => installRustDesk({ dry: DRY }),
     'windows-mcp': () => computerUse('windows-mcp'), backdesk: () => computerUse('backdesk'),
     tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,

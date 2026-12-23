@@ -44,6 +44,7 @@ The installer adds an OpenCode [ask rule](https://opencode.ai/docs/permissions/)
 
 - **OpenCode remote.** Connect both devices to the same Tailscale network. Open OpenCode Desktop and choose **Enable and pair** in the installer. Scan the code in [OpenCode for iPhone](https://opencode.ai/mobile). Anyone with the code and network access can pair. The installer forwards TCP port 49374 through Tailscale Serve to the authenticated local server. **Turn off** removes this route. Paired devices stay authorized.
 - **RustDesk.** Install [RustDesk on iPhone](https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015). On a Mac with a fresh RustDesk profile, choose **Install RustDesk**, then **Allow iPhone** before opening RustDesk. This requires one iOS peer on your Tailscale account. Grant RustDesk Screen Recording and Accessibility, leave its window open and connect to the address shown in the installer. Approve each session on the Mac. The listener binds all interfaces on TCP 21118 and limits logins to that phone's Tailscale IPv4 address. Public ID registration is disabled. On Windows, Linux or an existing profile, configure [direct IP access](https://tailscale.com/blog/tailscale-rustdesk-remote-desktop-access) and the allowlist manually.
+- **Screen sharing.** Choose **Install** next to Screen sharing, then **Share** in a local chat. [ScreenLive](screenlive/#share-in-opencode-desktop) uses your Gemini API key. Mic starts off. Displays are view-only. A single Mac window supports individually approved clicks and scrolling.
 - **OpenCode Buddy.** Choose **Install Buddy** and reload OpenCode. Click the pet to change it. Use `/buddy-pet` to toggle it or `/buddy-move` to switch sides. The native overlay uses [Buddy](https://github.com/atlasmarkz/opencode-buddy) 1.1.2's six built-in pets. Custom packs and the stats panel require the older desktop plugin.
 
 Run `node installer/install-gui.mjs` to check Claude Code, Codex and Antigravity sign-ins. The API keys step connects Claude, OpenAI, Gemini, OpenUncensored and OpenRouter through OpenCode. It accepts environment variables and a Bitwarden `.env` block. Keep custom providers in OpenCode. Review existing provider settings and commented JSONC files if the installer reports a pending sync.
@@ -59,6 +60,7 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Open the installer | `node installer/install-gui.mjs` |
 | Preview changes | `node setup.mjs --dry-run` |
 | Refresh writing preferences for new sessions | `node setup.mjs --only rules` |
+| Add screen sharing to OpenCode | `node setup.mjs --only oc-live` |
 | Install RustDesk and Buddy without enabling remote access | `node setup.mjs --only rustdesk,oc-buddy` |
 | Install OpenCode Desktop, providers, Jev routing and desktop control | `node setup.mjs --only oc-desktop,opencode,oc-jev,computer-use` |
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
