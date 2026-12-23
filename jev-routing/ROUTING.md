@@ -1,4 +1,4 @@
-# Codex routing
+# Model routing
 
 | Task | Model | Effort |
 |---|---|---|
@@ -13,19 +13,13 @@ From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,r
 
 Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
 
-## Sheprd
+## OpenCode Desktop
 
-On Mac, Fedora desktop or Windows PC, run `node setup.mjs --only jev,sheprd` from the repository root. In Sheprd, open your project and run `jev --sheprd` in a new Herdr 2 terminal. The built-in Codex chat uses its own model controls.
+On the Mac, Windows PC or Fedora desktop, open the [installer](../README.md#opencode-desktop) and choose **Set up OpenCode**. For an existing OpenCode installation, `node setup.mjs --only oc-jev` from the checkout adds the Jev plugin, its MCP server and shared rules.
 
-The command labels the terminal so Sheprd can show **Jev (Codex)** as a native chat. On Windows and Node builds without `process.execve`, the chat may stay in the terminal. Custom agents lack [automatic continuation and switching](https://github.com/sheprd-labs/sheprd/blob/v20261220.350/crates/sheprd-acp/README.md). To start a new session, use another Herdr 2 terminal.
+Select **GPT-6.2 Sol → jev** to route new tasks through Jev. Other providers and manual efforts keep their selections. [Routing, fallback and verification](opencode/)
 
-Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. The live decision excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
-
-The current settings stay in effect for `bypass jev`, acknowledgments and continuations such as `keep going`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
-
-Check `via: "acp"` events in `~/.local/state/jev/routing.jsonl` for the session ID and confirmed selections.
-
-Run `node jev-routing/jev-acp.mjs --uninstall` to remove only the Jev launcher. The pinned adapter stays under `~/.local/share/jev-acp`.
+Existing Sheprd users can keep the legacy `jev --sheprd` launcher. OpenCode works without the ACP adapter.
 
 ## ChatGPT desktop
 

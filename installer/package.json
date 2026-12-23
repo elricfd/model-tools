@@ -1,9 +1,0 @@
-{
-  "name": "model-tools-installer-window",
-  "private": true,
-  "description": "Frameless window for install-gui.mjs",
-  "main": "main.cjs",
-  "devDependencies": {
-    "electron": "45.8.2"
-  }
-}

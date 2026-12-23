@@ -1,34 +1,44 @@
 # model-tools
 
-Set up [Sheprd](https://github.com/sheprd-labs/sheprd), Codex and Jev on a Mac, Fedora desktop or Windows PC. The Jev CLI and **Jev (Codex)** in Sheprd select the model and effort. In Codex desktop, Jev recommends them for delegated work. [How routing works](jev-routing/ROUTING.md)
+Set up [OpenCode Desktop](https://opencode.ai/download) with [Jev model routing](jev-routing/opencode/) and local desktop control. The installer also has **Guided** and **Advanced** modes for the full model-tools setup.
 
 The [shared writing rules](jev-routing/stances.mjs) cut excess prose and common AI writing patterns such as canned openings, forced contrasts and repetitive summaries. [ChatGPT desktop preferences](jev-routing/chatgpt-desktop-writing-preferences.md) cover the same defaults.
 
 ## Install
 
-The installer adds missing prerequisites, checks out the repo in `~/Documents/Github/model-tools` and opens the setup window. It may ask for an administrator password or approval.
+The commands below install missing OpenCode prerequisites and open the installer. They use `~/Documents/Github/model-tools` by default. Your computer may ask for an administrator password or permission to install software.
 
 **Mac or Fedora desktop**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --desktop
 ```
 
-For terminal setup, replace `| sh` with `| sh -s -- --cli`.
-
-**Windows PC · PowerShell**
+**Windows PC, PowerShell**
 
 ```powershell
-irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1))) -Desktop
 ```
 
-## Sheprd and agent accounts
+Omit `--desktop` or `-Desktop` to install prerequisites for the full toolkit, including the ScreenLive build tools. Use `--cli` for the full terminal setup.
 
-On a Mac, Fedora desktop or Windows PC, run `node setup.mjs --only jev,sheprd,update` from this checkout. Setup verifies the Sheprd 20261220.350 download and installs the Jev adapter. It keeps an existing Sheprd installation.
+## OpenCode Desktop
 
-1. Open a project in Sheprd. Run `jev --sheprd` in a new Herdr 2 terminal for [Jev routing](jev-routing/ROUTING.md#sheprd). Use **New Chat** for built-in agents.
-2. To use your [iPhone or iPad](https://apps.apple.com/us/app/sheprd-assistant/id6828536568), open **Settings → Remote control** on the computer and pair your phone over your local network or Tailscale. [Pairing guide](https://github.com/sheprd-labs/sheprd/blob/main/website/docs/remote-control.md)
-3. For fewer controls, choose **View → Layout → Minimal**. On Mac, press **⌘B** to toggle the sidebar or **⌃⌘Z** for Zen Mode.
+1. Choose **Set up OpenCode**. The installer verifies downloads, keeps existing apps and adds the local Jev plugin and desktop tools to OpenCode. Leave this checkout in place. On Mac, allow Documents access for the default checkout.
+2. Choose **Sign in with ChatGPT** or connect **OpenAI** in OpenCode. Codex signs in separately. Check the active connection before use. An API key bills the API account. [OpenCode providers](https://opencode.ai/docs/providers/)
+3. For automatic routing, save your TypeSafe key in the installer and select **GPT-6.2 Sol → jev** in OpenCode. Jev gets up to 6,000 characters of the current prompt after credential masking. Keep secrets out. Choose a normal effort to stop routing.
+4. To test control, open an empty editor window and ask OpenCode to type `test` in it without saving. Review each tool request. A screenshot or window text may reach your active model provider.
+
+| Computer | Desktop control |
+|---|---|
+| Mac | [Peekaboo](https://github.com/openclaw/Peekaboo/blob/v4.11.0/docs/MCP.md) runs in the background. Use **Open Peekaboo** to check Accessibility and Screen Recording. |
+| Windows PC, x64 | [Backdesk](https://github.com/pithpusher/backdesk/releases/tag/v0.4.0) uses a virtual pointer. **Use Windows-MCP** switches to [foreground control](https://github.com/CursorTouch/Windows-MCP/tree/v0.9.1) and requires uv. |
+| Fedora desktop, KDE Plasma Wayland, x64 | [Computer Use](https://github.com/mirsella/computer-use-mcp) supports a private desktop. Ask for `desktop: "background"` when finding or launching an app. |
+| Fedora desktop, GNOME Wayland, x64 or ARM64 | [Wayland MCP](https://github.com/alex-oleshkevich/wayland-mcp) uses the active session. Review the system screen-sharing prompt. |
+
+The installer adds an OpenCode [ask rule](https://opencode.ai/docs/permissions/) for `desktop_*`. Shell commands, project overrides and saved approvals have separate permissions. Setup leaves conflicting server settings, denials and commented JSONC for manual review. Run Fedora setup inside your Wayland session.
+
+**iPhone**. Follow [OpenCode mobile setup](https://opencode.ai/mobile) to pair with the computer running the session. Pairing gives the phone access to that server. The installer keeps remote access off and never creates a tunnel.
 
 Run `node installer/install-gui.mjs` to check Claude Code, Codex and Antigravity sign-ins. The API keys step connects Claude, OpenAI, Gemini, OpenUncensored and OpenRouter through OpenCode. It accepts environment variables and a Bitwarden `.env` block. Keep custom providers in OpenCode. Review existing provider settings and commented JSONC files if the installer reports a pending sync.
 
@@ -43,11 +53,11 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Open the installer | `node installer/install-gui.mjs` |
 | Preview changes | `node setup.mjs --dry-run` |
 | Refresh writing preferences for new sessions | `node setup.mjs --only rules` |
-| Install Sheprd, Jev and the scheduled updater | `node setup.mjs --only jev,sheprd,update` |
+| Install OpenCode Desktop, providers, Jev routing and desktop control | `node setup.mjs --only oc-desktop,opencode,oc-jev,computer-use` |
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-Jev CLI, the Codex prompt hook, the Jev ACP adapter and the Jev and Council servers check for updates when they start. Already running servers load changes on restart. Setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
+The Jev CLI, the Codex prompt hook and the Jev and Council servers check for updates when they start. Already running servers load changes on restart. Full setup also schedules a check every six hours. To remove the schedule, run `node update.mjs --uninstall`.
 
 The [updater](update.mjs) tests the incoming commit in a temporary worktree before fast-forwarding. Offline, failed checks and tracked local edits leave the current checkout in use. Check `~/.model-tools-update.log` for the result. The [CI workflow](.github/workflows/setup.yml) lists the platform checks.
 

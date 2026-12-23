@@ -1,8 +1,9 @@
 #!/bin/sh
 # model-tools on macOS or Fedora in one line:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 # installs whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, and on Fedora
-# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Sheprd).
+# the ScreenLive build packages), clones the repo, and opens the OpenCode and model-tools installer.
 # Pass --cli or setup.mjs args for terminal mode:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --dry-run
+# Pass --desktop for just the OpenCode prerequisites and the installer window.
 # MODEL_TOOLS_DIR picks the folder (default ~/Documents/Github/model-tools)
 set -eu
 
@@ -12,14 +13,22 @@ main() {
   DIR=${MODEL_TOOLS_DIR:-$HOME/Documents/Github/model-tools}
   SUDO=sudo
   if [ "$(id -u)" = 0 ]; then SUDO=; fi
+  DESKTOP=0
+  if [ "${1:-}" = "--desktop" ]; then
+    [ "$#" = 1 ] || die "--desktop takes no other options"
+    DESKTOP=1
+    shift
+  fi
 
   case "$(uname -s)" in
     Darwin) mac ;;
     Linux) fedora ;;
     *) die "this installer covers macOS and Fedora; on Windows use install.ps1" ;;
   esac
-  rust
-  npm_prefix
+  if [ "$DESKTOP" = 0 ]; then
+    rust
+    npm_prefix
+  fi
 
   if [ -d "$DIR/.git" ]; then
     say "Updating $DIR"
@@ -44,6 +53,9 @@ main() {
   if [ "$#" -gt 0 ]; then use_gui=0; fi
   if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then use_gui=0; fi
   if [ "${1:-}" = "--cli" ]; then shift; use_gui=0; fi
+  if [ "$DESKTOP" = 1 ] && [ "$use_gui" = 0 ]; then
+    die "Open the installer from the Fedora desktop."
+  fi
 
   if [ "$use_gui" = 1 ]; then
     say "Opening the GUI installer window"
@@ -87,6 +99,7 @@ brew_env() {
 
 mac() {
   brew_env
+  if [ "$DESKTOP" = 1 ] && has git && node_ok && has gh; then return; fi
   if ! has brew; then
     say "Installing Homebrew (sudo asks for your Mac password)"
     sudo -v </dev/tty
@@ -99,8 +112,10 @@ mac() {
   has git || want="$want git"
   node_ok || want="$want node"
   has gh || want="$want gh"
-  py_ok || want="$want python"
-  has tmux || want="$want tmux"
+  if [ "$DESKTOP" = 0 ]; then
+    py_ok || want="$want python"
+    has tmux || want="$want tmux"
+  fi
   if [ -n "$want" ]; then
     say "brew install$want"
     # shellcheck disable=SC2086
@@ -113,14 +128,18 @@ fedora() {
   want=
   has git || want="$want git"
   node_ok || want="$want nodejs"
-  has npm || want="$want npm"
   has gh || want="$want gh"
-  py_ok || want="$want python3"
-  has tmux || want="$want tmux"
-  # ScreenLive build packages, from screenlive/README.md
-  for p in gcc pkgconf-pkg-config clang clang-devel openssl-devel alsa-lib-devel pipewire-devel mesa-libEGL-devel mesa-libgbm-devel libxcb-devel; do
-    rpm -q "$p" >/dev/null 2>&1 || want="$want $p"
-  done
+  # OpenCode Desktop ships as an AppImage.
+  rpm -q fuse-libs >/dev/null 2>&1 || want="$want fuse-libs"
+  if [ "$DESKTOP" = 0 ]; then
+    has npm || want="$want npm"
+    py_ok || want="$want python3"
+    has tmux || want="$want tmux"
+    # ScreenLive build packages, from screenlive/README.md
+    for p in gcc pkgconf-pkg-config clang clang-devel openssl-devel alsa-lib-devel pipewire-devel mesa-libEGL-devel mesa-libgbm-devel libxcb-devel; do
+      rpm -q "$p" >/dev/null 2>&1 || want="$want $p"
+    done
+  fi
   if [ -n "$want" ]; then
     say "dnf install$want${SUDO:+ (sudo asks for your password)}"
     # shellcheck disable=SC2086

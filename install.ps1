@@ -1,12 +1,14 @@
 # model-tools on Windows in one line (PowerShell):  irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 # installs whatever is missing with winget (Git, Node LTS, GitHub CLI, Python, Rust and the C++ build tools it links with),
-# clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Sheprd).
+# clones the repo, and opens the OpenCode and model-tools installer.
 # Pass --cli or setup.mjs args for terminal mode:  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1))) --dry-run
 # $env:MODEL_TOOLS_DIR picks the folder (default ~\Documents\Github\model-tools)
 $ErrorActionPreference = 'Stop'
 $repo = 'https://github.com/elricfd/model-tools.git'
 $dir = if ($env:MODEL_TOOLS_DIR) { $env:MODEL_TOOLS_DIR } else { Join-Path $HOME 'Documents\Github\model-tools' }
 $setupArgs = @($args)
+$desktopOnly = $setupArgs.Count -eq 1 -and $setupArgs[0] -in @('-Desktop', '--desktop')
+if ($desktopOnly) { $setupArgs = @() }
 
 function Say($m) { Write-Host "`n$m" -ForegroundColor White }
 function Has($c) { [bool](Get-Command $c -ErrorAction SilentlyContinue) }
@@ -30,14 +32,16 @@ if (-not (Has git)) { Add-Package 'Git.Git' }
 $node = try { [version](node -p 'process.versions.node') } catch { $null }
 if (-not $node -or $node -lt [version]'22.5') { Add-Package 'OpenJS.NodeJS.LTS' }
 if (-not (Has gh)) { Add-Package 'GitHub.cli' }
-if (-not (Ok { python -c 'import sys; sys.exit(sys.version_info < (3, 10))' })) { Add-Package 'Python.Python.3.14' }
-# Rust on Windows links with the MSVC tools, so ScreenLive needs both
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not ((Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath))) {
-  Add-Package 'Microsoft.VisualStudio.BuildTools' @('--override', '--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
+if (-not $desktopOnly) {
+  if (-not (Ok { python -c 'import sys; sys.exit(sys.version_info < (3, 10))' })) { Add-Package 'Python.Python.3.14' }
+  # Rust on Windows links with the MSVC tools, so ScreenLive needs both
+  $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+  if (-not ((Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath))) {
+    Add-Package 'Microsoft.VisualStudio.BuildTools' @('--override', '--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
+  }
+  if (-not (Has cargo)) { Add-Package 'Rustlang.Rustup' }
+  if (-not (Has cargo) -and (Has rustup)) { rustup default stable }
 }
-if (-not (Has cargo)) { Add-Package 'Rustlang.Rustup' }
-if (-not (Has cargo) -and (Has rustup)) { rustup default stable }
 
 if (Test-Path (Join-Path $dir '.git')) {
   Say "Updating $dir"

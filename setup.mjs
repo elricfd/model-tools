@@ -4,11 +4,11 @@
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { accessSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { desktopAsset, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
+import { configureDesktop, configureJev, desktopStatus } from './installer/opencode-config.mjs';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
@@ -22,18 +22,9 @@ export { findCodex };
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'sheprd', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
-// each sha256 is the digest GitHub reports for the release asset
-const macSheprd = ['Sheprd-20261220.350-universal-apple-darwin.dmg', '6e18af2e6e4b381508594fda3f43d5c4a375a8b4cd1e6ce5ff21889642a642b9'];
-const SHEPRD = { base: 'https://github.com/sheprd-labs/sheprd/releases/download/v20261220.350/', files: {
-  'darwin-arm64': macSheprd, 'darwin-x64': macSheprd,
-  'win32-x64': ['Sheprd-20261220.350-x86_64-pc-windows-msvc-setup.exe', '0bc1482fd4615f3074122dc06c820a769faf20c546645f157ddde44f1c588ab2'],
-  'win32-arm64': ['Sheprd-20261220.350-aarch64-pc-windows-msvc-setup.exe', '7f2d47463f005b7a40af134bffda4f3fd2e3b28f4139c2650f88419cf2fbb2c9'],
-  'linux-x64': ['Sheprd-20261220.350-x86_64-unknown-linux-gnu.tar.gz', '65a593fcc7e0c6981cadfa05a2f9792cc0c60e675925ab93685f055320fb36cb'],
-  'linux-arm64': ['Sheprd-20261220.350-aarch64-unknown-linux-gnu.tar.gz', '4b5111d998ee6cb1e2f4c71932754c0c7a0b30f5d35e89e9782191fcf9df29f1'],
-} };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
 const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
@@ -86,7 +77,7 @@ export function parseArgs(argv) {
     o.only.delete('codeg-hub');
     o.only.add('update');
   }
-  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'freefall'].includes(n));
+  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'freefall', 'backdesk', 'windows-mcp'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -96,7 +87,6 @@ function releaseAsset(release, plat, arch) {
   const f = release.files[`${plat}-${arch}`];
   return f ? { name: f[0], url: release.base + f[0], sha256: f[1] } : null;
 }
-export const sheprdAsset = (plat, arch) => releaseAsset(SHEPRD, plat, arch);
 export const freefallAsset = (plat, arch) => releaseAsset(FREEFALL, plat, arch);
 export const freefallToml = () => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
 provider = "gemini:gemini-3.1-flash-lite"
@@ -366,16 +356,6 @@ async function mcp() {
   }));
 }
 
-// download a.url to file and check its sha256; '' when good, else why not
-async function fetchChecked(a, file) {
-  const res = await fetch(a.url, { signal: AbortSignal.timeout(20 * 60000) });
-  if (!res.ok) return `download ${a.name}: HTTP ${res.status}`;
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(file));
-  const h = createHash('sha256');
-  for await (const c of createReadStream(file)) h.update(c);
-  return h.digest('hex') === a.sha256 ? '' : `${a.name}: sha256 mismatch, deleted`;
-}
-
 // agents read the terminals I open through tmux (AGENTS.md Terminals)
 async function tmux() {
   const bins = ['/opt/homebrew/bin', '/usr/local/bin'];
@@ -391,76 +371,48 @@ async function tmux() {
   return r.ok && which('tmux', bins) ? ['done', 'installed tmux'] : ['needs', `${r.err || 'tmux not found afterwards'}; by hand: ${by}`];
 }
 
-function sheprdPaths(plat, env, home) {
-  if (plat === 'darwin') return ['/Applications', join(home, 'Applications')].map((dir) => join(dir, 'Sheprd.app'));
-  if (plat === 'win32') return [join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Programs/Herdr UI/sheprd-launcher.exe')];
-  return [join(home, '.local/bin/sheprd'), '/usr/bin/sheprd', '/usr/local/bin/sheprd', join(home, '.local/opt/sheprd/bin/sheprd')];
-}
-
-export function sheprdExecutable() {
-  return sheprdPaths(process.platform, process.env, HOME).find((path) => {
-    const bin = process.platform === 'darwin' ? join(path, 'Contents/MacOS/sheprd') : path;
-    try { accessSync(bin, constants.X_OK); return statSync(bin).isFile(); } catch { return false; }
+async function openCodeJev() {
+  const config = editJson(ocFile(), 'register the local Jev plugin under plugins', d => {
+    const notes = d.mcp?.servers?.jev === undefined
+      ? mergeServers(d, ['mcp', 'servers'], routeWants().filter(w => w.name === 'jev'), process.execPath, 'opencode')
+      : [];
+    return [...notes, ...configureJev(d, REPO)];
   });
+  return config[0] === 'needs' ? config : merge([config, await rules(true)]);
 }
-export const sheprdInstalled = () => !!sheprdExecutable();
 
-async function installSheprd(a) {
-  const tmp = mkdtempSync(join(tmpdir(), 'sheprd-'));
-  const file = join(tmp, a.name);
-  try {
-    const bad = await fetchChecked(a, file);
-    if (bad) return ['failed', bad];
-    if (WIN) {
-      const r = run([file, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], { timeout: 300000 });
-      if (!r.ok) return ['failed', `Sheprd installer: ${r.err}`];
-    } else if (process.platform === 'darwin') {
-      const result = macInstall(file, tmp, 'Sheprd.app');
-      if (result[0] === 'failed') return result;
-    } else {
-      const dest = join(HOME, '.local/opt/sheprd');
-      mkdirSync(dirname(dest), { recursive: true });
-      const stage = mkdtempSync(join(dirname(dest), '.sheprd-'));
+async function computerUse(choice) {
+  if (choice && !WIN) return ['skipped', 'Windows only'];
+  const options = { home: HOME, env: process.env, arch: process.arch, dry: DRY };
+  let result;
+  if (WIN) {
+    const { windowsControl } = await import('./installer/desktop-windows.mjs');
+    let fallback = choice === 'windows-mcp';
+    if (!choice && existsSync(ocFile())) {
       try {
-        const unpack = run(['tar', '-xzf', file, '--strip-components=1', '-C', stage], { timeout: 300000 });
-        if (!unpack.ok) return ['failed', `tar: ${unpack.err}`];
-        for (const bin of ['sheprd', 'sheprd-acp', 'herdr-core']) accessSync(join(stage, 'bin', bin), constants.X_OK);
-        if (existsSync(dest)) return ['failed', `existing directory left untouched: ${dest}`];
-        renameSync(stage, dest);
-      } finally { rmSync(stage, { recursive: true, force: true }); }
-      const [cli] = sheprdPaths('linux', process.env, HOME);
-      mkdirSync(dirname(cli), { recursive: true });
-      symlinkSync(join(dest, 'bin/sheprd'), cli);
-      const apps = join(process.env.XDG_DATA_HOME || join(HOME, '.local/share'), 'applications');
-      mkdirSync(apps, { recursive: true });
-      const entry = join(apps, 'org.sheprd.Sheprd.desktop');
-      if (!existsSync(entry)) writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=Sheprd\nExec="${cli}"\nIcon=${dest}/share/icons/hicolor/scalable/apps/sheprd.svg\nTerminal=false\nCategories=Development;\n`, { flag: 'wx' });
+        fallback = desktopStatus(JSON.parse(readFileSync(ocFile(), 'utf8').replace(/^\uFEFF/, '')), REPO).control === 'Windows-MCP';
+      } catch { return ['needs', 'Review OpenCode configuration before installing desktop control']; }
     }
-    const installed = sheprdExecutable();
-    return installed ? ['done', `installed ${installed}`] : ['failed', 'Sheprd executable not found after installation'];
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+    result = await windowsControl({ ...options, fallback });
+  } else if (process.platform === 'linux') {
+    const { linuxControl } = await import('./installer/desktop-linux.mjs');
+    result = await linuxControl(options);
+  } else if (process.platform === 'darwin') result = await macControl(options);
+  else return ['skipped', 'Desktop control is unavailable on this platform'];
+  const { status, message, command } = result;
+  if (!command || !['ok', 'done'].includes(status)) return [status, message];
+  const config = editJson(ocFile(), 'register desktop MCP and ask before desktop actions', d => configureDesktop(d, command, Boolean(choice)));
+  return merge([[status, message], config]);
 }
 
-async function sheprd() {
-  const installed = sheprdExecutable();
-  const asset = sheprdAsset(process.platform, process.arch);
-  if (!installed && !asset) return ['skipped', `no Sheprd build for ${process.platform}-${process.arch}`];
-  if (DRY) return ['would', `${installed ? 'keep ' + installed : 'download ' + asset.name + ', verify SHA-256 and install'}, install the Jev ACP launcher`];
-  const app = installed ? ['ok', `installed: ${installed}`] : await installSheprd(asset);
-  if (app[0] === 'failed') return app;
-  const acp = run([process.execPath, join(REPO, 'jev-routing/jev-acp.mjs'), '--install'], { timeout: 300000 });
-  if (!acp.ok) return ['failed', `Jev ACP: ${acp.err}`];
-  return merge([app, [acp.stdout.startsWith('Unchanged ') ? 'ok' : 'done', acp.stdout]]);
-}
-
-function macInstall(dmg, tmp, expected) {
+function macInstall(dmg, tmp) {
   const mnt = join(tmp, 'mnt');
   mkdirSync(mnt);
   const at = run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', mnt, dmg], { timeout: 180000 });
   try {
     if (!at.ok) return ['failed', `hdiutil attach: ${at.err}`];
     const app = readdirSync(mnt).find((n) => n.endsWith('.app'));
-    if (!app || (expected && app !== expected)) return ['failed', 'expected application missing from dmg'];
+    if (!app) return ['failed', 'expected application missing from dmg'];
     let dir = '/Applications';
     try { accessSync(dir, constants.W_OK); } catch { dir = join(HOME, 'Applications'); mkdirSync(dir, { recursive: true }); }
     const dest = join(dir, app);
@@ -469,10 +421,6 @@ function macInstall(dmg, tmp, expected) {
     try {
       const r = run(['ditto', join(mnt, app), join(stage, app)], { timeout: 300000 });
       if (!r.ok) return ['failed', `copy: ${r.err}`];
-      if (expected) {
-        const check = run(['codesign', '--verify', '--strict', '--deep', join(stage, app)]);
-        if (!check.ok) return ['failed', `signature: ${check.err}`];
-      }
       renameSync(join(stage, app), dest);
       return ['done', `installed ${dest}`];
     } finally { rmSync(stage, { recursive: true, force: true }); }
@@ -565,7 +513,7 @@ async function codexFiles() {
 }
 
 // Preserve personal instructions outside the managed block.
-async function rules() {
+async function rules(openCodeOnly = false) {
   const rs = [], read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
   const put = (f, text, label) => {
     const have = read(f);
@@ -576,13 +524,15 @@ async function rules() {
   const source = readFileSync(join(REPO, 'codex-pressure/AGENTS.md'), 'utf8');
   const body = buildRules(source, VOICE);
   const codexFile = join(CODEX_HOME, 'AGENTS.md');
-  for (const f of [codexFile, join(HOME, '.gemini/GEMINI.md'), join(opencodeDir(process.env, HOME), 'AGENTS.md')]) {
+  const ocRules = join(opencodeDir(process.env, HOME), 'AGENTS.md');
+  for (const f of openCodeOnly ? [ocRules] : [codexFile, join(HOME, '.gemini/GEMINI.md'), ocRules]) {
     let have = read(f);
     // Earlier installations copied the global rules verbatim, sometimes with the settings path renamed.
     // Replace only exact historical copies. Personal instructions remain outside our managed block.
     if (f === codexFile && have && !have.includes(BLOCK[0]) &&
         committed('claude-pressure/claude/CLAUDE.md', have.replace(/\r\n/g, '\n').replace('~/.Codex/settings.json', '~/.claude/settings.json'))) have = '';
-    const next = putBlock(have, f === codexFile ? `${source.trim()}\n\n## Voice\n${VOICE}` : body);
+    const controls = f === ocRules ? '\n\n## Desktop control\nUse the desktop MCP tools for requested app actions. Prefer background control. Verify the target window first. After an unconfirmed action, observe the window again before deciding whether to retry. Respect denials and never switch to shell commands to bypass an approval.' : '';
+    const next = putBlock(have, f === codexFile ? `${source.trim()}\n\n## Voice\n${VOICE}` : body + controls);
     rs.push(next === null ? ['needs', `${f} has ${BLOCK[0]} without ${BLOCK[1]}; fix it by hand`] : put(f, next, f));
   }
   return merge(rs);
@@ -716,7 +666,7 @@ async function opencode() {
   const latest = latestDeepSeek(await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY')));
   const changed = [];
   const r = editJson(ocFile(), 'the provider settings under "providers" (see README)', (d) => {
-    if (openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
+    if (keyFor('OPENUNCENSORED_API_KEY') && openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
       fill(d, OU);
       syncOpenUncensoredModels(d, latest);
     }
@@ -808,8 +758,8 @@ async function update() {
 // ---------- selftest ----------
 
 function selftest() {
-  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=sheprd']);
-  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('sheprd') && !a.selftest);
+  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=oc-desktop']);
+  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('oc-desktop') && !a.selftest);
   assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
@@ -825,17 +775,15 @@ function selftest() {
   const nativeCodex = 'D:\\Codex CLI\\codex.exe';
   assert.equal(findCodex({ ...winCodex, env: { PATH: 'C:\\Tools;D:\\Codex CLI' }, exists: (file) => file === nativeCodex }), nativeCodex);
   for (const plat of ['darwin', 'linux', 'win32']) for (const arch of ['arm64', 'x64']) {
-    const c = sheprdAsset(plat, arch);
-    const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
-    const suffix = { darwin: 'universal-apple-darwin.dmg', linux: cpu + '-unknown-linux-gnu.tar.gz', win32: cpu + '-pc-windows-msvc-setup.exe' };
-    assert.equal(c.name, 'Sheprd-20261220.350-' + suffix[plat]);
-    assert.equal(c.url, SHEPRD.base + c.name);
+    const c = desktopAsset(plat, arch);
+    assert.match(c.name, /^opencode-desktop-/);
+    assert.ok(c.url.endsWith('/' + c.name));
     assert.match(c.sha256, /^[0-9a-f]{64}$/);
   }
-  assert.equal(sheprdAsset('freebsd', 'x64'), null);
-  assert.equal(sheprdPaths('win32', { LOCALAPPDATA: '/local' }, '/h')[0], join('/local', 'Programs/Herdr UI/sheprd-launcher.exe'));
-  assert.deepEqual(sheprdPaths('darwin', {}, '/h'), [join('/Applications', 'Sheprd.app'), join('/h', 'Applications/Sheprd.app')]);
-  assert.equal(sheprdPaths('linux', {}, '/h')[0], join('/h', '.local/bin/sheprd'));
+  assert.equal(desktopAsset('freebsd', 'x64'), undefined);
+  assert.equal(desktopPaths('win32', '/h', { LOCALAPPDATA: '/local' })[0], join('/local', 'Programs/OpenCode/opencode-desktop.exe'));
+  assert.deepEqual(desktopPaths('darwin', '/h', {}), [join('/Applications', 'OpenCode.app'), join('/h', 'Applications/OpenCode.app')]);
+  assert.equal(desktopPaths('linux', '/h', {})[0], join('/h', '.local/bin/opencode-desktop'));
   for (const prefix of ['', 'codex-files,rules,permissions,routing,']) {
     assert.deepEqual([...parseArgs(['--only', prefix + 'opencode,codeg-hub']).only], (prefix + 'opencode,update').split(','));
   }
@@ -1001,13 +949,20 @@ function selftest() {
     const test = spawnSync(process.execPath, [join(REPO, 'installer', script), '--selftest'], { stdio: 'inherit', timeout: 60000 });
     assert.equal(test.status, 0, test.error?.message ?? script);
   }
+  const desktopTests = spawnSync(process.execPath, ['--test', '--test-reporter=dot',
+    'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
+    'jev-routing/opencode/route.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
+  assert.equal(desktopTests.status, 0, desktopTests.error?.message ?? 'OpenCode Desktop tests failed');
   console.log('setup selftest ok');
 }
 
 // ---------- main ----------
 
 async function main() {
-  const known = { codex, jev, env, screenpipe, scihub, mcp, sheprd, tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
+  const known = { codex, jev, env, screenpipe, scihub, mcp,
+    'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
+    'windows-mcp': () => computerUse('windows-mcp'), backdesk: () => computerUse('backdesk'),
+    tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
     'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;

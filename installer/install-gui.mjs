@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 // node installer/install-gui.mjs [--no-open] [--port N]   |   node installer/install-gui.mjs --selftest
 // Zero-dependency local web GUI installer: paste API keys, run setup.mjs, sign in to GitHub, Codex,
-// Google Antigravity and Claude, sync OpenCode and install Sheprd.
+// Google Antigravity and Claude, install OpenCode Desktop and connect local desktop control.
 // Binds to 127.0.0.1 only; guards every route with Host, Origin, HttpOnly session cookie and CSRF token.
 import { createServer as httpServer } from 'node:http';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert';
 import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, OPENCODE_API_PROVIDERS, fromEnv, hints, homes, importKeys } from './keys.mjs';
-import { NPM, STEPS, claudeAuth, configuredOpenCodeApiProviders, sheprdExecutable, sheprdInstalled, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
+import { desktopExecutable, peekabooApp } from './desktop.mjs';
+import { desktopStatus } from './opencode-config.mjs';
+import { NPM, STEPS, claudeAuth, configuredOpenCodeApiProviders, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
 
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
@@ -178,7 +180,17 @@ const findGh = () => which('gh', [
 ]);
 
 const findAgy = () => which('agy', [join(HOME, '.local/bin'), join(HOME, 'AppData/Local/agy/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
-const findOpenCode = () => which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+const findOpenCode = () => {
+  const app = desktopExecutable();
+  if (app) {
+    const candidates = process.platform === 'darwin' ? [join(app, 'Contents/Resources/opencode-cli')]
+      : WIN ? [join(dirname(app), 'opencode-cli.exe'), join(dirname(app), 'resources/opencode-cli.exe')]
+      : ['/usr/share/opencode/opencode-cli', '/opt/OpenCode/opencode-cli'];
+    const bundled = candidates.find(existsSync);
+    if (bundled) return bundled;
+  }
+  return which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+};
 
 function claudeUsesSubscription(auth, env = process.env) {
   if (!auth?.loggedIn || auth.method !== 'Claude') return false;
@@ -231,6 +243,26 @@ function probeCli(bin, args, timeout = 5000) {
   });
 }
 
+// The Desktop service reports its URL when running. Reload must not start a stopped service.
+const runningService = (s) => /^(?:https?:\/\/|running\b)/i.test(s.trim());
+async function reloadIfRunning() {
+  const oc = findOpenCode();
+  const status = await probeCli(oc, ['service', 'status'], 4000);
+  if (!status.ok || !runningService(status.stdout)) return;
+  return (await probeCli(oc, ['reload'], 8000)).ok;
+}
+
+function chatGPTAuthorization(line) {
+  try {
+    const url = new URL(extractAuthUrl(line));
+    const callback = new URL(url.searchParams.get('redirect_uri'));
+    if (url.origin === 'https://auth.openai.com' && url.pathname === '/api/accounts/authorize'
+        && !url.username && !url.password && callback.protocol === 'http:' && callback.hostname === '127.0.0.1'
+        && callback.port && callback.pathname === '/auth/callback' && !callback.username && !callback.password) return url.href;
+  } catch { /* Other CLI output */ }
+  return '';
+}
+
 async function providerStatus() {
   const routes = [];
   const cfg = opencodeConfig(HOME);
@@ -256,11 +288,12 @@ async function providerStatus() {
 
 async function inspectSystem(ctx) {
   const keys = keyInventory(ctx.repo, ctx.envLookup);
-  const adapter = join(ctx.home, '.local/bin', WIN ? 'jev-acp.cmd' : 'jev-acp');
-  const adapterFile = statSync(adapter, { throwIfNoEntry: false });
-  const sheprd = {
-    installed: ctx.probe ? ctx.probe.sheprdInstalled() : sheprdInstalled(),
-    adapter: adapterFile?.isFile() && (WIN || (adapterFile.mode & 0o111)) ? adapter : '',
+  const ocBin = ctx.probe ? '' : findOpenCode();
+  const models = probeCli(ocBin, ['models', '--standalone'], 8000);
+  const desktop = {
+    installed: ctx.probe ? ctx.probe.desktopInstalled() : Boolean(desktopExecutable()),
+    peekaboo: !ctx.probe && process.platform === 'darwin' && Boolean(peekabooApp()),
+    ...desktopStatus(readJsonSafe(opencodeConfig(ctx.home)), ctx.repo),
   };
 
   const claudeBin = ctx.probe ? '' : findClaude();
@@ -300,14 +333,15 @@ async function inspectSystem(ctx) {
   };
 
   // OpenCode (OpenUncensored)
-  const ocBin = ctx.probe ? '' : findOpenCode();
   const ocCfg = opencodeConfig(ctx.home);
+  const result = await models;
+  desktop.sol = result.ok ? opencodeModels(result, ['openai']).includes('openai/gpt-6.2-sol') : null;
   const providers = configuredOpenCodeApiProviders(ocCfg, ctx.repo);
   const opencode = {
     installed: Boolean(ocBin),
     keySet: keys.some((key) => key.set && OPENCODE_KEYS.has(key.name)),
     providers: providers.map((id) => OPENCODE_API_PROVIDERS[id].name),
-    ready: Boolean(ocBin && providers.length),
+    ready: Boolean((ocBin || desktop.installed) && providers.length),
   };
 
   // GitHub CLI
@@ -323,7 +357,7 @@ async function inspectSystem(ctx) {
     meta: { repo: ctx.repo, platform: process.platform, arch: process.arch, node: process.version, steps: STEPS },
     keys,
     agents: { claude, codex, antigravity, opencode, github },
-    sheprd,
+    desktop,
     config: inspectConfig(ctx.repo, ctx.home, ocCfg, codexMcp),
     summary: buildConnectionSummary({ claude, codex, antigravity, opencode }),
     job: ctx.jobSnapshot(),
@@ -368,50 +402,22 @@ function openAppWindow(url) {
   } catch { return null; }
 }
 
-// Electron is fetched beside this script by npm ci on first run and when its version changes
-async function electronBin(dir = import.meta.dirname) {
-  const read = (p) => { try { return readFileSync(join(dir, p), 'utf8'); } catch { return ''; } };
-  const want = JSON.parse(read('package.json') || '{}').devDependencies?.electron;
-  const bin = () => { const p = read('node_modules/electron/path.txt') && join(dir, 'node_modules/electron/dist', read('node_modules/electron/path.txt')); return p && existsSync(p) ? p : null; };
-  if (!want) return null;
-  if (JSON.parse(read('node_modules/electron/package.json') || '{}').version === want && bin()) return bin();
-  console.log(`Fetching the installer window (Electron ${want}, about 120 MB, once)...`);
-  const ok = await new Promise((done) => {
-    const c = spawn(NPM[0], [...NPM.slice(1), 'ci', '--no-audit', '--no-fund'], { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
-    c.on('error', () => done(false));
-    c.on('exit', (code) => done(code === 0));
-  });
-  return ok ? bin() : null;
-}
-
-async function openElectron(url) {
-  const bin = await electronBin().catch(() => null);
-  if (!bin) return null;
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE; // set in some editor terminals, makes electron run as plain node
-  try {
-    const c = spawn(bin, [import.meta.dirname, `${url}&app=frameless`], { stdio: 'ignore', env });
-    c.on('error', () => {});
-    return c;
-  } catch { return null; }
-}
-
-function sheprdArgv(exe, plat = process.platform) {
+function desktopArgv(exe, plat = process.platform) {
   if (!exe) return null;
   return plat === 'darwin' ? ['open', [exe]] : [exe, []];
 }
 
-async function launchSheprd(exe) {
-  const argv = sheprdArgv(exe);
-  if (!argv) return { ok: false, error: 'Run the sheprd setup step first.' };
+async function launchDesktop(exe) {
+  const argv = desktopArgv(exe);
+  if (!argv) return { ok: false, error: 'Install the app first.' };
   const [bin, args] = argv;
   if (process.platform === 'darwin') {
     const { ok } = await probeCli(bin, args);
-    return ok ? { ok } : { ok, error: 'macOS could not open Sheprd.' };
+    return ok ? { ok } : { ok, error: 'macOS could not open the app.' };
   }
   return new Promise((done) => {
     const child = spawn(bin, args, { detached: true, stdio: 'ignore' });
-    child.once('error', () => done({ ok: false, error: 'Could not launch Sheprd.' }));
+    child.once('error', () => done({ ok: false, error: 'Could not launch OpenCode.' }));
     child.once('spawn', () => { child.unref(); done({ ok: true }); });
   });
 }
@@ -426,7 +432,7 @@ function createJobManager(ctx, broadcast) {
     id: current.id, kind: current.kind, label: current.label, running: current.running,
     ok: current.ok, authUrl: current.authUrl, deviceCode: current.deviceCode,
     needsInput: current.needsInput, totalSteps: current.totalSteps,
-    steps: current.steps, log: current.log.slice(-120),
+    steps: current.steps, log: current.log.slice(-120), reopen: Boolean(current.reopen),
   } : null;
 
   const pushLog = (text, captureAuth = false) => {
@@ -455,7 +461,7 @@ function createJobManager(ctx, broadcast) {
     broadcast('job', snapshot());
   };
 
-  const spawnStep = (argv, { env, cwd = ctx.repo, captureAuth = false } = {}) => new Promise((done) => {
+  const spawnStep = (argv, { env, cwd = ctx.repo, captureAuth = false, privateLogin = false } = {}) => new Promise((done) => {
     if (!current || current.cancelled) return done({ ok: false, code: -1 });
     const child = spawn(argv[0], argv.slice(1), {
       cwd, env: env ? { ...process.env, ...env } : process.env,
@@ -463,7 +469,16 @@ function createJobManager(ctx, broadcast) {
     });
     current.child = child;
     for (const input of [child.stdout, child.stderr]) {
-      if (captureAuth) {
+      if (privateLogin) {
+        // Never put OpenCode authorization links or CLI output into the job history.
+        createInterface({ input, crlfDelay: Infinity }).on('line', (line) => {
+          if (current?.child !== child || current.cancelled || current.authUrl) return;
+          const url = chatGPTAuthorization(line);
+          if (!url) return;
+          current.authUrl = url;
+          broadcast('job', snapshot());
+        });
+      } else if (captureAuth) {
         createInterface({ input, crlfDelay: Infinity }).on('line', (line) => pushLog(line, true));
         // A CLI can wait for a pasted code before ending the prompt line.
         input.on('data', (chunk) => {
@@ -477,16 +492,18 @@ function createJobManager(ctx, broadcast) {
     child.stdin.on('error', () => {});
     child.on('error', (e) => { pushLog(`error: ${e.message}`); done({ ok: false, code: -1 }); });
     child.on('close', (code) => {
-      if (current?.child === child) current.child = null;
+      if (current?.child === child) {
+        current.child = null;
+        if (privateLogin) current.authUrl = '';
+      }
       done({ ok: code === 0, code: code ?? -1 });
     });
   });
 
   const reloadOpencode = async () => {
-    const oc = findOpenCode();
-    if (!oc) return;
-    const r = runSync([oc, 'reload'], { timeout: 8000 });
-    if (r.ok) pushLog('reloaded OpenCode configuration');
+    const reloaded = await reloadIfRunning();
+    if (reloaded === true) pushLog('Reloaded OpenCode');
+    if (reloaded === false) current.reopen = true;
   };
 
   const start = (kind, label, fn, totalSteps = 0) => {
@@ -533,17 +550,32 @@ function createJobManager(ctx, broadcast) {
     runSetup({ dry = false, skip = [], only = [] } = {}) {
       const args = [join(ctx.repo, 'setup.mjs')];
       if (dry) args.push('--dry-run');
-      if ([...only, ...skip].some((s) => !STEPS.includes(s))) return { ok: false, error: 'Unknown setup step' };
+      const allowed = WIN ? [...STEPS, 'windows-mcp', 'backdesk'] : STEPS;
+      if ([...only, ...skip].some((s) => !allowed.includes(s))) return { ok: false, error: 'Unknown setup step' };
       if (only.length) args.push('--only', only.join(','));
       else if (skip.length) args.push('--skip', skip.join(','));
       const total = only.length || STEPS.filter((s) => !skip.includes(s)).length;
       return start('setup', dry ? 'Dry run' : 'Installing', async () => {
         const r = await spawnStep([process.execPath, ...args]);
-        if (!dry && !current.cancelled) await reloadOpencode();
+        if (!dry && !current.cancelled && current.steps.some(s => s.status === 'done' &&
+          ['opencode', 'oc-jev', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
         return r.ok;
       }, total);
     },
     runLogin(agent) {
+      if (agent === 'opencode-chatgpt') {
+        const bin = ctx.probe ? '' : findOpenCode();
+        if (!bin) return { ok: false, error: 'In OpenCode, connect OpenAI and choose Sign in with ChatGPT.' };
+        return start('login:opencode-chatgpt', 'OpenCode', async () => {
+          const login = await spawnStep([bin, 'auth', 'login', '--standalone', 'openai', '--method', 'chatgpt-token-sharing'], { privateLogin: true });
+          if (!login.ok || current.cancelled) {
+            pushLog('In OpenCode, connect OpenAI and choose Sign in with ChatGPT.');
+            return false;
+          }
+          await reloadOpencode();
+          return true;
+        });
+      }
       if (agent === 'github') {
         return start('login:github', 'GitHub sign-in', async () => {
           const gh = findGh();
@@ -635,8 +667,7 @@ function readJson(req) {
   });
 }
 
-// ?app= value -> class on <html>: 1 is a chromium app window, frameless the electron window that has no title bar
-export const appClass = (v) => ({ 1: 'app', frameless: 'app frameless' })[v] || '';
+export const appClass = (v) => v === '1' ? 'app' : '';
 
 function renderHtml(csrfToken, cls = '') {
   return `<!doctype html>
@@ -682,7 +713,7 @@ function renderHtml(csrfToken, cls = '') {
     font: 13px/1.2 var(--font); font-weight: 600; padding: 5px 11px; border-radius: 2px; min-height: 30px;
   }
   .mode-btn:hover { color: var(--text); }
-  .mode-btn.active { background: var(--inv-bg); color: var(--inv-fg); }
+  .mode-btn.active, button.mode-btn.active:hover:not(:disabled) { background: var(--inv-bg); color: var(--inv-fg); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, .btn {
     appearance: none; font: 13.5px/1.25 var(--font); font-weight: 600; cursor: pointer; text-decoration: none;
@@ -706,11 +737,6 @@ function renderHtml(csrfToken, cls = '') {
   .app .window { max-width: none; min-height: 100dvh; border: 0; border-radius: 0; display: flex; flex-direction: column; }
   .app #app-body { flex: 1; display: flex; flex-direction: column; }
   .app #app-body > * { flex: 1; }
-  /* frameless window: the top bar moves the window and holds its close button */
-  .frameless .topbar { -webkit-app-region: drag; user-select: none; }
-  .frameless .topbar button { -webkit-app-region: no-drag; }
-  #btn-close { display: none; font-size: 16px; line-height: 1; padding-inline: 10px; }
-  .frameless #btn-close { display: inline-flex; }
   .rail { background: var(--rail); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
   .step-tab {
     appearance: none; width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
@@ -731,6 +757,13 @@ function renderHtml(csrfToken, cls = '') {
   .pane-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding-top: 8px; }
 
   /* Advanced full-control layout */
+  .oc { display: grid; align-content: start; gap: 18px; padding: 26px; }
+  .oc .review-list { gap: 0; }
+  .oc .review-row { grid-template-columns: 155px minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--border); min-height: 54px; padding: 8px 0; }
+  .oc .review-row .btn, .oc .review-row button { justify-self: start; }
+  .oc .review-v { font-size: 14px; }
+  .oc h2 { font-size: 18px; }
+  .oc .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
   .adv { padding: 18px 22px 24px; display: grid; gap: 20px; }
   .adv-sec { display: grid; gap: 10px; }
   .list { display: grid; gap: 6px; padding: 0 2px; }
@@ -799,7 +832,10 @@ function renderHtml(csrfToken, cls = '') {
     .pane, .adv { padding: 14px 14px 18px; }
     .item { grid-template-columns: minmax(0, 1fr) auto; }
     .item-val { grid-column: 1 / -1; order: 3; }
-    .key-row, .review-row { grid-template-columns: 1fr; }
+    .key-row, .review-row, .oc .review-row { grid-template-columns: 1fr; }
+    .oc { padding: 14px; }
+    .brand { flex-wrap: wrap; }
+    .oc .review-row { gap: 7px; padding: 12px 0; }
   }
 </style>
 </head>
@@ -810,14 +846,15 @@ function renderHtml(csrfToken, cls = '') {
       <div class="brand">
         <h1>model-tools</h1>
         <div class="mode-switch" role="tablist" aria-label="Installer mode">
-          <button type="button" class="mode-btn active" id="mode-guided" role="tab" aria-selected="true">Guided</button>
+          <button type="button" class="mode-btn active" id="mode-desktop" role="tab" aria-selected="true">OpenCode</button>
+          <button type="button" class="mode-btn" id="mode-guided" role="tab" aria-selected="false">Guided</button>
           <button type="button" class="mode-btn" id="mode-advanced" role="tab" aria-selected="false">Advanced</button>
         </div>
       </div>
       <div class="row">
-        <button id="btn-open-sheprd" class="ghost" type="button" disabled>Open Sheprd</button>
+        <button id="btn-open-desktop" class="ghost" type="button" disabled>Launch OpenCode</button>
         <button id="btn-quit" class="ghost" type="button">Done</button>
-        <button id="btn-close" class="ghost" type="button" aria-label="Close window" title="Close">&#x2715;</button>
+
       </div>
     </header>
     <div id="app-body"></div>
@@ -832,10 +869,10 @@ const $ = (id) => document.getElementById(id);
 const WIZARD = [
   { id: 'github', nav: 'GitHub', title: 'Connect GitHub' },
   { id: 'claude', nav: 'Claude', title: 'Claude subscription' },
-  { id: 'codex', nav: 'OpenAI', title: 'ChatGPT subscription' },
+  { id: 'codex', nav: 'Codex', title: 'Codex sign-in' },
   { id: 'antigravity', nav: 'Google', title: 'Google account for Antigravity' },
   { id: 'keys', nav: 'API keys', title: 'Optional API keys' },
-  { id: 'install', nav: 'Install', title: 'Install model-tools and Sheprd' },
+  { id: 'install', nav: 'Install', title: 'Install model-tools and OpenCode' },
 ];
 
 const KEY_LABELS = {
@@ -851,7 +888,7 @@ const KEY_LABELS = {
 const API_PROVIDERS = ${JSON.stringify(Object.values(OPENCODE_API_PROVIDERS))};
 
 let state = null;
-let mode = 'guided';
+let mode = 'desktop';
 let stepIdx = 0;
 let drafts = {};
 let bulkDraft = '';
@@ -895,8 +932,8 @@ function stepDone(id) {
   if (id === 'install') {
     const job = state.job;
     return Boolean(job?.kind === 'setup' && job.totalSteps === state.meta.steps.length && !job.running && job.ok
-      && state.sheprd.installed && state.sheprd.adapter
-      && job.steps.some((s) => s.step === 'sheprd' && ['ok', 'done'].includes(s.status))
+      && state.desktop.installed && state.desktop.plugin && state.desktop.control && state.desktop.approval
+      && job.steps.some((s) => s.step === 'oc-desktop' && ['ok', 'done'].includes(s.status))
       && !job.steps.some((s) => ['needs', 'failed', 'would'].includes(s.status)));
   }
   return false;
@@ -1003,18 +1040,42 @@ function installGuide(agent) {
   return '<a class="btn" href="' + url + '" target="_blank" rel="noopener noreferrer">Install ' + name + '</a>';
 }
 
-function sheprdStatus() {
-  if (!state.sheprd.installed) return 'Desktop app not found';
-  return state.sheprd.adapter ? 'App and Jev adapter installed' : 'App installed · Jev adapter missing';
-}
-
-function renderSheprd() {
-  const { installed, adapter } = state.sheprd;
-  return '<div class="warn-note"><strong>Sheprd</strong> · ' + sheprdStatus() + '<br>'
-    + (!installed || !adapter ? 'Run the sheprd setup step. ' : '')
-    + 'Open a project in Sheprd. Run <code>jev --sheprd</code> in a new Herdr 2 terminal for Jev (Codex). '
-    + 'For iPhone access, pair the phone under <strong>Settings → Remote control</strong>.'
+function renderDesktop() {
+  const { installed, control, approval, plugin, peekaboo, sol } = state.desktop;
+  const mac = state.meta.platform === 'darwin';
+  const windows = state.meta.platform === 'win32';
+  const haveKey = keyInfo('TYPESAFE_API_KEY').set;
+  const ready = installed && control && approval && plugin;
+  const disabled = state.job?.running ? ' disabled' : '';
+  const button = (attr, text, style = '') => '<button type="button" class="' + style + '" ' + attr + disabled + '>' + esc(text) + '</button>';
+  const row = (name, value, action = '') => '<div class="review-row"><span class="review-k">' + esc(name) + '</span>'
+    + '<span class="review-v">' + esc(value) + '</span>' + action + '</div>';
+  const setup = button('data-sync="oc-desktop,opencode,oc-jev,computer-use"', ready ? 'Sync OpenCode' : 'Set up OpenCode', ready ? '' : 'primary');
+  const signin = installed && state.agents.opencode.installed && !sol
+    ? button('data-login="opencode-chatgpt"', 'Sign in with ChatGPT', ready ? 'primary' : '') : '';
+  const provider = sol ? 'GPT-6.2 Sol available' : signin ? 'GPT-6.2 Sol unavailable' : 'Connect OpenAI in OpenCode';
+  const tool = control || (mac ? 'Peekaboo' : windows ? 'Backdesk' : 'Wayland');
+  const switchTool = windows ? button('data-sync="' + (control === 'Windows-MCP' ? 'backdesk' : 'windows-mcp') + '"',
+    control === 'Windows-MCP' ? 'Use Backdesk' : 'Use Windows-MCP (foreground)') : '';
+  const routing = !plugin ? 'Not configured' : !haveKey ? 'Add a TypeSafe key' : sol ? 'Select GPT-6.2 Sol → jev' : 'Installed';
+  let h = '<main class="oc"><div class="foot"><h2>OpenCode Desktop</h2>' + setup + '</div>'
+    + '<div class="review-list">'
+    + row('Desktop app', installed ? 'Installed' : 'Not installed')
+    + row('OpenAI', provider, signin)
+    + row('Jev routing', routing)
+    + row(tool, control ? (approval ? 'Ask before use' : 'Review permissions') : 'Not configured',
+      peekaboo ? button('id="btn-peekaboo"', 'Open Peekaboo') : switchTool)
     + '</div>';
+  if (!haveKey) h += '<div class="field-group">' + renderKeyField(keyInfo('TYPESAFE_API_KEY')) + '<div class="row">' + button('id="btn-save-jev"', 'Save key') + '</div></div>';
+  h += renderAuthJob(state.job, '');
+  const job = state.job;
+  if (job?.reopen) h += '<div class="warn-note">Finish any system prompts, then reopen OpenCode.</div>';
+  const progress = renderProgressBlock(job);
+  h += job?.kind === 'setup' && !job.running && job.ok && job.steps.every(s => ['ok', 'done'].includes(s.status))
+    ? '<details><summary>Setup complete</summary>' + progress + '</details>' : progress;
+  if (state.job?.running && state.job.kind === 'setup') h += '<div class="row"><button type="button" id="btn-cancel-job">Cancel</button></div>';
+  return h + '<div class="foot"><a class="btn" href="https://opencode.ai/mobile" target="_blank" rel="noopener noreferrer">iPhone setup</a>'
+    + button('id="btn-recheck"', 'Refresh', 'ghost') + '</div></main>';
 }
 
 function renderKeyField(key) {
@@ -1074,7 +1135,7 @@ function renderGuided() {
     const job = state.job;
     const isSetup = job?.kind === 'setup';
     if (isSetup) {
-      body = (job.running ? '' : renderSheprd()) + renderProgressBlock(job);
+      body = renderProgressBlock(job);
     } else {
       const c = state.config;
       const mcp = [
@@ -1086,7 +1147,7 @@ function renderGuided() {
       const rows = [
         ['GitHub', a.github.loggedIn ? '@' + a.github.account : 'Not signed in', a.github.loggedIn],
         ['Claude subscription', accountStatus(a.claude), a.claude.subscription],
-        ['ChatGPT subscription', accountStatus(a.codex), a.codex.subscription],
+        ['Codex', accountStatus(a.codex), a.codex.subscription],
         ['Google account', accountStatus(a.antigravity), a.antigravity.subscription],
         ['OpenCode API providers', a.opencode.providers.join(', ') || 'No keys synced', a.opencode.ready],
         ['TypeSafe', keyInfo('TYPESAFE_API_KEY').set ? 'Key set' : 'Not set', keyInfo('TYPESAFE_API_KEY').set],
@@ -1096,7 +1157,7 @@ function renderGuided() {
       body = '<div class="review-list">' + rows.map(([k, v, ok]) =>
         '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v' + (ok ? ' ready' : '') + '">' + esc(v) + '</span></div>'
       ).join('') + '</div>';
-      body += renderSheprd();
+      body += '<button type="button" data-desktop>OpenCode setup</button>';
     }
     if (!isSetup || !job.running) body += renderRulesPreview();
   }
@@ -1104,11 +1165,11 @@ function renderGuided() {
   let leftFoot = stepIdx > 0 ? '<button type="button" id="btn-back"' + (busy ? ' disabled' : '') + '>Back</button>' : '<span></span>';
   let rightFoot = '';
   if (step.id === 'install') {
-    const ran = state.job?.kind === 'setup' && state.job.label !== 'Dry run';
+    const ran = state.job?.kind === 'setup' && state.job.label !== 'Dry run' && state.job.totalSteps === state.meta.steps.length;
     rightFoot = busy
       ? '<button type="button" id="btn-cancel-job">Cancel</button>'
       : '<button type="button" class="ghost" id="btn-dry">Dry run</button>'
-        + '<button type="button" class="primary" id="btn-ok">' + (ran ? 'Run again' : 'Install') + '</button>';
+        + '<button type="button" class="primary" id="btn-ok">' + (ran ? 'Run full setup' : 'Install all') + '</button>';
   } else if (step.id === 'keys') {
     rightFoot = '<button type="button" class="primary" id="btn-next"' + (busy ? ' disabled' : '') + '>Save and continue</button>';
   } else {
@@ -1130,7 +1191,7 @@ function renderAdvanced() {
 
   const accRows = [
     { id: 'github', name: 'GitHub', val: a.github.loggedIn ? ('@' + a.github.account) : (a.github.installed ? 'Not signed in' : 'gh not installed'), ready: a.github.loggedIn, btn: a.github.loggedIn ? 'Re-auth' : 'Sign in', dis: busy || !a.github.installed },
-    ...[['claude', 'Claude subscription'], ['codex', 'ChatGPT subscription'], ['antigravity', 'Google account']].map(([id, name]) => ({
+    ...[['claude', 'Claude subscription'], ['codex', 'Codex'], ['antigravity', 'Google account']].map(([id, name]) => ({
       id, name, val: accountStatus(a[id]), ready: a[id].subscription, btn: 'Sign in', dis: busy,
     })),
     { id: 'opencode', name: 'OpenCode API providers', val: a.opencode.providers.join(', ') || (a.opencode.keySet ? 'Key saved · sync pending' : 'No API keys'), ready: a.opencode.ready, btn: 'Sync', dis: busy || !a.opencode.keySet },
@@ -1149,7 +1210,7 @@ function renderAdvanced() {
   ];
   const ruleHave = c ? [c.rules.codexMd && 'Codex AGENTS.md', c.rules.pressureTest && 'pressure-test', c.rules.geminiMd && 'GEMINI.md', c.rules.agentsMd && 'OpenCode AGENTS.md'].filter(Boolean) : [];
   const hookParts = c ? [c.hooks.active.length ? c.hooks.active.join(', ') : 'none', c.hooks.lintRules && (c.hooks.lintRules + ' lint rules')].filter(Boolean) : [];
-  const permParts = c ? ['Codex: ' + (c.permissions.codex || 'default'), 'Antigravity: ' + (c.permissions.antigravity || 'default'), 'OpenCode: ' + (c.permissions.opencode || 'default')] : [];
+  const permParts = c ? ['Codex: ' + (c.permissions.codex || 'default'), 'Antigravity: ' + (c.permissions.antigravity || 'default'), 'OpenCode: ' + (c.permissions.opencode || 'default') + (state.desktop.approval ? ', ask for desktop' : '')] : [];
   const cfgRows = [
     { name: 'MCP servers', text: mcpParts.join(' · '), ready: Boolean(c?.mcp?.codex?.includes('jev') && c?.mcp?.antigravity?.includes('jev')), steps: 'mcp,agent-mcp' },
     { name: 'Rules', text: ruleHave.length ? ruleHave.join(', ') : 'Not synced', ready: ruleHave.length === 4, steps: 'codex-files,rules' },
@@ -1166,10 +1227,8 @@ function renderAdvanced() {
       + '<button type="button" data-login="' + esc(r.id) + '"' + (r.dis ? ' disabled' : '') + '>' + esc(r.btn) + '</button></div>'
     ).join('') + '</div>'
     + '<div class="row">' + installGuide('antigravity') + installGuide('opencode') + '</div>'
-    + '</section><section class="adv-sec"><div class="sec-head"><h2>Desktop app</h2>'
-    + '<button type="button" data-sync="sheprd"' + (busy ? ' disabled' : '') + '>'
-    + (state.sheprd.installed ? 'Sync Sheprd' : 'Install Sheprd') + '</button></div>'
-    + renderSheprd()
+    + '</section><section class="adv-sec"><div class="sec-head"><h2>Desktop</h2></div>'
+    + '<button type="button" data-desktop>OpenCode setup</button>'
     + '</section>';
 
   h += '<section class="adv-sec"><div class="sec-head"><h2>API keys</h2>'
@@ -1210,12 +1269,12 @@ function renderAdvanced() {
 
 function render() {
   if (!state) return;
-  $('btn-open-sheprd').disabled = !state.sheprd.installed || Boolean(state.job?.running);
-  $('mode-guided').classList.toggle('active', mode === 'guided');
-  $('mode-guided').setAttribute('aria-selected', String(mode === 'guided'));
-  $('mode-advanced').classList.toggle('active', mode === 'advanced');
-  $('mode-advanced').setAttribute('aria-selected', String(mode === 'advanced'));
-  $('app-body').innerHTML = mode === 'guided' ? renderGuided() : renderAdvanced();
+  $('btn-open-desktop').disabled = !state.desktop.installed || Boolean(state.job?.running);
+  for (const name of ['desktop', 'guided', 'advanced']) {
+    $('mode-' + name).classList.toggle('active', mode === name);
+    $('mode-' + name).setAttribute('aria-selected', String(mode === name));
+  }
+  $('app-body').innerHTML = mode === 'desktop' ? renderDesktop() : mode === 'guided' ? renderGuided() : renderAdvanced();
   bindDynamic();
 }
 
@@ -1251,6 +1310,24 @@ function runAdvancedSetup(dry) {
 }
 
 function bindDynamic() {
+  if ($('btn-recheck')) $('btn-recheck').onclick = async () => {
+    $('btn-recheck').disabled = true;
+    try { const s = await api('/api/state'); captureInputs(); state = s; }
+    catch (e) { toast(e.message); }
+    render();
+  };
+  if ($('btn-save-jev')) $('btn-save-jev').onclick = async () => {
+    captureInputs();
+    const key = drafts.TYPESAFE_API_KEY?.trim();
+    if (!key) return toast('Paste your TypeSafe key first.');
+    try {
+      const saved = await api('/api/keys', { keys: { TYPESAFE_API_KEY: key } });
+      state = saved.state;
+      delete drafts.TYPESAFE_API_KEY;
+      render();
+      toast(keyInfo('TYPESAFE_API_KEY').set ? 'TypeSafe key saved' : 'Check your TypeSafe key');
+    } catch (e) { toast(e.message); }
+  };
   if ($('btn-back')) $('btn-back').onclick = () => { captureInputs(); stepIdx = Math.max(0, stepIdx - 1); render(); };
   if ($('btn-skip')) $('btn-skip').onclick = () => { captureInputs(); stepIdx = Math.min(WIZARD.length - 1, stepIdx + 1); render(); };
   if ($('btn-next')) $('btn-next').onclick = async () => {
@@ -1284,20 +1361,20 @@ function bindDynamic() {
   };
 }
 
+$('mode-desktop').onclick = () => { captureInputs(); mode = 'desktop'; render(); };
 $('mode-guided').onclick = () => { captureInputs(); mode = 'guided'; render(); };
 $('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
-$('btn-open-sheprd').onclick = () => api('/api/open-sheprd', {}).then(() => toast('Opening Sheprd...')).catch((e) => toast(e.message));
-$('btn-close').onclick = () => window.close();
+$('btn-open-desktop').onclick = () => api('/api/open-desktop', {}).then(() => toast('Opening OpenCode…')).catch((e) => toast(e.message));
 $('btn-quit').onclick = async () => {
   try { await api('/api/quit', {}); } catch {}
-  if (document.documentElement.classList.contains('frameless')) return window.close();
   document.body.innerHTML = '<div class="shell-wrap"><div class="window"><div class="adv"><p>Installer stopped.</p></div></div></div>';
 };
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('input[data-key]')) {
     e.preventDefault();
-    if (mode === 'guided' && $('btn-next')) $('btn-next').click();
+    if (mode === 'desktop' && $('btn-save-jev')) $('btn-save-jev').click();
+    else if (mode === 'guided' && $('btn-next')) $('btn-next').click();
     else if (mode === 'advanced' && $('btn-adv-save')) $('btn-adv-save').click();
   }
 });
@@ -1306,6 +1383,7 @@ document.addEventListener('click', (e) => {
   // the app window has its own empty profile, so sign-in pages go to the default browser, where the person is signed in
   const ext = e.target.closest('a[target="_blank"]');
   if (ext) { e.preventDefault(); api('/api/open-url', { url: ext.href }).catch((err) => toast(err.message)); return; }
+  if (e.target.closest('button[data-desktop]')) return $('mode-desktop').click();
   const tab = e.target.closest('button[data-step]');
   if (tab && !state?.job?.running) {
     captureInputs();
@@ -1321,6 +1399,10 @@ document.addEventListener('click', (e) => {
   }
   const login = e.target.closest('button[data-login]');
   if (login) { api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message)); return; }
+  if (e.target.closest('#btn-peekaboo')) {
+    api('/api/open-peekaboo', {}).catch((err) => toast(err.message));
+    return;
+  }
   const sync = e.target.closest('button[data-sync]');
   if (sync) api('/api/setup', { dry: false, only: sync.dataset.sync.split(',') }).catch((err) => toast(err.message));
 });
@@ -1450,7 +1532,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
               const synced = new Set(configured.map((id) => OPENCODE_API_PROVIDERS[id].key));
               opencodeSynced = r.ok && !/^needs\s+opencode\b/m.test(r.stdout) && modelKeys.every((name) => synced.has(name));
               opencodePending = !opencodeSynced;
-              if (r.ok && configured.length) await probeCli(findOpenCode(), ['reload'], 8000);
+              if (r.ok && configured.length && !ctx.probe) await reloadIfRunning();
             }
             const state = await inspectSystem(ctx);
             broadcast('state', state);
@@ -1472,8 +1554,9 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           openBrowser(target);
           return json(res, 200, { ok: true });
         }
-        if (url.pathname === '/api/open-sheprd') {
-          const r = await launchSheprd(ctx.probe ? null : sheprdExecutable());
+        if (url.pathname === '/api/open-desktop' || url.pathname === '/api/open-peekaboo') {
+          const app = url.pathname === '/api/open-desktop' ? desktopExecutable() : process.platform === 'darwin' && peekabooApp();
+          const r = await launchDesktop(ctx.probe ? null : app);
           return json(res, r.ok ? 200 : 400, r);
         }
         if (url.pathname === '/api/job/input') {
@@ -1522,6 +1605,14 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
 // ---------- selftest ----------
 
 async function selftest() {
+  assert.ok(runningService('http://127.0.0.1:4096\n'));
+  assert.ok(runningService('running'));
+  assert.ok(!runningService('stopped'));
+  const auth = 'https://auth.openai.com/api/accounts/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A4111%2Fauth%2Fcallback';
+  assert.equal(chatGPTAuthorization('Open ' + auth), auth);
+  assert.equal(chatGPTAuthorization(auth.replace('openai.com', 'openai.com.example.org')), '');
+  assert.equal(chatGPTAuthorization(auth.replace('127.0.0.1', 'example.com')), '');
+  assert.equal(chatGPTAuthorization('https://auth.openai.com/other'), '');
   assert.equal(extractAuthUrl('\x1b[1mOpen https://github.com/login/device.\x1b[0m'), 'https://github.com/login/device');
   assert.equal(extractAuthUrl('no link here'), '');
   assert.equal(extractDeviceCode('! One-time code (4990-2DC4) copied to clipboard'), '4990-2DC4');
@@ -1547,7 +1638,7 @@ async function selftest() {
   assert.equal(parseAgyAuth('Not signed in', '', true).loggedIn, false);
   assert.deepEqual(parseGhAuth('', '  ✓ Logged in to github.com account octo (keyring)\n', true), { loggedIn: true, account: 'octo' });
   assert.deepEqual(parseGhAuth('Logged in to github.com as octo', '', true), { loggedIn: true, account: 'octo' });
-  assert.deepEqual(parseSetupLine('done    sheprd installed app'), { status: 'done', step: 'sheprd', message: 'installed app' });
+  assert.deepEqual(parseSetupLine('done    oc-desktop installed app'), { status: 'done', step: 'oc-desktop', message: 'installed app' });
   assert.equal(parseSetupLine('   continuation line'), null);
   assert.equal(isValidHost('127.0.0.1:4321', 4321), true);
   assert.equal(isValidHost('evil.example:4321', 4321), false);
@@ -1557,11 +1648,11 @@ async function selftest() {
   const { Script } = await import('node:vm');
   assert.doesNotThrow(() => new Script(renderHtml('fake-token', '').match(/<script>([\s\S]+)<\/script>/)[1]));
 
-  assert.equal(sheprdArgv(''), null);
-  const app = '/Applications/Sheprd.app';
-  assert.deepEqual(sheprdArgv(app, 'darwin'), ['open', [app]]);
-  for (const [plat, exe] of [['linux', '/opt/sheprd'], ['win32', 'C:/Program Files/sheprd.exe']]) {
-    assert.deepEqual(sheprdArgv(exe, plat), [exe, []]);
+  assert.equal(desktopArgv(''), null);
+  const app = '/Applications/OpenCode.app';
+  assert.deepEqual(desktopArgv(app, 'darwin'), ['open', [app]]);
+  for (const [plat, exe] of [['linux', '/opt/opencode-desktop'], ['win32', 'C:/Program Files/opencode-desktop.exe']]) {
+    assert.deepEqual(desktopArgv(exe, plat), [exe, []]);
   }
   const tmp = mkdtempSync(join(tmpdir(), 'inst-gui-'));
   try {
@@ -1572,8 +1663,8 @@ async function selftest() {
       mkdirSync(join(fakeRepo, d), { recursive: true });
       copyFileSync(join(REPO, d, '.env.example'), join(fakeRepo, d, '.env.example'));
     }
-    const adapter = join(fakeHome, '.local/bin', WIN ? 'jev-acp.cmd' : 'jev-acp');
-    const srv = createInstallerServer({ repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { sheprdInstalled: () => existsSync(adapter) } });
+    const fakeApp = join(fakeHome, '.local/bin', 'desktop');
+    const srv = createInstallerServer({ repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { desktopInstalled: () => existsSync(fakeApp) } });
     const { port, url } = await srv.listen(0);
     const base = `http://127.0.0.1:${port}`;
     try {
@@ -1589,9 +1680,9 @@ async function selftest() {
       assert.ok(setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Strict'));
       const cookie = setCookie.split(';')[0];
 
-      assert.equal(appClass('frameless'), 'app frameless');
+      assert.equal(appClass('1'), 'app');
       assert.equal(appClass('x"><script>'), '');
-      assert.ok((await (await fetch(`${base}/?app=frameless`, { headers: { Cookie: cookie } })).text()).includes('<html lang="en" class="app frameless">'));
+      assert.ok((await (await fetch(`${base}/?app=1`, { headers: { Cookie: cookie } })).text()).includes('<html lang="en" class="app">'));
 
       // HTML page contains CSRF token
       const html = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text();
@@ -1606,13 +1697,16 @@ async function selftest() {
         method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      assert.ok(html.includes('Open Sheprd') && html.includes('jev --sheprd') && html.includes('Settings → Remote control'));
-      assert.equal((await post('/api/open-sheprd', { exe: '/untrusted' })).status, 400);
+      assert.ok(html.includes('Launch OpenCode') && html.includes('iPhone setup') && html.includes('Set up OpenCode') && html.includes('oc-desktop,opencode,oc-jev,computer-use'));
+      assert.ok(html.includes('mode-desktop') && html.includes('Sign in with ChatGPT'));
+      assert.equal((await post('/api/login', { agent: 'opencode-chatgpt', exe: '/untrusted' })).status, 400);
+      assert.equal((await post('/api/open-desktop', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/setup', { only: ['removed-step'] })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
-      assert.deepEqual(initial.sheprd, { installed: false, adapter: '' });
+      assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null });
+      assert.equal((await post('/api/open-peekaboo', { exe: '/untrusted' })).status, 400);
       mkdirSync(join(fakeHome, '.local/bin'), { recursive: true });
-      writeFileSync(adapter, '', { mode: 0o755 });
+      writeFileSync(fakeApp, '', { mode: 0o755 });
 
       // Save individual + bulk keys, verify 0600 and zero secret echo
       const saveRes = await fetch(`${base}/api/keys`, {
@@ -1624,7 +1718,7 @@ async function selftest() {
       const saveText = await saveRes.text();
       assert.ok(!saveText.includes('ts-secret-123') && !saveText.includes('ou-secret-456'), 'secrets must never be echoed');
       const saved = JSON.parse(saveText);
-      assert.deepEqual(saved.state.sheprd, { installed: true, adapter });
+      assert.deepEqual(saved.state.desktop, { ...initial.desktop, installed: true });
       assert.deepEqual(saved.state.summary, { localReady: 0, total: 4 });
       assert.deepEqual(saved.added.sort(), ['OPENUNCENSORED_API_KEY', 'TYPESAFE_API_KEY']);
       assert.deepEqual(saved.bad, ['OPENAI_API_KEY']);
@@ -1677,10 +1771,9 @@ if (direct) {
     const stop = () => srv.close().then(() => process.exit(0));
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    // electron window, else a chromium app window, else a browser tab
-    const tries = [() => openElectron(url), async () => openAppWindow(url)];
+    const tries = [openAppWindow];
     const openWindow = async () => {
-      while (tries.length) { const win = await tries.shift()(); if (win) return watch(win); }
+      while (tries.length) { const win = tries.shift()(url); if (win) return watch(win); }
       openBrowser(url);
     };
     const watch = (win) => {
