@@ -2,10 +2,10 @@
 // node setup.mjs [--dry-run] [--only a,b] [--skip a,b]   |   node setup.mjs --selftest
 // Idempotent setup for Windows, macOS and Linux. No dependencies. Never logs in, never asks for or prints a key,
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
-import { homedir, tmpdir, platform as osPlatform, arch as osArch } from 'node:os';
+import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -22,46 +22,17 @@ export { findCodex };
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'codeg', 'codeg-config', 'tmux', 'screenlive', 'codeg-hub', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'deskfleet', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'design', 'routing', 'lint-check', 'update'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 // each sha256 is the digest GitHub reports for the release asset
-const CODEG = { tag: 'v0.55.0', base: 'https://github.com/spacering-net/codeg/releases/download/v0.55.0/', files: {
-  'codeg_0.55.0_x64-setup.exe': '3114436b5b85d59e5507c6b67e98c6f0db2ba919895671979da4abc3d023fe2f',
-  'codeg_0.55.0_arm64-setup.exe': '1a5f55c63ef84993902c0c77d04128ec20d2582a9990e3a527a9a12cabf08367',
-  'codeg_0.55.0_aarch64.dmg': '115eebe8ac244de02740d84f00c715624354ed271299f3ac6f7107c5e9abe5b0',
-  'codeg_0.55.0_x64.dmg': '09a9cab80b42d91ca3c1dde50db492d6ac72b9e641cb9a13ec910986a3dd1fd1',
-  'codeg_0.55.0_amd64.AppImage': '900d310c4ca2b2660c91cc3387987fdeb722752fcc837a3cbbac1269406d7c04',
-  'codeg-server-darwin-arm64.tar.gz': 'a73bb460edd4bee26f34899e039d35a9b6e7aa7b3c60b7e493d75bd4f8bb3294',
-  'codeg-server-darwin-x64.tar.gz': '1dfde21b84ede402a1a21163fa19edca040b08f142e24ced56416f9771455996',
-  'codeg-server-linux-arm64.tar.gz': '5a892e971a5b1cad9baaa36d0273bacba767dde406280712c6bd23abbc0ae6c5',
-  'codeg-server-linux-x64.tar.gz': '195a4732b6c8b2c802627c176e9ffa845613fdd3ac1f409b7f58be18f100fb57',
-  'codeg-server-windows-x64.zip': 'b298022ba142cbe0e86ed167e3bc17778a04f514088a4e08f1bd114991cb6936',
+const DESKFLEET = { base: 'https://github.com/yet-another-ai/deskfleet/releases/download/v0.35.0/', files: {
+  'win32-x64': ['deskfleet-0.35.0-win-x64.exe', '2500a59fae4b39741013146c0d07e9337bbc1e0100309a0e21c750ac48160f67'],
+  'darwin-arm64': ['deskfleet-0.35.0-mac-arm64.zip', '06416dd052bf707df69c1be9c3b81900a3895c540fff9ceabd31e4b4958bb2b6'],
+  'darwin-x64': ['deskfleet-0.35.0-mac-x64.zip', '2d72ff8a6c86c5c8a1e9fccd8efe3e97addaaefceabee978f5e4f0a8fe0236c5'],
+  'linux-x64': ['deskfleet-0.35.0-linux-x86_64.AppImage', 'f7bd9f702602600a2bc20e276ccf776761769e96e5badf17fab42b67c18283c7'],
+  'linux-arm64': ['deskfleet-0.35.0-linux-arm64.AppImage', '82caf030d643406abc687b967ec7298d6cd49abc1d7418d032a6a6c5adbf9562'],
 } };
-// codeg updates itself, so a desktop may be one release behind or ahead of the pin above; codeg-config runs the server
-// of the release that last opened the database, and only a release pinned here or above
-const CODEG_OLD = { '0.54.0': {
-  'codeg-server-darwin-arm64.tar.gz': '5d536b9a21b946652a806faa1ab42023a1a92a64dff1ee66cb66017e98f0b4de',
-  'codeg-server-darwin-x64.tar.gz': 'a6929f2ea83cbc6489e14fb91b62382a4f93ebb6ceb7521f01cb38ebcaf88a8c',
-  'codeg-server-linux-arm64.tar.gz': 'bb46a688b9d728420827706c0fc47a967550d298f62cfe8b23571490c714ef07',
-  'codeg-server-linux-x64.tar.gz': '1e62757e233a7e3fc3e0bc8e52e5f3359b00cbbb121aaf7cf7322df7aa0e3cd9',
-  'codeg-server-windows-x64.zip': '5ec59bbacb8fec70a0e9cbf52cc5d1403a9ff1df33e2448369c504e092a32186',
-} };
-const CODEG_VER = CODEG.tag.slice(1);
-const SERVER = { 'win32-x64': 'windows-x64.zip', 'darwin-arm64': 'darwin-arm64.tar.gz', 'darwin-x64': 'darwin-x64.tar.gz', 'linux-x64': 'linux-x64.tar.gz', 'linux-arm64': 'linux-arm64.tar.gz' };
-// no gemini install: google ended gemini cli for personal accounts, antigravity replaces it; AGENT_ORDER still puts all four at top
-const AGENTS = ['codex', 'antigravity', 'open_code'];
-const AGENT_ORDER = ['codex', 'antigravity', 'gemini', 'open_code'];
-const CT = ['enabled', 'launch_enabled', 'clipboard_enabled', 'screen_enabled'];
-const BT = ['enabled', 'eval_enabled'];
-const CA = ['automations_enabled', 'work_tasks_enabled'];
-const DELEGATION_DEFAULTS = {
-  codex: { model_id: MODELS.medium, config_values: { reasoning_effort: 'medium' } },
-  gemini: { mode_id: 'yolo' },
-  antigravity: { config_values: { mode: 'auto' } },
-};
-const BG_SRC = join(REPO, 'installer/codeg-background.jpg');
-const CLICKS = 'in Codeg, Settings > Agents: install and enable Codex, Google Antigravity (Permission mode: Turbo) and OpenCode. For an existing Claude subscription, install and enable Claude Code with Official Subscription. Enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
 const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
@@ -93,7 +64,6 @@ const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', 
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
   'deepseek-v4.1-flash-1214-uncensored': { name: 'DeepSeek V4.1 Flash 1214 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
-const ASSET = { 'win32-x64': 'codeg_0.55.0_x64-setup.exe', 'win32-arm64': 'codeg_0.55.0_arm64-setup.exe', 'darwin-arm64': 'codeg_0.55.0_aarch64.dmg', 'darwin-x64': 'codeg_0.55.0_x64.dmg', 'linux-x64': 'codeg_0.55.0_amd64.AppImage' };
 
 // ---------- pure helpers (selftested) ----------
 
@@ -110,18 +80,23 @@ export function parseArgs(argv) {
     else if (k === '--skip') o.skip = list(val());
     else return { error: `unknown argument ${argv[i]}` };
   }
+  // A previous updater can finish a full sync or a startup sync after pulling this revision.
+  if (['codex-files,rules,permissions,routing,opencode,codeg-hub', 'opencode,codeg-hub'].includes([...(o.only ?? [])].join(','))) {
+    o.only.delete('codeg-hub');
+    o.only.add('update');
+  }
   const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'freefall'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // .cmd: % must be doubled; a path cannot hold a quote on Windows
 export const launcher = (plat, script) => plat === 'win32' ? `@node "${script.replace(/%/g, '%%')}" %*\r\n` : `#!/bin/sh\nexec node ${shq(script)} "$@"\n`;
-export const codegAsset = (plat, arch) => {
-  if (plat === 'linux' && arch === 'arm64') return { needs: `download codeg_${CODEG_VER}_arm64.deb (or codeg-${CODEG_VER}-1.aarch64.rpm) from ${CODEG.base}` };
-  const name = ASSET[`${plat}-${arch}`];
-  return name ? { name, url: CODEG.base + name, sha256: CODEG.files[name] } : null;
-};
-export const freefallAsset = (plat, arch) => { const f = FREEFALL.files[`${plat}-${arch}`]; return f ? { name: f[0], url: FREEFALL.base + f[0], sha256: f[1] } : null; };
+function releaseAsset(release, plat, arch) {
+  const f = release.files[`${plat}-${arch}`];
+  return f ? { name: f[0], url: release.base + f[0], sha256: f[1] } : null;
+}
+export const deskfleetAsset = (plat, arch) => releaseAsset(DESKFLEET, plat, arch);
+export const freefallAsset = (plat, arch) => releaseAsset(FREEFALL, plat, arch);
 export const freefallToml = () => `# written once by model-tools setup.mjs (step freefall); setup never rewrites it
 provider = "gemini:gemini-3.1-flash-lite"
 # each risk check sends the current screen frame to api.typesafe.ai; "local" keeps the checks on this machine
@@ -147,48 +122,6 @@ export const newer = (a, b) => { // is version a newer than b
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
   return false;
 };
-// the server of release ver; null = none for this platform, or ver is not pinned
-export const codegServerAsset = (plat, arch, ver = CODEG_VER) => {
-  const s = SERVER[`${plat}-${arch}`], name = s && `codeg-server-${s}`;
-  const sha256 = name && (ver === CODEG_VER ? CODEG.files : CODEG_OLD[ver])?.[name];
-  return sha256 ? { name, url: `${CODEG.base.replace(CODEG.tag, `v${ver}`)}${name}`, sha256 } : null;
-};
-// where the desktop app keeps its data (CODEG_DATA_DIR moves it for app and server alike)
-export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(env.CODEG_DATA_DIR)
-  : plat === 'win32' ? join(env.APPDATA || join(home, 'AppData/Roaming'), 'app.codeg')
-  : plat === 'darwin' ? join(home, 'Library/Application Support/app.codeg')
-  : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
-// snap: null (no database) or { version, agents, order, ct, bt, ca, delegation, delegationDefaults, web, bgImg }; web is only read:
-// codeg keeps appearance in its window's localStorage and rewrites the database copy from it at every launch, so nothing set there holds.
-// fresh = nothing stored and no agent switched off: only then are unused agents switched off.
-// sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
-export function codegPlan(snap, sys = {}, { claude = false } = {}) {
-  const s = snap ?? { agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, bgImg: false };
-  const agents = claude ? [...AGENTS, 'claude_code'] : AGENTS;
-  const order = claude ? [...AGENT_ORDER, 'claude_code'] : AGENT_ORDER;
-  const fresh = !s.ct.length && !Object.values(s.agents).some((a) => !a.on);
-  const bypass = !['1', 'true'].includes(String(s.agents.antigravity?.env?.AGY_DANGEROUSLY_SKIP_PERMISSIONS ?? '').trim().toLowerCase());
-  const reorder = !order.every((a, i) => s.order?.[i] === a);
-  const bt = BT.filter((k) => !(s.bt ?? []).includes(k));
-  const ca = CA.filter((k) => !(s.ca ?? []).includes(k));
-  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length;
-  const bgImg = !s.bgImg && existsSync(BG_SRC);
-  const p = { agents, order, fresh, install: agents.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: agents.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass, reorder, bt, ca, delegation, bgImg };
-  const dbWork = fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass || p.reorder || p.bt.length || p.ca.length || p.delegation);
-  return { ...p, dbWork, work: dbWork || bgImg };
-}
-const what = (p) => [
-  p.install.length && `install ${p.install.join(', ')}`,
-  p.enable.length && `enable ${p.enable.join(', ')}`,
-  p.fresh && 'switch the other agents off',
-  p.reorder && `order agents (${p.order.join(', ')})`,
-  p.bypass && 'antigravity: Turbo (--dangerously-skip-permissions)',
-  p.ct.length && `computer use: ${p.ct.join(', ')}`,
-  p.bt.length && `browser tools: ${p.bt.join(', ')}`,
-  p.ca.length && `chat authoring: ${p.ca.join(', ')}`,
-  p.delegation && 'multi-agent collaboration',
-  p.bgImg && 'workspace background image',
-].filter(Boolean).join('; ');
 // our block in an agent rules file; text outside it is never touched. null = start marker without end.
 export function putBlock(text, body) {
   const blk = `${BLOCK[0]}\n${body.trim()}\n${BLOCK[1]}`, a = text.indexOf(BLOCK[0]), b = text.indexOf(BLOCK[1], a);
@@ -294,16 +227,6 @@ export function claudeAuth(bin = findClaude()) {
   const status = bin && run([bin, 'auth', 'status', '--json'], { timeout: 10000 });
   return parseClaudeAuth(status?.stdout, status?.ok);
 }
-export function codegClaudeSubscription(agent, auth, env = process.env) {
-  if (!auth?.loggedIn || auth.method !== 'Claude' || agent?.modelProviderId != null || agent?.model_provider_id != null) return false;
-  const overrides = agent?.env ?? {};
-  const value = (name) => String(overrides[name] ?? env[name] ?? '').trim();
-  // Codeg can override the terminal's auth mode or use a separate Claude configuration directory.
-  if (value('CLAUDE_CONFIG_DIR') !== (env.CLAUDE_CONFIG_DIR ?? '')) return false;
-  if (['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'].some(value)) return false;
-  if (['OPENAI_BASE_URL', 'OPENAI_API_KEY', 'API_BASE_URL'].some((name) => String(overrides[name] ?? '').trim())) return false;
-  return !['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((name) => /^(1|true)$/i.test(value(name)));
-}
 function codexServers(bin) {
   const r = run([bin, 'mcp', 'list', '--json'], { timeout: 60000 });
   if (!r.ok) throw new Error('Cannot read Codex MCP configuration. Run codex mcp list to diagnose.');
@@ -312,7 +235,6 @@ function codexServers(bin) {
 const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
 const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
 const keySet = (n) => !!(process.env[n] || fileKey(n) || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // edit a JSON file in place: fn(doc) changes it and returns notes for what it left alone. not plain JSON = needs, untouched
 function editJson(file, hint, fn) {
   let doc = {};
@@ -468,181 +390,109 @@ async function tmux() {
   return r.ok && which('tmux', bins) ? ['done', 'installed tmux'] : ['needs', `${r.err || 'tmux not found afterwards'}; by hand: ${by}`];
 }
 
-export const codegInstalled = () => {
-  if (WIN) return existsSync(join(process.env.LOCALAPPDATA ?? '', 'codeg/codeg.exe'));
-  if (process.platform === 'darwin') return ['/Applications', join(HOME, 'Applications')].some((d) => existsSync(d) && readdirSync(d).some((n) => /^codeg\.app$/i.test(n)));
-  return existsSync(join(HOME, '.local/bin/codeg')) || !!which('codeg');
-};
-// codeg-cli ships beside the app and reaches PATH only through Settings > System > Command-line access; the AppImage copies it to <data>/cli/bin
-export const codegCliDirs = (plat, env, home, data) => [join(data, 'cli/bin'),
-  ...(plat === 'win32' ? [join(env.LOCALAPPDATA ?? '', 'codeg/bin')] : []),
-  ...(plat === 'darwin' ? ['/Applications', join(home, 'Applications')].map((d) => join(d, 'codeg.app/Contents/MacOS')) : [])];
-export const codegCli = (data = codegDataDir(process.platform, process.env, HOME)) => which('codeg-cli', codegCliDirs(process.platform, process.env, HOME, data));
+function deskfleetPaths(plat, env, home) {
+  if (plat === 'darwin') return ['/Applications', join(home, 'Applications')].map((dir) => join(dir, 'deskfleet.app'));
+  if (plat === 'win32') {
+    // NSIS strips the slash from the scoped package name @deskfleet/desktop.
+    const programs = join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'Programs');
+    return [join(programs, '@deskfleetdesktop/deskfleet.exe'), join(programs, 'DeskFleet/deskfleet.exe')];
+  }
+  return [join(home, '.local/bin/deskfleet.AppImage'), '/usr/bin/deskfleet', '/usr/local/bin/deskfleet'];
+}
 
-async function codeg() {
-  if (codegInstalled()) return ['ok', 'installed (it updates itself)'];
-  const a = codegAsset(process.platform, process.arch);
-  if (!a) return ['skipped', `no codeg build for ${process.platform}-${process.arch}`];
-  if (a.needs) return ['needs', a.needs];
-  if (DRY) return ['would', `download ${a.name}, verify sha256, install for this user`];
-  const tmp = mkdtempSync(join(tmpdir(), 'codeg-'));
+export function deskfleetExecutable() {
+  return deskfleetPaths(process.platform, process.env, HOME).find((path) => {
+    const bin = process.platform === 'darwin' ? join(path, 'Contents/MacOS/deskfleet') : path;
+    try { accessSync(bin, constants.X_OK); return statSync(bin).isFile(); } catch { return false; }
+  });
+}
+export const deskfleetInstalled = () => !!deskfleetExecutable();
+
+async function installDeskfleet(a) {
+  const tmp = mkdtempSync(join(tmpdir(), 'deskfleet-'));
   const file = join(tmp, a.name);
   try {
     const bad = await fetchChecked(a, file);
     if (bad) return ['failed', bad];
     if (WIN) {
       const r = run([file, '/S'], { timeout: 300000 });
-      return r.ok && codegInstalled() ? ['done', 'installed codeg'] : ['failed', `installer: ${r.err || 'codeg.exe not found afterwards'}`];
+      if (!r.ok) return ['failed', `DeskFleet installer: ${r.err}`];
+    } else if (process.platform === 'darwin') {
+      const [systemApp, userApp] = deskfleetPaths('darwin', process.env, HOME);
+      let dest = systemApp;
+      try { accessSync(dirname(dest), constants.W_OK); } catch { dest = userApp; }
+      mkdirSync(dirname(dest), { recursive: true });
+      // Stage on the destination volume so a failed extraction never leaves a partial app.
+      const stage = mkdtempSync(join(dirname(dest), '.deskfleet-'));
+      try {
+        const unpack = run(['/usr/bin/ditto', '-x', '-k', file, stage], { timeout: 300000 });
+        if (!unpack.ok) return ['failed', `ditto: ${unpack.err}`];
+        const app = join(stage, 'deskfleet.app');
+        accessSync(join(app, 'Contents/MacOS/deskfleet'), constants.X_OK);
+        if (existsSync(dest)) return ['failed', `existing bundle left untouched: ${dest}`];
+        renameSync(app, dest);
+      } finally { rmSync(stage, { recursive: true, force: true }); }
+    } else {
+      const [dest] = deskfleetPaths('linux', process.env, HOME);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(file, dest, constants.COPYFILE_EXCL);
+      chmodSync(dest, 0o755);
+      const apps = join(process.env.XDG_DATA_HOME || join(HOME, '.local/share'), 'applications');
+      mkdirSync(apps, { recursive: true });
+      const entry = join(apps, 'io.github.yet_another_ai.deskfleet.desktop');
+      if (!existsSync(entry)) writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=DeskFleet\nExec="${dest}"\nTerminal=false\nCategories=Development;\n`, { flag: 'wx' });
     }
-    if (process.platform === 'darwin') return macInstall(file, tmp);
-    const dest = join(HOME, '.local/bin/codeg');
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(file, dest); chmodSync(dest, 0o755);
-    const apps = join(HOME, '.local/share/applications');
-    mkdirSync(apps, { recursive: true });
-    writeFileSync(join(apps, 'codeg.desktop'), `[Desktop Entry]\nType=Application\nName=Codeg\nExec="${dest}" %U\nTerminal=false\nCategories=Development;\n`);
-    return ['done', `installed ${dest} and a .desktop entry (needs FUSE to run the AppImage)`];
-  } catch (e) { return ['failed', `codeg: ${e.message}`]; }
-  finally { rmSync(tmp, { recursive: true, force: true }); }
+    const installed = deskfleetExecutable();
+    return installed ? ['done', `installed ${installed}${process.platform === 'linux' ? ' (AppImage requires FUSE)' : ''}`] : ['failed', 'DeskFleet executable not found after installation'];
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// what Codeg's database says (read only, one file): agents, order, tool/delegation/appearance flags, version
-export async function codegSnap(dir) {
-  const file = join(dir, 'codeg.db');
-  if (!existsSync(file)) return null;
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(file, { readOnly: true });
+// First desktop profile only. DeskFleet owns subsequent edits and additional team registrations.
+function seedDeskfleet(dir, agents) {
+  const config = join(dir, 'machine/agent-providers.json');
+  if (existsSync(config) || existsSync(join(dir, 'machine-registrations.json'))) return ['ok', 'existing DeskFleet profile left intact'];
+  mkdirSync(dirname(config), { recursive: true, mode: 0o700 });
+  const providers = agents.filter((a) => a.binaryPath).map((agent) => ({ ...agent, env: {} }));
+  const stage = mkdtempSync(join(dirname(config), '.agents-'));
   try {
-    const snap = { version: null, agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, web: {}, bgImg: existsSync(join(dir, 'backgrounds/background.img')) };
-    for (const r of db.prepare('select * from agent_setting order by sort_order, id').all()) {
-      let env = {};
-      try { const p = r.env_json && JSON.parse(r.env_json); if (isObj(p)) env = p; } catch {}
-      const slug = JSON.parse(r.agent_type);
-      snap.agents[slug] = { on: !!r.enabled, ver: r.installed_version, env, modelProviderId: r.model_provider_id ?? null };
-      snap.order.push(slug);
-    }
-    const q = "select key k, value v from app_metadata where deleted_at is null and (key in ('app_version','appearance_web_settings','delegation.enabled','delegation.agent_defaults') or key like 'computer\\_tools.%' escape '\\' or key like 'browser\\_tools.%' escape '\\' or key like 'chat\\_authoring.%' escape '\\')";
-    for (const r of db.prepare(q).all()) {
-      if (r.k === 'app_version') snap.version = r.v;
-      else if (r.k === 'delegation.enabled') snap.delegation = r.v === 'true';
-      else if (r.k === 'delegation.agent_defaults') { try { const d = JSON.parse(r.v); if (isObj(d)) snap.delegationDefaults = d; } catch { /* malformed metadata treated as unset */ } }
-      else if (r.k === 'appearance_web_settings') { try { const w = JSON.parse(r.v); if (isObj(w)) snap.web = w; } catch {} }
-      else if (r.k.startsWith('computer_tools.')) snap.ct.push(r.k.slice('computer_tools.'.length));
-      else if (r.k.startsWith('browser_tools.') && r.v === 'true') snap.bt.push(r.k.slice('browser_tools.'.length));
-      else if (r.k.startsWith('chat_authoring.') && r.v === 'true') snap.ca.push(r.k.slice('chat_authoring.'.length));
-    }
-    return snap;
-  } finally { db.close(); }
+    const tmp = join(stage, 'providers.json');
+    writeFileSync(tmp, JSON.stringify({ providers }, null, 2) + '\n', { mode: 0o600 });
+    try { linkSync(tmp, config); }
+    catch (e) { if (e.code === 'EEXIST') return ['ok', 'existing DeskFleet profile left intact']; throw e; }
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+  return ['done', 'prepared local agents: ' + providers.map((a) => a.name).join(', ')];
 }
 
-// run fn(api) against a private codeg-server on dir, the way codeg-cli --standalone starts one; stopped by closing its stdin
-async function withServer(bin, dir, fn) {
-  const token = randomBytes(32).toString('hex');
-  const child = spawn(bin, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'], env: { ...process.env, CODEG_DATA_DIR: dir, CODEG_HOST: '127.0.0.1', CODEG_PORT: '0', CODEG_TOKEN: token, CODEG_BRIDGE_PORTS: 'off', CODEG_REQUIRE_EXCLUSIVE_DATA_DIR: '1', CODEG_EXIT_ON_STDIN_EOF: '1', CODEG_LOG: 'info' } });
-  let log = '', spawnErr;
-  child.stderr.on('data', (d) => { log = (log + d).slice(-100000); });
-  child.on('error', (e) => { spawnErr = e; });
-  child.stdin.on('error', () => {});
-  const gone = new Promise((r) => child.once('close', r));
-  try {
-    let port;
-    for (const t0 = Date.now(); !port; await sleep(200)) {
-      if (spawnErr) throw new Error(`cannot start ${bin}: ${spawnErr.message}`);
-      if (child.exitCode !== null) throw Object.assign(new Error(`codeg-server ended at startup (exit ${child.exitCode}): ${tail(log.replace(/\x1b\[[0-9;]*m/g, ''))}`), { busy: child.exitCode === 75 });
-      if (Date.now() - t0 > 90000) throw new Error('codeg-server did not come up within 90 s');
-      port = log.replace(/\x1b\[[0-9;]*m/g, '').match(/http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
-    }
-    return await fn(async (route, body = {}) => {
-      const r = await fetch(`http://127.0.0.1:${port}/api/${route}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120000) });
-      const t = await r.text();
-      if (!r.ok) throw new Error(`${route}: HTTP ${r.status} ${tail(t)}`);
-      return t ? JSON.parse(t) : null;
-    });
-  } finally {
-    child.stdin.end();
-    let t;
-    if (await Promise.race([gone.then(() => 0), new Promise((r) => { t = setTimeout(() => r(1), 30000).unref(); })])) { child.kill(); await gone; }
-    clearTimeout(t);
+function deskfleetAgents() {
+  const base = WIN ? process.env.APPDATA || join(HOME, 'AppData/Roaming')
+    : process.platform === 'darwin' ? join(HOME, 'Library/Application Support') : process.env.XDG_CONFIG_HOME || join(HOME, '.config');
+  const local = join(HOME, '.local/bin');
+  const agents = [
+    { id: 'jev-codex', name: 'Jev (Codex)', template: 'acp', binaryPath: join(local, WIN ? 'jev-acp.cmd' : 'jev-acp') },
+    { id: 'codex', name: 'Codex', template: 'codex', binaryPath: findCodex() },
+    { id: 'claude-code', name: 'Claude Code', template: 'claude-code', binaryPath: findClaude() },
+    { id: 'antigravity', name: 'Antigravity', template: 'antigravity', binaryPath: which('agy', [local, join(HOME, 'AppData/Local/agy/bin')]) },
+  ];
+  const oc = which('opencode', [join(HOME, '.opencode/bin'), local, '/opt/homebrew/bin', '/usr/local/bin']);
+  if (oc) {
+    const file = join(local, WIN ? 'opencode-acp.cmd' : 'opencode-acp');
+    const script = WIN ? '@setlocal DisableDelayedExpansion\r\n@"' + oc.replaceAll('%', '%%') + '" acp\r\n' : '#!/bin/sh\nexec ' + shq(oc) + ' acp\n';
+    if (!existsSync(file)) writeFileSync(file, script, { flag: 'wx', mode: 0o755 });
+    if (lstatSync(file).isFile() && readFileSync(file, 'utf8') === script) agents.push({ id: 'opencode', name: 'OpenCode', template: 'acp', binaryPath: file });
   }
+  return seedDeskfleet(join(base, 'deskfleet/daemon'), agents);
 }
 
-// configure agents, computer/browser/authoring/delegation switches and background on Codeg
-async function codegConfig() {
-  const dir = codegDataDir(process.platform, process.env, HOME);
-  let snap;
-  try { snap = await codegSnap(dir); } catch (e) { return ['skipped', `cannot read ${dir}/codeg.db: ${e.message} (reading it needs Node 22.5+)`]; }
-  const sys = { codex: npmVer('@zed-industries/codex-acp'), antigravity: which('agy', WIN ? [join(HOME, 'AppData/Local/agy/bin')] : []), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
-  const claude = codegClaudeSubscription(snap?.agents.claude_code, claudeAuth());
-  const plan = codegPlan(snap, sys, { claude });
-  const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
-  // codeg has no route that writes appearance into its window, so the switch stays a click
-  const bg = snap?.web?.['codeg-workspace-bg-enabled'] === '1' ? '' : '; the background image shows once switched on: Settings > Appearance > Workspace background > Enable background image';
-  if (!plan.work) return ['ok', `agents, bypass, tools, delegation and background image already set${bg}${mac}`];
-  const todo = what(plan);
-  if (!plan.dbWork) {
-    if (DRY) return ['would', `copy ${BG_SRC} to ${join(dir, 'backgrounds/background.img')}`];
-    mkdirSync(join(dir, 'backgrounds'), { recursive: true });
-    copyFileSync(BG_SRC, join(dir, 'backgrounds/background.img'));
-    return ['done', `${todo}${bg}`];
-  }
-  if (!codegServerAsset(process.platform, process.arch)) return ['needs', `no codeg-server for ${process.platform}-${process.arch}; by hand: ${CLICKS}${mac}`];
-  const a = codegServerAsset(process.platform, process.arch, snap ? snap.version : CODEG_VER);
-  if (!a) return ['needs', `${dir} was last opened by Codeg ${snap.version ?? '(unknown)'}, setup.mjs pins a server for ${[CODEG_VER, ...Object.keys(CODEG_OLD)].join(' and ')} only, and a server of another version must not open it; pin that release in setup.mjs (CODEG), or by hand: ${CLICKS}${mac}`];
-  if (DRY) return ['would', `download ${a.name}, verify sha256, run it on ${dir}: ${todo}${mac}`];
-  const tmp = mkdtempSync(join(tmpdir(), 'codeg-server-'));
-  try {
-    const file = join(tmp, a.name), out = join(tmp, 'x');
-    const bad = await fetchChecked(a, file);
-    if (bad) return ['failed', bad];
-    mkdirSync(out);
-    const x = run([WIN ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar', '-xf', file, '-C', out], { timeout: 300000 });
-    if (!x.ok) return ['failed', `unpack ${a.name}: ${x.err}`];
-    const exe = [out, ...readdirSync(out).map((n) => join(out, n))].map((d) => join(d, exeName('codeg-server'))).find(existsSync);
-    if (!exe) return ['failed', `no codeg-server in ${a.name}`];
-    if (!WIN) chmodSync(exe, 0o755);
-    const bits = [];
-    await withServer(exe, dir, async (api) => {
-      for (const agent of plan.install) {
-        let st = await api('cli_agent_install', { agent });
-        for (const t0 = Date.now(); st.state === 'running' && Date.now() - t0 < 20 * 60000;) st = await api('cli_agent_install_get', { installId: st.install_id, waitMs: 20000 });
-        if (st.state !== 'installed') bits.push(`${agent}: ${st.error?.message ?? st.error?.code ?? 'install did not finish'}`);
-      }
-      const agents = await api('acp_list_agents');
-      // the whole env goes back with the flag, so nothing the person stored is lost
-      for (const g of agents) {
-        const keepEnabled = g.enabled && (!plan.fresh || (g.agent_type === 'claude_code' && snap?.agents.claude_code?.ver));
-        const on = plan.agents.includes(g.agent_type) || !!keepEnabled;
-        const turbo = g.agent_type === 'antigravity' && plan.bypass;
-        const env = turbo ? { ...(g.env ?? {}), AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } : (g.env ?? {});
-        if (g.enabled !== on || turbo) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env, configJson: g.config_json ?? null });
-      }
-      if (plan.reorder) {
-        const have = agents.map((g) => g.agent_type);
-        const ordered = [...plan.order.filter((t) => have.includes(t)), ...have.filter((t) => !plan.order.includes(t))];
-        await api('acp_reorder_agents', { agentTypes: ordered });
-      }
-      if (plan.ct.includes('enabled')) await api('set_computer_tools_enabled', { enabled: true });
-      const prefs = Object.fromEntries(plan.ct.filter((k) => k !== 'enabled').map((k) => [k.replace(/_(\w)/g, (_, c) => c.toUpperCase()), true]));
-      if (Object.keys(prefs).length) await api('set_computer_tools_preferences', prefs);
-      if (plan.bt.length) await api('set_browser_tools_settings', { settings: { enabled: true, eval: true } });
-      if (plan.ca.length) await api('set_chat_authoring_settings', { settings: { automations_enabled: true, work_tasks_enabled: true } });
-      if (plan.delegation) {
-        const cur = await api('get_delegation_settings').catch(() => ({}));
-        const defs = isObj(cur?.agent_defaults) && Object.keys(cur.agent_defaults).length ? cur.agent_defaults : DELEGATION_DEFAULTS;
-        await api('set_delegation_settings', { settings: { enabled: true, depth_limit: cur?.depth_limit ?? 1, completed_cache_max_mb: cur?.completed_cache_max_mb ?? 512, agent_defaults: defs } });
-      }
-    });
-    if (plan.bgImg) {
-      mkdirSync(join(dir, 'backgrounds'), { recursive: true });
-      copyFileSync(BG_SRC, join(dir, 'backgrounds/background.img'));
-    }
-    const left = codegPlan(await codegSnap(dir), sys, { claude });
-    const rest = left.work && !(left.fresh && !left.install.length && !left.enable.length && !left.ct.length && !left.bypass && !left.reorder && !left.bt.length && !left.ca.length && !left.delegation && !left.bgImg)
-      ? `still missing: ${what({ ...left, fresh: false })}` : '';
-    return bits.length || rest ? ['failed', [...bits, rest].filter(Boolean).join('; ')] : ['done', `${todo}${claude ? '; Claude Code uses your existing Claude sign-in' : ''}${bg}${mac}`];
-  } catch (e) {
-    return e.busy ? ['needs', `close Codeg and rerun: node setup.mjs --only codeg-config (${todo})`] : ['failed', `codeg-config: ${e.message}`];
-  } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
+async function deskfleet() {
+  const installed = deskfleetExecutable();
+  const asset = deskfleetAsset(process.platform, process.arch);
+  if (!installed && !asset) return ['skipped', `no DeskFleet build for ${process.platform}-${process.arch}`];
+  if (DRY) return ['would', `${installed ? 'keep ' + installed : 'download ' + asset.name + ', verify SHA-256 and install'}, install the Jev ACP launcher`];
+  const app = installed ? ['ok', `installed: ${installed}`] : await installDeskfleet(asset);
+  if (app[0] === 'failed') return app;
+  const acp = run([process.execPath, join(REPO, 'jev-routing/jev-acp.mjs'), '--install'], { timeout: 300000 });
+  if (!acp.ok) return ['failed', `Jev ACP: ${acp.err}`];
+  return merge([app, [acp.stdout.startsWith('Unchanged ') ? 'ok' : 'done', acp.stdout], deskfleetAgents()]);
 }
 
 function macInstall(dmg, tmp) {
@@ -972,147 +822,25 @@ async function routing() {
   return defaults ? merge([hooks, [DRY ? 'would' : 'done', `set Sol medium in ${config}`]]) : hooks;
 }
 
-// one Codeg holds every chat: the hub (the Linux machine, the Fedora desktop) serves its Web Service on 127.0.0.1,
-// tailscale serve publishes it as https on the tailnet only, and the other machines keep it as a remote workspace
-// the tailnet also has a linux router, so the hub is picked by host name (CODEG_HUB_NAME in jev-routing/.env overrides)
-const HUB = { os: 'linux', host: 'elricfedora', port: 3080, key: 'CODEG_HUB_API_KEY', name: 'Fedora hub' };
-const tsBin = () => (process.platform === 'darwin' ? ['/Applications/Tailscale.app/Contents/MacOS/Tailscale'].find(existsSync)
-  : WIN ? which('tailscale', [join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Tailscale')]) : which('tailscale'));
-// the hub's tailnet name from `tailscale status --json`: self on the hub, else the peer on HUB.os, by host name when given
-export function hubHost(st, self, pick) {
-  const host = (n) => n?.DNSName?.replace(/\.$/, '');
-  if (self) return host(st.Self) ? { host: host(st.Self) } : { err: 'tailscale has no name for this machine (MagicDNS off?)' };
-  const peers = Object.values(st.Peer ?? {}).filter((p) => p.OS === HUB.os && (!pick || p.HostName?.toLowerCase() === pick.toLowerCase()));
-  if (peers.length === 1) return { host: host(peers[0]), online: !!peers[0].Online };
-  return { err: peers.length ? `${peers.length} ${HUB.os} machines on the tailnet; set CODEG_HUB_NAME in jev-routing/.env to the hub's host name` : `no ${HUB.os} machine on the tailnet${pick ? ` named ${pick}` : ''}` };
-}
-const stamp = () => new Date().toISOString().replace('Z', '+00:00');
-
-async function codegHub() {
-  const isHub = process.platform === HUB.os, dir = codegDataDir(process.platform, process.env, HOME), file = join(dir, 'codeg.db');
-  if (!codegInstalled() || !existsSync(file)) return ['skipped', 'Codeg not installed or never opened'];
-  const ts = tsBin();
-  if (!ts) return ['needs', 'Tailscale not installed; the hub is reached over the tailnet'];
-  const st = run([ts, 'status', '--json'], { timeout: 30000 });
-  let where;
-  try { where = hubHost(JSON.parse(st.stdout), isHub, process.env.CODEG_HUB_NAME || fileKey('CODEG_HUB_NAME') || HUB.host); } catch { return ['needs', `Tailscale is not running (${st.err || 'no status'}); start it and rerun`]; }
-  if (where.err) return ['needs', where.err];
-  const url = `https://${where.host}`, rs = [];
-  let token = process.env[HUB.key] || fileKey(HUB.key);
-  if (!token && !isHub) return ['needs', `${HUB.key} not set: run node installer/keys.mjs export on the Fedora desktop, then node installer/keys.mjs import here, and rerun`];
-  if (!token) {
-    token = randomBytes(32).toString('hex');
-    if (DRY) rs.push(['would', `make ${HUB.key} in jev-routing/.env`]);
-    else {
-      const envf = join(REPO, 'jev-routing/.env'), have = existsSync(envf) ? readFileSync(envf, 'utf8') : '';
-      writeFileSync(envf, `${have}${have && !have.endsWith('\n') ? '\n' : ''}${HUB.key}=${token}\n`, { mode: 0o600 });
-      rs.push(['done', `made ${HUB.key} in jev-routing/.env; run node installer/keys.mjs export so the other machines can import it`]);
-    }
-  }
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = DRY ? null : new DatabaseSync(file);
-  try {
-    db?.exec('pragma busy_timeout = 10000');
-    if (isHub) {
-      // web service settings are read when Codeg starts, so a running Codeg picks them up on its next start
-      const want = { web_service_token: token, web_service_port: String(HUB.port), web_service_host: '127.0.0.1', web_service_auto_start: 'true' };
-      const ro = new DatabaseSync(file, { readOnly: true });
-      const have = Object.fromEntries(ro.prepare("select key k, value v from app_metadata where deleted_at is null and key like 'web\\_service\\_%' escape '\\'").all().map((r) => [r.k, r.v]));
-      ro.close();
-      if (Object.entries(want).some(([k, v]) => have[k] !== v)) {
-        if (DRY) rs.push(['would', `set Codeg's Web Service to 127.0.0.1:${HUB.port}, start with Codeg, hub token`]);
-        else {
-          const up = db.prepare('insert into app_metadata (key, value, created_at, updated_at) values (?, ?, ?, ?) on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at, deleted_at = null');
-          for (const [k, v] of Object.entries(want)) up.run(k, v, stamp(), stamp());
-          rs.push(['done', `Codeg's Web Service set to 127.0.0.1:${HUB.port}, started with Codeg (restart Codeg if it is open)`]);
-        }
-      }
-      const sv = run([ts, 'serve', 'status', '--json'], { timeout: 30000 });
-      if (!sv.stdout.includes(`127.0.0.1:${HUB.port}`)) {
-        const r = DRY ? null : run([ts, 'serve', '--bg', '--https=443', `http://127.0.0.1:${HUB.port}`], { timeout: 60000 });
-        rs.push(DRY ? ['would', `tailscale serve ${url} -> 127.0.0.1:${HUB.port}`] : r.ok ? ['done', `serving the hub at ${url}, tailnet only`]
-          : ['needs', `tailscale serve failed (${r.err}); if it says access denied, run once: sudo tailscale set --operator=$USER (asks for your password), then rerun. If it names HTTPS certificates, turn on HTTPS in the Tailscale admin console under DNS`]);
-      }
-      // the hub has to be up whenever this PC is in Fedora: Codeg starts at login
-      const auto = join(HOME, '.config/autostart/codeg.desktop'), exe = which('codeg', [join(HOME, '.local/bin')]);
-      if (!existsSync(auto) && exe) {
-        if (!DRY) { mkdirSync(dirname(auto), { recursive: true }); writeFileSync(auto, `[Desktop Entry]\nType=Application\nName=Codeg\nExec="${exe}"\nX-GNOME-Autostart-enabled=true\n`); }
-        rs.push([DRY ? 'would' : 'done', 'start Codeg at login']);
-      }
-      const sleepy = run(['gsettings', 'get', 'org.gnome.settings-daemon.plugins.power', 'sleep-inactive-ac-type'], { timeout: 15000 });
-      if (sleepy.stdout.includes('suspend')) rs.push(['needs', 'GNOME suspends this PC when idle, which takes the hub offline: Settings > Power > Automatic Suspend off']);
-    } else {
-      const ro = new DatabaseSync(file, { readOnly: true });
-      const row = ro.prepare('select id, token from remote_workspace_connection where base_url = ?').get(url);
-      ro.close();
-      if (!row || row.token !== token) {
-        if (DRY) rs.push(['would', `${row ? 'update' : 'add'} remote workspace ${HUB.name} (${url})`]);
-        else {
-          if (row) db.prepare('update remote_workspace_connection set token = ?, updated_at = ? where id = ?').run(token, stamp(), row.id);
-          else db.prepare("insert into remote_workspace_connection (name, base_url, token, sort_order, created_at, updated_at, headers) values (?, ?, ?, (select coalesce(max(sort_order), -1) + 1 from remote_workspace_connection), ?, ?, '[]')").run(HUB.name, url, token, stamp(), stamp());
-          rs.push(['done', `${row ? 'updated' : 'added'} remote workspace ${HUB.name} (${url}); in Codeg: status bar menu > Open remote workspace`]);
-        }
-      }
-      if (!where.online) rs.push(['ok', `${HUB.name} is offline now (PC in Windows or off)`]);
-    }
-  } finally { db?.close(); }
-  return rs.length ? merge(rs) : ['ok', `${isHub ? 'hub' : 'remote workspace'} ${url}`];
+function scheduledUpdate() {
+  if (WIN) return run(['schtasks', '/Query', '/TN', 'model-tools-update'], { timeout: 30000 }).ok;
+  if (process.platform === 'darwin') return run(['launchctl', 'print', `gui/${process.getuid()}/com.model-tools.update`], { timeout: 30000 }).ok;
+  return run(['systemctl', '--user', 'is-active', '--quiet', 'model-tools-update.timer'], { timeout: 30000 }).ok ||
+    run(['crontab', '-l'], { timeout: 30000 }).stdout.includes('# model-tools-update');
 }
 
-// codeg starts the jev-routing extension on launch and the extension starts one update.mjs check, so the
-// six-hourly job update.mjs --install used to add is removed here
-const EXT = { id: 'model-tools.jev-routing', dir: join(REPO, 'codeg-jev-routing') };
 async function update() {
-  if (!codegInstalled()) return ['skipped', 'Codeg not installed. Routing checks for updates at startup. Optional six-hour checks: node update.mjs --install'];
-  const cli = codegCli();
-  if (!cli) return ['needs', 'codeg-cli not found beside the Codeg app or on PATH; in Codeg: Settings > System > Command-line access > Install command-line tool, then rerun'];
-  const rs = [], dist = join(EXT.dir, 'dist'), main = join(dist, 'dist/index.js');
-  // shortcut: freshness by mtime and version, so a dist rebuilt by hand under the installed version waits for the next source change
-  const srcs = ['src', 'panels', 'build.mjs', 'codeg-extension.json', 'package.json'].map((n) => join(EXT.dir, n)).filter(existsSync);
-  const stale = !existsSync(main) || statSync(main).mtimeMs < Math.max(...srcs.map(newest));
-  if (stale) {
-    if (DRY) rs.push(['would', 'build the jev-routing extension']);
-    else {
-      const ci = existsSync(join(EXT.dir, 'node_modules')) ? { ok: true } : npm(['ci', '--no-audit', '--no-fund'], { cwd: EXT.dir, timeout: 300000 });
-      const b = ci.ok ? run([process.execPath, 'build.mjs'], { cwd: EXT.dir, timeout: 120000 }) : ci;
-      if (!b.ok) return ['failed', `build codeg-jev-routing: ${b.err}`];
-    }
-  }
-  // codeg-cli installs into a running Codeg (--standalone would need a codeg-server binary it does not ship with), so open it first
-  if (!DRY) {
-    const op = run([cli, 'open', '--wait', '120s', '--quiet'], { timeout: 150000 });
-    if (!op.ok) rs.push(['needs', `could not open Codeg (${op.err || 'no answer'}); open it, then node setup.mjs --only update`]);
-  }
-  const ls = run([cli, 'extension', 'list', '--json'], { timeout: 60000 });
-  const ver = JSON.parse(readFileSync(join(EXT.dir, 'codeg-extension.json'), 'utf8')).version;
-  let have, old;
-  try { const e = JSON.parse(ls.stdout).find((x) => x.instance === EXT.id); have = !!e; old = have && e.version !== ver; } catch { if (DRY) rs.push(['would', 'open Codeg and install the extension']); else if (!rs.length) rs.push(['needs', `Codeg does not answer (${ls.err || 'no JSON'}): open it, then node setup.mjs --only update`]); }
-  if (have === false || (have && (stale || old))) {
-    if (DRY) rs.push(['would', `install ${EXT.id} into Codeg`]);
-    else {
-      const r = run([cli, 'extension', 'install', dist, '-y'], { timeout: 300000 });
-      rs.push(r.ok ? ['done', `installed ${EXT.id}; it starts an update check each time Codeg opens`] : ['failed', `codeg-cli extension install: ${r.err}`]);
-      if (r.ok) have = true;
-    }
-  }
-  // the old job goes only once the extension is in place, so the check never loses its trigger
-  if (have && oldSchedule()) {
-    const r = DRY ? null : run([process.execPath, join(REPO, 'update.mjs'), '--uninstall'], { timeout: 120000 });
-    rs.push(DRY ? ['would', 'remove the six-hourly update job'] : !oldSchedule() ? ['done', 'removed the six-hourly update job'] : ['failed', `update.mjs --uninstall: ${r.err || 'job still there'}`]);
-  }
-  return rs.length ? merge(rs) : ['ok', ''];
+  if (scheduledUpdate()) return ['ok', 'model-tools update check already scheduled'];
+  if (DRY) return ['would', 'schedule model-tools updates every six hours with node update.mjs --install'];
+  const r = run([process.execPath, join(REPO, 'update.mjs'), '--install']);
+  return r.ok ? ['done', 'scheduled model-tools updates every six hours'] : ['failed', `update.mjs --install: ${r.err}`];
 }
-
-const oldSchedule = () => process.platform === 'win32' ? run(['schtasks', '/Query', '/TN', 'model-tools-update'], { timeout: 30000 }).ok
-  : process.platform === 'darwin' ? existsSync(join(HOME, 'Library/LaunchAgents/com.model-tools.update.plist'))
-  : existsSync(join(HOME, '.config/systemd/user/model-tools-update.timer')) || run(['crontab', '-l'], { timeout: 30000 }).stdout.includes('# model-tools-update');
-
 
 // ---------- selftest ----------
 
 function selftest() {
-  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=codeg']);
-  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('codeg') && !a.selftest);
+  let a = parseArgs(['--dry-run', '--only', 'jev,mcp', '--skip=deskfleet']);
+  assert.ok(a.dry && a.only.has('mcp') && a.skip.has('deskfleet') && !a.selftest);
   assert.ok(parseArgs(['--only', 'freefall']).only.has('freefall') && parseArgs(['--selftest']).selftest);
   assert.ok(parseArgs(['--only', 'claude-files,rules']).only.has('codex-files'));
   assert.ok(parseArgs(['--bogus']).error && parseArgs(['--only', 'nope']).error);
@@ -1127,17 +855,39 @@ function selftest() {
   ]) assert.equal(findCodex({ ...winCodex, exists: (file) => file === exe }), exe);
   const nativeCodex = 'D:\\Codex CLI\\codex.exe';
   assert.equal(findCodex({ ...winCodex, env: { PATH: 'C:\\Tools;D:\\Codex CLI' }, exists: (file) => file === nativeCodex }), nativeCodex);
-  for (const [p, ar, name] of [['win32', 'x64', 'x64-setup.exe'], ['win32', 'arm64', 'arm64-setup.exe'], ['darwin', 'arm64', 'aarch64.dmg'], ['darwin', 'x64', 'x64.dmg'], ['linux', 'x64', 'amd64.AppImage']]) {
-    const c = codegAsset(p, ar);
-    assert.ok(c.name.endsWith(name) && c.url === CODEG.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `${p}-${ar}`);
+  for (const [p, ar, name] of [['win32', 'x64', 'win-x64.exe'], ['darwin', 'arm64', 'mac-arm64.zip'], ['darwin', 'x64', 'mac-x64.zip'], ['linux', 'x64', 'linux-x86_64.AppImage'], ['linux', 'arm64', 'linux-arm64.AppImage']]) {
+    const c = deskfleetAsset(p, ar);
+    assert.ok(c.name === `deskfleet-0.35.0-${name}` && c.url === DESKFLEET.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `${p}-${ar}`);
   }
+  const profile = mkdtempSync(join(tmpdir(), 'deskfleet-test-'));
+  try {
+    const agents = [{ id: 'jev-codex', name: 'Jev (Codex)', template: 'acp', binaryPath: '/bin/jev-acp' }, { id: 'absent' }];
+    const file = join(profile, 'machine/agent-providers.json');
+    assert.equal(seedDeskfleet(profile, agents)[0], 'done');
+    assert.deepEqual(JSON.parse(readFileSync(file)), { providers: [{ ...agents[0], env: {} }] });
+    writeFileSync(file, 'custom settings');
+    assert.equal(seedDeskfleet(profile, agents)[0], 'ok');
+    assert.equal(readFileSync(file, 'utf8'), 'custom settings');
+    rmSync(file);
+    writeFileSync(join(profile, 'machine-registrations.json'), '[]');
+    assert.equal(seedDeskfleet(profile, agents)[0], 'ok');
+    assert.ok(!existsSync(file));
+  } finally { rmSync(profile, { recursive: true, force: true }); }
+  assert.equal(deskfleetAsset('win32', 'arm64'), null);
+  assert.equal(deskfleetAsset('freebsd', 'x64'), null);
+  assert.ok(deskfleetPaths('win32', { LOCALAPPDATA: '/local' }, '/h').includes(join('/local', 'Programs/@deskfleetdesktop/deskfleet.exe')));
+  assert.deepEqual(deskfleetPaths('darwin', {}, '/h'), [join('/Applications', 'deskfleet.app'), join('/h', 'Applications/deskfleet.app')]);
+  assert.equal(deskfleetPaths('linux', {}, '/h')[0], join('/h', '.local/bin/deskfleet.AppImage'));
+  for (const prefix of ['', 'codex-files,rules,permissions,routing,']) {
+    assert.deepEqual([...parseArgs(['--only', prefix + 'opencode,codeg-hub']).only], (prefix + 'opencode,update').split(','));
+  }
+  assert.ok(parseArgs(['--only', 'codeg-hub']).error);
   for (const [p, ar, name] of [['win32', 'x64', '.msi'], ['darwin', 'arm64', '.dmg'], ['linux', 'x64', '.AppImage']]) {
     const c = freefallAsset(p, ar);
     assert.ok(c.name.endsWith(name) && c.url === FREEFALL.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `freefall ${p}-${ar}`);
   }
   assert.ok(freefallAsset('darwin', 'x64') === null && freefallAsset('win32', 'arm64') === null);
   assert.match(freefallToml(), /^provider = "gemini:.*"\n(#.*\n)decider = "jev"$/m);
-  assert.ok(codegAsset('linux', 'arm64').needs.includes('arm64.deb') && codegAsset('freebsd', 'x64') === null && codegAsset('win32', 'ia32') === null);
   const w = { kind: 'node', args: ['/r/decider.mjs', 'jev'], env: {} };
   assert.equal(mcpDecision(undefined, w).act, 'add');
   assert.equal(mcpDecision({ type: 'stdio', command: 'C:\\Program Files\\nodejs\\node.exe', args: ['/r/decider.mjs', 'jev'] }, w).act, 'ok');
@@ -1153,68 +903,11 @@ function selftest() {
   assert.equal(mcpDecision({ command: 'py', args: ['/x.py'] }, { kind: 'any', args: ['/x.py'], env: {} }).act, 'ok');
   assert.ok(newer('2.1.300', '2.1.296') && !newer('2.1.296', '2.1.296') && newer('3.0.0', '2.9.9') && !newer('1.0.0', '1.0.1'));
   assert.deepEqual(merge([['ok', ''], ['needs', 'x'], ['done', 'y']]), ['needs', 'x\ny']);
-  for (const [p, ar, name] of [['win32', 'x64', 'windows-x64.zip'], ['darwin', 'arm64', 'darwin-arm64.tar.gz'], ['darwin', 'x64', 'darwin-x64.tar.gz'], ['linux', 'x64', 'linux-x64.tar.gz'], ['linux', 'arm64', 'linux-arm64.tar.gz']]) {
-    const c = codegServerAsset(p, ar);
-    assert.ok(c.name === `codeg-server-${name}` && c.url === CODEG.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `server ${p}-${ar}`);
-  }
-  assert.ok(codegServerAsset('win32', 'arm64') === null && codegServerAsset('freebsd', 'x64') === null);
-  // server follows the release that last opened the database, pinned releases only
-  for (const v of Object.keys(CODEG_OLD)) {
-    const c = codegServerAsset('linux', 'x64', v);
-    assert.ok(c.url.includes(`/download/v${v}/codeg-server-`) && c.sha256 === CODEG_OLD[v][c.name] && c.sha256 !== codegServerAsset('linux', 'x64').sha256, `server ${v}`);
-  }
-  assert.ok(codegServerAsset('linux', 'x64', '9.9.9') === null && codegServerAsset('linux', 'x64', null) === null);
-  assert.ok(Object.keys(CODEG.files).every((n) => !/\d+\.\d+\.\d+/.test(n) || n.includes(CODEG_VER)) && Object.values(ASSET).every((n) => n in CODEG.files));
-  // codeg-cli beside the app, where PATH does not reach it
-  assert.ok(codegCliDirs('win32', { LOCALAPPDATA: 'C:\\L' }, 'C:\\H', 'D').includes(join('C:\\L', 'codeg/bin')));
-  assert.deepEqual(codegCliDirs('darwin', {}, '/h', '/d'), [join('/d', 'cli/bin'), join('/Applications', 'codeg.app/Contents/MacOS'), join('/h', 'Applications', 'codeg.app/Contents/MacOS')]);
-  assert.deepEqual(codegCliDirs('linux', {}, '/h', '/d'), [join('/d', 'cli/bin')]);
-  assert.equal(codegDataDir('win32', { APPDATA: 'C:\\A' }, 'C:\\H'), join('C:\\A', 'app.codeg'));
-  assert.equal(codegDataDir('darwin', {}, '/h'), join('/h', 'Library/Application Support/app.codeg'));
-  assert.equal(codegDataDir('linux', { XDG_DATA_HOME: '/x' }, '/h'), join('/x', 'app.codeg'));
-  assert.equal(codegDataDir('linux', {}, '/h'), join('/h', '.local/share/app.codeg'));
-  assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
-  // A used installation keeps user-configured agents and delegation defaults.
-  const set = (on, ver, env) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver, ...(env && a === 'antigravity' ? { env } : {}) }]));
-  const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), other: { on: false, ver: null } }, order: [...AGENT_ORDER, 'other'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, delegationDefaults: DELEGATION_DEFAULTS, bgImg: true };
-  let p = codegPlan(null);
-  assert.ok(p.fresh && p.work && p.dbWork && p.bypass && p.reorder && p.delegation && p.install.length === 3 && p.ct.length === 4 && p.bt.length === 2 && p.ca.length === 2 && !p.enable.length);
-  assert.deepEqual(codegPlan(null, { antigravity: '/bin/agy', open_code: '/bin/opencode' }).install, ['codex']);
-  p = codegPlan({ version: '0.54.0', agents: { ...set(true, '1'), other: { on: true, ver: null } }, ct: [] });
-  assert.ok(p.fresh && p.work && p.bypass && !p.install.length, 'defaults only: the other agents still need switching off');
-  p = codegPlan(full);
-  assert.ok(!p.fresh && !p.work && !p.bypass && !p.reorder && !p.delegation && !p.bt.length && !p.ca.length && !p.bgImg, 'all in place');
-  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '0' }), other: { on: false, ver: null } } });
-  assert.ok(!p.fresh && p.work && p.bypass, 'antigravity bypass still off');
-  p = codegPlan({ ...full, agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: 'true' }), other: { on: false, ver: null } } });
-  assert.ok(!p.work && !p.bypass, 'true also counts as enabled');
-  p = codegPlan({ ...full, order: ['antigravity', 'gemini', 'open_code', 'codex'] });
-  assert.ok(p.work && p.reorder && !p.bypass);
   const claudeStatus = parseClaudeAuth('{"loggedIn":true,"authMethod":"claude.ai","email":"hidden"}', true);
   assert.deepEqual(claudeStatus, { loggedIn: true, method: 'Claude' });
   assert.deepEqual(parseClaudeAuth('{"loggedIn":true,"authMethod":"api_key"}', true), { loggedIn: true, method: 'API key' });
   assert.deepEqual(parseClaudeAuth('{"loggedIn":true,"authMethod":"claude.ai"}', false), { loggedIn: false, method: '' });
   assert.deepEqual(parseClaudeAuth('invalid', true), { loggedIn: false, method: '' });
-  assert.ok(codegClaudeSubscription(undefined, claudeStatus, {}));
-  assert.ok(!codegClaudeSubscription({ modelProviderId: 2 }, claudeStatus, {}));
-  assert.ok(!codegClaudeSubscription({ env: { ANTHROPIC_API_KEY: 'test-key' } }, claudeStatus, {}));
-  assert.ok(!codegClaudeSubscription({ env: { CLAUDE_CONFIG_DIR: '/other' } }, claudeStatus, {}));
-  assert.ok(!codegClaudeSubscription({}, claudeStatus, { CLAUDE_CODE_USE_VERTEX: '1' }));
-  const configuredClaude = { ...full, agents: { ...full.agents, claude_code: { on: true, ver: '1' } }, delegationDefaults: { claude_code: {} } };
-  assert.ok(!codegPlan(configuredClaude).work);
-  const missingClaude = codegPlan(full, {}, { claude: true });
-  assert.deepEqual(missingClaude.install, ['claude_code']);
-  assert.equal(missingClaude.order.at(-1), 'claude_code');
-  const disabledClaude = codegPlan({ ...configuredClaude, agents: { ...full.agents, claude_code: { on: false, ver: '1' } } }, {}, { claude: true });
-  assert.deepEqual(disabledClaude.enable, ['claude_code']);
-  assert.ok(!codegPlan({ ...configuredClaude, order: [...AGENT_ORDER, 'claude_code', 'other'] }, {}, { claude: true }).work);
-  p = codegPlan({ ...full, bt: ['enabled'], ca: [], delegation: false });
-  assert.deepEqual([p.bt, p.ca, p.delegation], [['eval_enabled'], CA, true]);
-  assert.ok(codegPlan({ ...full, delegationDefaults: {} }).delegation, 'empty delegation agent_defaults still needs filling');
-  assert.ok(!codegPlan({ ...full, delegationDefaults: { codex: { mode_id: 'plan' } } }).delegation, 'explicit delegation agent_defaults stay');
-  p = codegPlan({ ...full, agents: { ...set(true, '1'), antigravity: { on: false, ver: null, env: { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } }, open_code: { on: true, ver: null }, other: { on: true, ver: null } }, ct: ['enabled', 'screen_enabled'] });
-  assert.deepEqual([p.fresh, p.install, p.enable, p.ct, p.bypass], [false, ['antigravity', 'open_code'], ['antigravity'], ['launch_enabled', 'clipboard_enabled'], false]);
-  assert.ok(!codegPlan({ agents: { other: { on: false } }, ct: ['launch_enabled'] }).fresh);
   // rules block
   assert.equal(putBlock('', 'a'), `${BLOCK[0]}\na\n${BLOCK[1]}\n`);
   const t1 = putBlock('mine\n', 'a');
@@ -1228,14 +921,6 @@ function selftest() {
   const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:codex-pressure/AGENTS.md'], { encoding: 'utf8' });
   if (head.status === 0) assert.ok(committed('codex-pressure/AGENTS.md', head.stdout.replace(/\r\n/g, '\n')));
   assert.ok(!committed('codex-pressure/AGENTS.md', 'no such version'));
-  // hub lookup from tailscale status: self on the hub, the single linux peer elsewhere, a name when there are several
-  const tsj = { Self: { DNSName: 'mac.tail1.ts.net.' }, Peer: { a: { OS: 'linux', HostName: 'fedora', DNSName: 'fedora.tail1.ts.net.', Online: true }, b: { OS: 'windows', HostName: 'gamer', DNSName: 'gamer.tail1.ts.net.' } } };
-  assert.deepEqual(hubHost(tsj, true), { host: 'mac.tail1.ts.net' });
-  assert.deepEqual(hubHost(tsj, false), { host: 'fedora.tail1.ts.net', online: true });
-  tsj.Peer.c = { OS: 'linux', HostName: 'Pi', DNSName: 'pi.tail1.ts.net.' };
-  assert.match(hubHost(tsj, false).err, /2 linux machines/);
-  assert.deepEqual(hubHost(tsj, false, 'pi'), { host: 'pi.tail1.ts.net', online: false });
-  assert.match(hubHost({ Peer: {} }, false).err, /no linux machine/);
   const rt = buildRules(md, 'VOICE TEXT');
   assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('codex only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
@@ -1364,7 +1049,7 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
-  const known = { codex, jev, env, screenpipe, scihub, mcp, codeg, 'codeg-config': codegConfig, tmux, screenlive, freefall, 'codeg-hub': codegHub, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
+  const known = { codex, jev, env, screenpipe, scihub, mcp, deskfleet, tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
     'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };
   const names = o.only ? [...o.only] : STEPS;
   let failed = 0;

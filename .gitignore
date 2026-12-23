@@ -6,7 +6,6 @@ node_modules/
 __pycache__/
 .venv/
 
-/codeg-jev-routing/**/dist/
 /codex-pressure/**/last/
 /jev-routing/**/*.lnk.disabled
 /screenlive/target

@@ -24,7 +24,7 @@ export function record(e, file) {
   } catch { /* read-only home, full disk */ }
 }
 
-// append one live routing event (start/hop/done) for the Codeg extension; trim at 200 KB
+// append one live routing event (start/hop/done); trim at 200 KB
 export function emitRoute(e, file) {
   try {
     const p = file ?? process.env.JEV_ROUTING_LOG ?? ROUTING_LOG;

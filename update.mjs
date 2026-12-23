@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies
-// node update.mjs --startup      -> Codeg and routing wait for one check, without network-dependent setup steps
-// node update.mjs --install      -> machines without Codeg: run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
+// node update.mjs --startup      -> routing waits for one check, without network-dependent setup steps
+// node update.mjs --install      -> run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
 // node update.mjs --selftest
 // exit 0 for every skip (offline, dirty, diverged, known bad ...); non-zero only for unexpected exceptions
@@ -18,9 +18,9 @@ const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dr
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
 const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/design.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'setup.mjs', 'codex-pressure/pressure-test/pt.mjs'];
 // setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
-// (AGENTS.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
+// (AGENTS.md, pressure-test files, voice and agent rules, settings keys) and install or download nothing
 const LOCAL = ['codex-files', 'rules', 'permissions', 'routing'];
-const NETWORK = ['opencode', 'codeg-hub'];
+const NETWORK = ['opencode'];
 const SYNC = [...LOCAL, ...NETWORK];
 const REQ = 'sci-hub-mcp-server/requirements.txt';
 
@@ -478,7 +478,7 @@ function selftest() {
     // home sync: changed steps and a failing exit reach the log, unchanged steps do not; no requirements change gives no pip notice
     x = go({ diff: ['x.js'] }, { sync: () => ({ code: 1, out: 'ok      rules        \ndone    codex-files update ~/.codex/AGENTS.md\n                     update ~/.agents/skills/pressure-test/pt.mjs\nfailed  routing      boom\n' }) });
     assert.equal(x.r, 'updated'); assert.ok(!/requirements changed|setup: ok/.test(x.text));
-    assert.match(x.text, /setup: done codex-files update ~\/\.codex\/AGENTS\.md\nsetup: update ~\/\.agents\/skills\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only codex-files,rules,permissions,routing,opencode,codeg-hub exited 1/);
+    assert.match(x.text, /setup: done codex-files update ~\/\.codex\/AGENTS\.md\nsetup: update ~\/\.agents\/skills\/pressure-test\/pt\.mjs\nsetup: failed routing boom\nsetup --only codex-files,rules,permissions,routing,opencode exited 1/);
     // file list is capped at 15
     x = go({ diff: Array.from({ length: 20 }, (_, i) => `f${i}.js`) });
     assert.match(x.text, /f14\.js, \.\.\. \+5 more/); assert.ok(!x.text.includes('f15.js'));
@@ -573,10 +573,10 @@ if (direct) {
   const argv = process.argv.slice(2);
   const actions = ['--install', '--uninstall', '--status'].filter((a) => argv.includes(a));
   const dry = argv.includes('--dry-run');
-  if ((argv.length === 1 && argv[0] === '--startup') || (!argv.length && process.env.CODEG_EXTENSION_ID === 'model-tools.jev-routing')) {
+  if (argv.length === 1 && argv[0] === '--startup') {
     try {
       const result = update({ startup: true });
-      // Codeg used to run these too. A slow hub must not hold up the first prompt.
+      // Keep provider sync off the first prompt path.
       if (['updated', 'up-to-date', 'joined'].includes(result)) {
         const child = spawn(process.execPath, [join(import.meta.dirname, 'setup.mjs'), '--only', NETWORK.join(',')], {
           cwd: import.meta.dirname, detached: true, stdio: 'ignore', windowsHide: true,

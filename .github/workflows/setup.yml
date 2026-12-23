@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [setup.mjs, install.sh, install.ps1, 'installer/**', 'codeg-jev-routing/**', update.mjs, '.gitignore', '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'sci-hub-mcp-server/**']
+    paths: [setup.mjs, install.sh, install.ps1, 'installer/**', update.mjs, '.gitignore', '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'sci-hub-mcp-server/**']
 permissions:
   contents: read
 jobs:
@@ -38,12 +38,6 @@ jobs:
           for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs update.mjs; do
             echo "== $f"; node "$f" --selftest
           done
-      - name: Codeg startup
-        working-directory: codeg-jev-routing
-        run: |
-          npm ci --no-audit --no-fund
-          npm test -- test/extension.test.ts
-          node node_modules/typescript/bin/tsc --noEmit
       - name: Dry run
         run: node setup.mjs --dry-run
       - name: Setup (needs-you items do not fail the job)

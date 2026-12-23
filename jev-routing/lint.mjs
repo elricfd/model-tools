@@ -101,7 +101,7 @@ export function shouldLint(c) {
 export function change({ tool_name: tool, tool_input: i = {}, tool_response: r = {}, cwd }) {
   const path = i.file_path;
   if (!path) return null;
-  // a file outside cwd (Codeg runs chats from its own session folder) keeps its absolute path
+  // a file outside cwd keeps its absolute path
   const rel = cwd ? relative(cwd, path) : '', file = rel && !rel.startsWith('..') ? rel : path;
   let before, after;
   if (tool === 'Write') { before = typeof r.originalFile === 'string' ? r.originalFile : ''; after = i.content ?? ''; }

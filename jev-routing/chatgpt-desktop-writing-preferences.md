@@ -27,4 +27,4 @@ For academic work, explain the methods and distinguish observations from interpr
 For technical tasks, give reproducible steps and explain trade-offs or limitations that affect the result.
 ```
 
-Codex and Codeg use the [shared writing rules](stances.mjs). Jev checks substantial drafts against the [writing checklist](lint-writing-rules.txt).
+Codex and the Jev ACP adapter use the [shared writing rules](stances.mjs). Jev checks substantial drafts against the [writing checklist](lint-writing-rules.txt).

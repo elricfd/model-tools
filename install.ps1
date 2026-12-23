@@ -1,6 +1,6 @@
 # model-tools on Windows in one line (PowerShell):  irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 # installs whatever is missing with winget (Git, Node LTS, GitHub CLI, Python, Rust and the C++ build tools it links with),
-# clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Codeg).
+# clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, DeskFleet).
 # Pass --cli or setup.mjs args for terminal mode:  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1))) --dry-run
 # $env:MODEL_TOOLS_DIR picks the folder (default ~\Documents\Github\model-tools)
 $ErrorActionPreference = 'Stop'
@@ -26,7 +26,7 @@ if (-not (Has winget)) { throw 'winget is missing: install App Installer from th
 Sync-Path
 Say 'Installing what is missing (Windows may ask to allow changes for each one)'
 if (-not (Has git)) { Add-Package 'Git.Git' }
-# setup needs Node 22.5+ (node:sqlite in codeg-config) and Python 3.10+ (sci-hub server)
+# setup needs Node 22.5+ and Python 3.10+ (sci-hub server)
 $node = try { [version](node -p 'process.versions.node') } catch { $null }
 if (-not $node -or $node -lt [version]'22.5') { Add-Package 'OpenJS.NodeJS.LTS' }
 if (-not (Has gh)) { Add-Package 'GitHub.cli' }

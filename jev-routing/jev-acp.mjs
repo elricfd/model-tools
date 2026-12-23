@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { beforeRouting } from './startup.mjs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { MODELS, QUESTION, TIERS, isFollowup, bypassJev } from './codex-bin.mjs';
 import { redact } from './redact.mjs';
@@ -27,7 +27,14 @@ function bridge(toAgent, toClient, pick = classify) {
   const pending = new Map(), starting = new Map(), active = new Map();
   const replies = new Map();
   const prefix = randomUUID() + ':';
-  let seq = 0;
+  let seq = 0, v2 = false;
+  // In ACP 2 the prompt reply confirms insertion. The turn ends on an idle update.
+  const running = new Set();
+  function finish(sid, reason) {
+    if (reason === 'end_turn') rememberOptions('acp', sid, replies.get(sid));
+    replies.delete(sid);
+    running.delete(sid);
+  }
   function set(sessionId, configId, value) {
     const id = prefix + seq++;
     return new Promise((accept, reject) => {
@@ -38,7 +45,7 @@ function bridge(toAgent, toClient, pick = classify) {
         if (result?.configOptions) accept(result.configOptions);
         else reject(new Error('config rejected'));
       });
-      toAgent(JSON.stringify({ jsonrpc: '2.0', id, method: 'session/set_config_option', params: { sessionId, configId, value } }));
+      toAgent(JSON.stringify({ jsonrpc: '2.0', id, method: 'session/set_config_option', params: { sessionId, configId, value, ...(v2 && { type: 'id' }) } }));
     });
   }
   async function prompt({ id, params }, line) {
@@ -59,12 +66,13 @@ function bridge(toAgent, toClient, pick = classify) {
         if (!current()) return;
         const options = await set(sessionId, 'reasoning_effort', choice);
         if (!current()) return;
-        const value = (key) => options.find((o) => o.id === key)?.currentValue;
+        const value = (key) => options.find((o) => (o.id ?? o.configId) === key)?.currentValue;
         if (value('model') !== model || value('reasoning_effort') !== choice) throw new Error('config mismatch');
         Object.assign(event, { model, tier: choice, effort: choice });
       }
       emitRoute({ ...event, status, confidence });
       active.set(id, sessionId);
+      running.add(sessionId);
       toAgent(line);
       // The real prompt has already left. Never await a trial on the adapter path.
       const summary = background('acp', sessionId, text);
@@ -81,11 +89,13 @@ function bridge(toAgent, toClient, pick = classify) {
     client(line) {
       let m;
       try { m = JSON.parse(line); } catch { return toAgent(line); }
-      const sid = m?.params?.sessionId;
-      if (sid && m.method === 'session/cancel' && starting.has(sid)) {
-        toClient(JSON.stringify({ jsonrpc: '2.0', id: starting.get(sid), result: { stopReason: 'cancelled' } }));
+      const cancelRequest = m?.method === '$/cancel_request';
+      const sid = cancelRequest ? [...starting].find(([, id]) => id === m.params?.requestId)?.[0] : m?.params?.sessionId;
+      if (starting.has(sid) && (cancelRequest || m.method === 'session/cancel' || m.method === 'session/close')) {
+        const response = v2 || cancelRequest ? { error: { code: -32800, message: 'Prompt cancelled' } } : { result: { stopReason: 'cancelled' } };
+        toClient(JSON.stringify({ jsonrpc: '2.0', id: starting.get(sid), ...response }));
         starting.delete(sid);
-        return;
+        if (m.method !== 'session/close') return;
       }
       if (sid && m.method === 'session/prompt' && m.id != null && Array.isArray(m.params.prompt)) {
         if (starting.has(sid)) {
@@ -93,17 +103,21 @@ function bridge(toAgent, toClient, pick = classify) {
           return;
         }
         // concurrent prompts steer an existing turn
-        if (![...active.values()].includes(sid)) return prompt(m, line);
+        if (!running.has(sid)) return prompt(m, line);
       }
       toAgent(line);
     },
     agent(line) {
       let m;
       try { m = JSON.parse(line); } catch { return toClient(line); }
-      if (m?.method === 'session/update' && process.env.JEV_CONTEXT !== 'off') {
+      if (m?.method === 'session/update') {
         const { sessionId, update } = m.params ?? {};
-        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' &&
-            typeof update.content.text === 'string' && [...active.values()].includes(sessionId)) {
+        if (v2 && update?.sessionUpdate === 'state_update') {
+          if (update.state === 'running') running.add(sessionId);
+          if (update.state === 'idle' && running.has(sessionId)) finish(sessionId, update.stopReason);
+        }
+        if (process.env.JEV_CONTEXT !== 'off' && update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' &&
+            typeof update.content.text === 'string' && running.has(sessionId)) {
           replies.set(sessionId, ((replies.get(sessionId) ?? '') + update.content.text).slice(0, 8000));
         }
       }
@@ -112,9 +126,9 @@ function bridge(toAgent, toClient, pick = classify) {
           pending.get(m.id)?.(m.result);
           return;
         }
+        if (m.result?.protocolVersion === 2) v2 = true;
         const sid = active.get(m.id);
-        if (sid && m.result?.stopReason === 'end_turn') rememberOptions('acp', sid, replies.get(sid));
-        replies.delete(sid);
+        if (sid && (!v2 || m.error)) finish(sid, m.result?.stopReason);
         active.delete(m.id);
       }
       toClient(line);
@@ -124,8 +138,12 @@ function bridge(toAgent, toClient, pick = classify) {
 
 export async function start(adapter) {
   await beforeRouting();
+  const env = { ...process.env, JEV_ACP_ROUTING: '1' };
+  // GUI launches may lack Node on PATH. Prefer the adapter's bundled Codex unless overridden.
+  env.PATH = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter);
+  if (env.CODEX_BIN && !env.CODEX_PATH) env.CODEX_PATH = env.CODEX_BIN;
   const child = spawn(process.execPath, [adapter], {
-    env: { ...process.env, JEV_ACP_ROUTING: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
+    env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
   });
   const input = createInterface({ input: process.stdin });
   const output = createInterface({ input: child.stdout });
@@ -140,73 +158,109 @@ export async function start(adapter) {
   output.on('line', proxy.agent);
   input.on('close', () => child.stdin.end());
   child.stdin.on('error', (err) => { if (err.code !== 'EPIPE') throw err; });
+  // DeskFleet closes the discovery probe before the last notifications arrive.
+  process.stdout.on('error', (err) => {
+    if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') throw err;
+    input.close();
+    process.stdin.pause();
+    output.resume();
+  });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => child.kill(signal));
   child.on('close', (code) => { input.close(); process.stdin.pause(); process.exitCode = code ?? 1; });
 }
 
-// keep codeg's npm package discovery and original entry point intact
-const original = '../lib/node_modules/@agentclientprotocol/codex-acp/dist/index.js';
-const wrapped = original.replace('index.js', 'jev-codeg.mjs');
-function install(bin, remove) {
-  const old = readlinkSync(bin);
-  if (old !== original && old !== wrapped) throw new Error('Unrecognized codex-acp link, left unchanged');
-  const adapter = resolve(dirname(bin), original), entry = resolve(dirname(bin), wrapped);
-  if (!existsSync(adapter)) throw new Error('Codeg Codex adapter missing');
-  const launcher = `#!/usr/bin/env node
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-const wrapper = new URL(${JSON.stringify(import.meta.url)});
-if (process.argv.length > 2 || !existsSync(wrapper)) await import('./index.js');
-else (await import(wrapper)).start(fileURLToPath(new URL('./index.js', import.meta.url)));
-`;
-  if (existsSync(entry) && readFileSync(entry, 'utf8') !== launcher) throw new Error('Unexpected launcher contents, left unchanged');
-  if (!remove && !existsSync(entry)) writeFileSync(entry, launcher, { flag: 'wx', mode: 0o755 });
-  const next = remove ? original : wrapped;
-  if (old !== next) {
-    const temp = bin + '.' + randomUUID();
-    symlinkSync(next, temp);
-    try { renameSync(temp, bin); } finally { rmSync(temp, { force: true }); }
+const pkg = '@agentclientprotocol/codex-acp';
+const version = '2.17.0';
+const prefix = (home) => join(home, '.local/share/jev-acp');
+const adapter = (home) => join(prefix(home), 'node_modules', pkg, 'dist/index.js');
+const bin = (home) => join(home, '.local/bin', process.platform === 'win32' ? 'jev-acp.cmd' : 'jev-acp');
+
+function installed(home) {
+  try {
+    const meta = JSON.parse(readFileSync(join(dirname(adapter(home)), '../package.json'), 'utf8'));
+    return meta.name === pkg && meta.version === version && existsSync(adapter(home));
+  } catch { return false; }
+}
+
+async function install(home, remove, run = execFileSync) {
+  const { NPM, shq } = await import('../setup.mjs');
+  const cmd = (path) => '"' + path.replaceAll('%', '%%') + '"';
+  const launcher = process.platform === 'win32'
+    ? `@setlocal DisableDelayedExpansion\r\n@${cmd(process.execPath)} ${cmd(import.meta.filename)}\r\n`
+    : `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(import.meta.filename)}\n`;
+  const file = bin(home);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || readFileSync(file, 'utf8') !== launcher)) {
+    throw new Error(`Unrecognized launcher at ${file}, left unchanged`);
   }
-  if (remove) rmSync(entry, { force: true });
+  if (remove) return rmSync(file, { force: true });
+  const prepared = installed(home);
+  if (!prepared) {
+    const dir = prefix(home);
+    mkdirSync(dir, { recursive: true });
+    run(NPM[0], [...NPM.slice(1), 'install', '--prefix', dir, '--global=false', '--save-exact',
+      '--include=optional', '--ignore-scripts',
+      '--no-fund', '--no-audit', `${pkg}@${version}`], { cwd: dir, stdio: 'inherit', windowsHide: true });
+    if (!installed(home)) throw new Error(`Missing ${pkg}@${version} after installation`);
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  if (!stat) writeFileSync(file, launcher, { flag: 'wx', mode: 0o755 });
+  else if (process.platform !== 'win32' && !(stat.mode & 0o100)) chmodSync(file, 0o755);
+  return Boolean(prepared && stat && (process.platform === 'win32' || (stat.mode & 0o100)));
 }
 
 if (process.argv[1] === import.meta.filename) {
   const mode = process.argv[2];
   if (mode === '--selftest') await selftest();
-  else if (mode === '--pick-stdin') {
-    await beforeRouting();
-    const { status, choice } = await classify(readFileSync(0, 'utf8').trim());
-    console.log(JSON.stringify({ status, model: status === 'ok' ? MODELS[choice] : undefined }));
-  }
   else if (mode === '--install' || mode === '--uninstall') {
-    const bin = join(homedir(), '.codeg/npm-global/bin/codex-acp');
-    install(bin, mode === '--uninstall');
-    console.log(bin, '->', readlinkSync(bin));
-  } else throw new Error('Use --install, --uninstall, --pick-stdin or --selftest');
+    const unchanged = await install(homedir(), mode === '--uninstall');
+    console.log(unchanged ? 'Unchanged' : mode === '--install' ? 'Installed' : 'Removed', bin(homedir()));
+  } else if (!mode) {
+    if (!existsSync(adapter(homedir()))) throw new Error('Missing Codex adapter. Run node jev-routing/jev-acp.mjs --install');
+    await start(adapter(homedir()));
+  } else throw new Error('Use --install, --uninstall, --selftest or no arguments to serve ACP');
 }
 
 async function selftest() {
   delete process.env.JEV_CONTEXT;
-  const dir = mkdtempSync(join(tmpdir(), 'codeg-acp-'));
+  const dir = mkdtempSync(join(tmpdir(), 'jev-acp-'));
   process.env.JEV_ROUTING_LOG = join(dir, 'routing.jsonl');
   try {
+    const file = bin(dir), entry = adapter(dir);
+    await assert.rejects(install(dir, false, () => {}), /Missing/);
+    assert.ok(!existsSync(file));
+    await install(dir, false, (_, args) => {
+      assert.ok(args.includes('--ignore-scripts'));
+      assert.ok(args.includes('--include=optional'));
+      assert.equal(args[args.indexOf('--prefix') + 1], prefix(dir));
+      assert.equal(args.at(-1), `${pkg}@${version}`);
+      mkdirSync(dirname(entry), { recursive: true });
+      writeFileSync(join(dirname(entry), '../package.json'), JSON.stringify({ name: pkg, version }));
+      writeFileSync(entry, 'console.log(JSON.stringify({ routed: process.env.JEV_ACP_ROUTING }));');
+    });
+    await install(dir, false, () => assert.fail('already installed'));
     if (process.platform !== 'win32') {
-      const bin = join(dir, 'bin/codex-acp');
-      mkdirSync(dirname(bin));
-      const adapter = resolve(dirname(bin), original);
-      mkdirSync(dirname(adapter), { recursive: true });
-      writeFileSync(adapter, 'original');
-      symlinkSync(original, bin);
-      install(bin, false);
-      install(bin, false);
-      assert.equal(readlinkSync(bin), wrapped);
-      install(bin, true);
-      assert.equal(readlinkSync(bin), original);
-      assert.equal(readFileSync(adapter, 'utf8'), 'original');
-      const other = join(dir, 'bin/other');
-      symlinkSync('somewhere-else', other);
-      assert.throws(() => install(other, false), /Unrecognized/);
-      assert.equal(readlinkSync(other), 'somewhere-else');
+      const out = execFileSync(file, [], { input: '', env: { HOME: dir, MODEL_TOOLS_CHECKED: '1', PATH: '' }, timeout: 5000 });
+      assert.deepEqual(JSON.parse(out), { routed: '1' });
+      const probe = spawn(file, [], { env: { HOME: dir, MODEL_TOOLS_CHECKED: '1' }, timeout: 5000 });
+      probe.stdout.destroy();
+      probe.stdin.end();
+      let errors = '';
+      probe.stderr.on('data', (s) => { errors += s; });
+      assert.equal(await new Promise((done) => probe.on('close', done)), 0, errors);
+    }
+    await install(dir, true);
+    await install(dir, true);
+    assert.ok(!existsSync(file) && existsSync(entry));
+    writeFileSync(file, 'other launcher');
+    await assert.rejects(install(dir, false), /Unrecognized/);
+    await assert.rejects(install(dir, true), /Unrecognized/);
+    assert.equal(readFileSync(file, 'utf8'), 'other launcher');
+    if (process.platform !== 'win32') {
+      rmSync(file);
+      symlinkSync('somewhere-else', file);
+      await assert.rejects(install(dir, false), /Unrecognized/);
+      assert.ok(lstatSync(file).isSymbolicLink());
     }
     const fetch = globalThis.fetch;
     let state;
@@ -305,6 +359,32 @@ async function selftest() {
       const trial = JSON.parse(readFileSync(process.env.JEV_ROUTING_LOG, 'utf8').trim().split('\n').at(-1));
       assert.deepEqual([trial.kind, trial.baseline, trial.after], ['context', 'low_confidence', 'high']);
     } finally { globalThis.fetch = fetch; }
-    console.log('codeg acp selftest ok');
+    reply(7, { stopReason: 'end_turn' });
+    sent.length = received.length = 0;
+    reply(8, { protocolVersion: 2 });
+    choice = 'medium';
+    const routed = client(request(9));
+    const configOptions = [];
+    for (const [configId, value] of [['model', MODELS.medium], ['reasoning_effort', 'medium']]) {
+      await tick();
+      const config = sent.shift();
+      assert.deepEqual(config.params, { sessionId, configId, type: 'id', value });
+      configOptions.push({ configId, currentValue: value });
+      reply(config.id, { configOptions });
+    }
+    await routed;
+    assert.deepEqual(sent.shift(), request(9));
+    reply(9, { messageId: 'accepted' });
+    client(request(10));
+    assert.deepEqual(sent.shift(), request(10));
+    reply(10, { messageId: 'steering' });
+    proxy.agent(JSON.stringify({ method: 'session/update', params: { sessionId,
+      update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' } } }));
+    const stopping = client(request(11));
+    client({ method: '$/cancel_request', params: { requestId: 11 } });
+    await stopping;
+    assert.equal(received.at(-1).error.code, -32800);
+    assert.equal(sent.length, 0);
+    console.log('jev acp selftest ok');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

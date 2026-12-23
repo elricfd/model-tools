@@ -23,16 +23,11 @@ const TAKES_SELFTEST = /(===\s*|includes\()['"]--selftest['"]/;
 const note = (dir, session) => join(dir, `${String(session).replace(/[^\w-]/g, '_')}.txt`);
 
 const ROOT = dirname(import.meta.dirname);
-const EXT = join(ROOT, 'codeg-jev-routing');
-const TS = join(EXT, 'tsconfig.json');
-const TSC = join(EXT, 'node_modules/typescript/bin/tsc');
 const PY = join(ROOT, 'sci-hub-mcp-server/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 
-// one project typecheck covers all edited extension sources
 function target(file) {
   if (CHECKED.has(extname(file).toLowerCase())) return file;
   const rel = relative(ROOT, file).replaceAll('\\', '/');
-  if (/^codeg-jev-routing\/src\/.+\.tsx?$/.test(rel)) return TS;
   if (/^(sci-hub-mcp-server\/[^/]+\.py|screenlive\/src\/.+\.rs)$/.test(rel)) return file;
 }
 
@@ -55,7 +50,6 @@ function run(cmd, args, cwd, input) {
 // null means the file or its tool is missing
 export function check(file, cwd) {
   if (!existsSync(file)) return null;
-  if (file === TS) return existsSync(TSC) ? run(process.execPath, [TSC, '--noEmit', '--pretty', 'false', '-p', TS], EXT) : null;
   if (file.endsWith('.py')) return run(PY, ['-I', '-S', '-c', 'import sys; compile(sys.stdin.buffer.read(), sys.argv[1], "exec")', file], ROOT, readFileSync(file));
   if (file.endsWith('.rs')) return run('rustfmt', ['--edition', '2024', '--emit', 'stdout', '--config', 'skip_children=true'], ROOT, readFileSync(file));
   const syntax = run(process.execPath, ['--check', file]);
@@ -112,8 +106,6 @@ function selftest() {
     assert.equal(check(fail, join(tmp, 'elsewhere')), '');
     assert.equal(check(fail, undefined), '');
     assert.equal(check(join(tmp, 'gone.mjs'), tmp), null);
-    assert.equal(target(join(EXT, 'src/mcp/freefall.ts')), TS);
-    assert.equal(target(join(EXT, 'test/hooks.test.ts')), undefined);
     assert.equal(target(join(tmp, 'other.ts')), undefined);
     for (const n of ['screenlive/src/live.rs', 'sci-hub-mcp-server/test_sci_hub.py']) {
       assert.equal(target(join(ROOT, n)), join(ROOT, n));
@@ -180,7 +172,7 @@ async function hook() {
   if (i.transcript_path && !i.agent_id && process.env.JEV_ACP_ROUTING !== '1') {
     rememberOptions('prompt', i.session_id, i.last_assistant_message);
   }
-  // a host with no hook per edit (codeg, for agents other than Codex) names the turn's edited files with the stop
+  // a host with no hook per edit names the turn's edited files with the stop
   for (const f of Array.isArray(i.files) ? i.files : []) record(DIR, i.session_id, resolve(i.cwd || '.', String(f)));
   const r = stop(DIR, i.session_id, i.cwd);
   if (r.code) { process.stderr.write(r.text + '\n'); process.exitCode = r.code; }

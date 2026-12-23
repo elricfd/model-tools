@@ -11,19 +11,21 @@
 
 From the repository root, run `node setup.mjs --only codex,jev,mcp,codex-files,rules,routing,lint-check`. Sign in with `codex login` if prompted. Set `CODEX_BIN` if the executable lives outside the usual locations. Start a new session to load updated MCP servers and instructions.
 
-Close Codeg before running `node setup.mjs --only codeg-config`. Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
+Rebuild ScreenLive with `node setup.mjs --only screenlive`. Setup leaves existing credentials and personal instructions in place.
 
-## Codeg
+## DeskFleet
 
-On a Mac with Codeg's npm copy of Codex, run `node jev-routing/codeg-acp.mjs --install` from this repository. Reconnect an open chat to load the wrapper. It uses the built-in Codex agent and keeps the same session ID when it changes models.
+On Mac, Fedora desktop or Windows PC, run `node setup.mjs --only deskfleet`. In DeskFleet, choose **Jev (Codex)** for per-task routing. The built-in Codex provider keeps its own model controls.
+
+If the agent is missing, go to **Settings → Agents** and add a custom ACP provider. Use the absolute path to `~/.local/bin/jev-acp` on Mac or Fedora, or `%USERPROFILE%\.local\bin\jev-acp.cmd` on Windows. Select **Test connection**. For OpenCode, setup creates an `opencode-acp` launcher in the same folder when it finds the CLI. On Windows the launcher ends in `.cmd`.
 
 Before each new task, the wrapper sends Jev up to 6,000 characters of the current prompt after masking credentials. The live decision excludes attachments and prior messages. It sets the model first, then the reasoning effort, and checks both before forwarding the original prompt. If the adapter rejects the settings, the wrapper stops that prompt and reports an error.
 
 The current settings stay in effect for `bypass jev`, acknowledgments and continuations such as `keep going`, prompts without text, confidence below 0.6, or a Jev outage. Messages that steer a running turn keep that turn's settings.
 
-Check `via: "acp"` events in `~/.local/state/jev/routing.jsonl` for the session ID and confirmed selections. Codeg CLI's launch summary describes the settings before routing.
+Check `via: "acp"` events in `~/.local/state/jev/routing.jsonl` for the session ID and confirmed selections.
 
-An adapter upgrade can replace the launcher. Rerun the install command after upgrading. To restore Codeg's original launcher, run `node jev-routing/codeg-acp.mjs --uninstall`.
+Run `node jev-routing/jev-acp.mjs --uninstall` to remove only the Jev launcher. The pinned adapter stays under `~/.local/share/jev-acp`.
 
 ## ChatGPT desktop
 
@@ -43,7 +45,7 @@ Use `jev "task"` to set the model and effort before starting an interactive Code
 
 ## Context trial
 
-Saved Desktop and Codeg ACP sessions compare Jev's normal decision with a second decision on selected short follow-ups. The comparison cannot change the live model, effort, design guidance or forwarded prompt. The threshold stays at 0.6. Standalone CLI tasks do not participate. Set `JEV_CONTEXT=off` in the launcher environment and restart the host to disable the trial.
+Saved Desktop and Jev ACP sessions compare Jev's normal decision with a second decision on selected short follow-ups. The comparison cannot change the live model, effort, design guidance or forwarded prompt. The threshold stays at 0.6. Standalone CLI tasks do not participate. Set `JEV_CONTEXT=off` in the launcher environment and restart the host to disable the trial.
 
 - The local matcher looks for references such as “same issue”, “apply that”, or “second option” in messages up to 300 characters. It runs independently of confidence so it can catch confident disagreements. A topic reset, unavailable baseline or missing description skips the comparison.
 - The matcher extracts an action and up to four topics from a fixed vocabulary. It recognizes explicitly numbered alternatives 1–4 in the first 8,000 characters of the previous assistant reply when the host provides it. It skips an unresolved option. It never reads transcripts.
@@ -54,13 +56,12 @@ Inspect `contextTrial` in `node jev-routing/usage.mjs --routing --days 7`. Each 
 
 ## Verification and measurement
 
-The prompt hook and Codeg wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In Codeg, the prompt hook can still check for design work after ACP selects a tier.
+The prompt hook and Jev ACP wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In DeskFleet, the prompt hook can still check for design work after ACP selects a tier.
 
 The stop hook records edits, including multi-file patches. It checks JavaScript modules (`.mjs` and `.cjs`) for syntax and runs their supported self-tests within the session folder. In this model-tools checkout it also runs these checks when the corresponding files change.
 
 | Files | Check |
 |---|---|
-| Codeg extension sources under `codeg-jev-routing/src` | One project typecheck with the installed TypeScript compiler and `--noEmit` |
 | Python modules directly under `sci-hub-mcp-server` | Compile in memory with the project virtual environment, without importing the edited module |
 | Rust sources under `screenlive/src` | Parse with Rust 2024 rustfmt, discarding formatted output |
 

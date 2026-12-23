@@ -1,7 +1,7 @@
 #!/bin/sh
 # model-tools on macOS or Fedora in one line:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh
 # installs whatever is missing (Homebrew on macOS, git, Node 22.5+, GitHub CLI, Python 3.10+, tmux, Rust, and on Fedora
-# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, Codeg).
+# the ScreenLive build packages), clones the repo, and opens the GUI installer (keys, setup, GitHub & agent logins, DeskFleet).
 # Pass --cli or setup.mjs args for terminal mode:  curl -fsSL https://raw.githubusercontent.com/elricfd/model-tools/main/install.sh | sh -s -- --dry-run
 # MODEL_TOOLS_DIR picks the folder (default ~/Documents/Github/model-tools)
 set -eu
@@ -75,7 +75,7 @@ remember() { grep -qsF "$1" "$2" || printf '\n%s\n' "$1" >>"$2"; }
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
-# setup needs Node 22.5+ (node:sqlite in codeg-config) and Python 3.10+ (sci-hub server)
+# setup needs Node 22.5+ and Python 3.10+ (sci-hub server)
 node_ok() { has node && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 5) ? 0 : 1)'; }
 py_ok() { has python3 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; }
 
@@ -126,7 +126,7 @@ fedora() {
     # shellcheck disable=SC2086
     $SUDO dnf install -y $want </dev/null
   fi
-  node_ok || say "Node $(node -v) is older than 22.5, so setup skips codeg-config; a newer Fedora release ships a newer nodejs"
+  node_ok || say "Node $(node -v) is older than 22.5, update nodejs before running setup"
 }
 
 rust() {

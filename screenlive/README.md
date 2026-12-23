@@ -17,9 +17,9 @@ so use a folder under Git. ScreenLive attaches a screenshot to the task while **
 Choose **Sol low** for mechanical tasks, **Sol medium** for everyday work, **Astra high** for hard tasks,
 or **Astra xhigh** for extreme cases. ScreenLive starts on **Sol medium**.
 
-## Codeg and screenpipe
+## Codex and screenpipe
 
-- ScreenLive creates regular Codex sessions that you can continue in Codeg.
+- ScreenLive creates regular Codex sessions. Run `codex resume` in the project directory from a terminal, including a DeskFleet terminal.
 - ScreenLive gives Codex access to screenpipe's search tool when you have configured the server in Codex.
   Start recording with `screenpipe record --disable-audio --disable-telemetry`.
 
