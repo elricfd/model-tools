@@ -238,6 +238,20 @@ function opencodeModels(result, providers) {
     .filter((model) => /^[\w.-]+\/[\w./:+-]+$/.test(model) && providers.includes(model.split('/')[0])))];
 }
 
+// An account can be connected without offering Sol.
+async function hasOpenAI(bin, models, probe = probeCli) {
+  if (opencodeModels(models, ['openai']).length) return true;
+  if (!bin || !models.ok) return null;
+  const auth = await probe(bin, ['auth', 'list', '--standalone'], 8000);
+  return auth.ok ? /^\s*OpenAI\s+/im.test(stripAnsi(auth.stdout)) : null;
+}
+
+function offerChatGPT(codex, desktop, doc, hasKey) {
+  return codex.subscription && desktop.installed && desktop.openAI === false && !hasKey
+    && !doc?.providers?.openai && !doc?.provider?.openai && !doc?.disabled_providers?.includes?.('openai')
+    && !doc?.enabled_providers && !doc?.policies?.some?.(p => p?.action === 'provider.use' && p.effect === 'deny');
+}
+
 function probeCli(bin, args, timeout = 5000) {
   if (!bin) return Promise.resolve({ ok: false, stdout: '', stderr: '' });
   return new Promise((done) => {
@@ -350,6 +364,8 @@ async function inspectSystem(ctx) {
   // OpenCode (OpenUncensored)
   const ocCfg = opencodeConfig(ctx.home);
   const result = await models;
+  desktop.openAI = await hasOpenAI(ocBin, result);
+  desktop.offerChatGPT = offerChatGPT(codex, desktop, doc, keys.some(key => key.name === 'OPENAI_API_KEY' && key.set));
   desktop.geminiApi = result.ok && opencodeModels(result, ['google']).length > 0;
   desktop.geminiPlan = result.ok && opencodeModels(result, ['google-ai-plan']).length > 0;
   desktop.sol = result.ok ? opencodeModels(result, ['openai']).includes('openai/gpt-6.2-sol') : null;
@@ -358,7 +374,7 @@ async function inspectSystem(ctx) {
     installed: Boolean(ocBin),
     keySet: keys.some((key) => key.set && OPENCODE_KEYS.has(key.name)),
     providers: providers.map((id) => OPENCODE_API_PROVIDERS[id].name),
-    ready: Boolean((ocBin || desktop.installed) && providers.length),
+    ready: Boolean(desktop.openAI || ((ocBin || desktop.installed) && providers.length)),
   };
 
   // GitHub CLI
@@ -778,10 +794,11 @@ function renderHtml(csrfToken, cls = '') {
   .oc .review-list { gap: 0; }
   .oc .review-row { grid-template-columns: 155px minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--border); min-height: 54px; padding: 8px 0; }
   .oc .review-row .btn, .oc .review-row button { justify-self: start; }
-  #phone-code { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); max-width: min(390px, 92vw); padding: 22px; text-align: center; }
-  #phone-code::backdrop { background: #0009; }
+  dialog { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); max-width: min(390px, 92vw); padding: 22px; text-align: center; }
+  dialog::backdrop { background: #0009; }
   #phone-code canvas { max-width: 100%; height: auto; }
-  #phone-code p { line-height: 1.5; }
+  #chatgpt-offer .row { justify-content: center; }
+  dialog p { line-height: 1.5; }
   .oc .review-v { font-size: 14px; }
   .oc h2 { font-size: 18px; }
   .oc .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
@@ -879,6 +896,14 @@ function renderHtml(csrfToken, cls = '') {
       </div>
     </header>
     <div id="app-body"></div>
+    <dialog id="chatgpt-offer" aria-labelledby="chatgpt-title" aria-describedby="chatgpt-detail">
+      <h2 id="chatgpt-title">Connect ChatGPT to OpenCode?</h2>
+      <p id="chatgpt-detail">You're signed in to Codex. Sign in separately to use your ChatGPT plan in OpenCode.</p>
+      <form method="dialog" class="row">
+        <button value="skip">Not now</button>
+        <button class="primary" value="connect">Sign in with ChatGPT</button>
+      </form>
+    </dialog>
     <dialog id="phone-code" aria-labelledby="pair-title">
       <h2 id="pair-title">Pair OpenCode</h2>
       <p>Connect your iPhone to Tailscale. Scan in OpenCode to give it access to this server.</p>
@@ -921,6 +946,7 @@ let drafts = {};
 let bulkDraft = '';
 let bulkReplace = false;
 let selectedSteps = null;
+let offeredChatGPT = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1078,9 +1104,10 @@ function renderDesktop() {
   const row = (name, value, action = '') => '<div class="review-row"><span class="review-k">' + esc(name) + '</span>'
     + '<span class="review-v">' + esc(value) + '</span>' + action + '</div>';
   const setup = button('data-sync="oc-desktop,opencode,oc-jev,computer-use"', ready ? 'Sync OpenCode' : 'Set up OpenCode', ready ? '' : 'primary');
-  const signin = installed && state.agents.opencode.installed && !sol
+  const signin = installed && state.agents.opencode.installed && !state.desktop.openAI
     ? button('data-login="opencode-chatgpt"', 'Sign in with ChatGPT', ready ? 'primary' : '') : '';
-  const provider = sol ? 'GPT-6.2 Sol available' : signin ? 'GPT-6.2 Sol unavailable' : 'Connect OpenAI in OpenCode';
+  const provider = sol ? 'GPT-6.2 Sol available' : state.desktop.openAI ? 'Connected'
+    : state.desktop.openAI === null ? 'Connection not verified' : 'Not connected';
   const tool = control || (mac ? 'Peekaboo' : windows ? 'Backdesk' : 'Wayland');
   const switchTool = windows ? button('data-sync="' + (control === 'Windows-MCP' ? 'backdesk' : 'windows-mcp') + '"',
     control === 'Windows-MCP' ? 'Use Backdesk' : 'Use Windows-MCP (foreground)') : '';
@@ -1324,7 +1351,18 @@ function render() {
   }
   $('app-body').innerHTML = mode === 'desktop' ? renderDesktop() : mode === 'guided' ? renderGuided() : renderAdvanced();
   bindDynamic();
+  if (state.desktop.offerChatGPT && !offeredChatGPT && !state.job?.running && !state.job?.cancelled
+      && state.job?.label !== 'Dry run' && !$('phone-code').open) {
+    offeredChatGPT = true;
+    $('chatgpt-offer').showModal();
+  }
 }
+
+$('chatgpt-offer').onclose = () => {
+  if ($('chatgpt-offer').returnValue !== 'connect') return;
+  $('mode-desktop').click();
+  api('/api/login', { agent: 'opencode-chatgpt' }).catch(err => toast(err.message));
+};
 
 async function saveCurrentKeys() {
   captureInputs();
@@ -1728,6 +1766,18 @@ async function selftest() {
   assert.deepEqual(parseCodexAuth('', 'Not logged in', false), { loggedIn: false, method: '' });
   assert.deepEqual(opencodeModels({ ok: true, stdout: 'anthropic/claude-sonnet\nopenrouter/anthropic/claude-sonnet\nopenai/model\nstatus text\n' }, ['anthropic', 'openrouter']),
     ['anthropic/claude-sonnet', 'openrouter/anthropic/claude-sonnet']);
+  const missing = { ok: true, stdout: 'google/test' };
+  assert.equal(await hasOpenAI('oc', { ok: true, stdout: 'openai/another-model' }), true);
+  assert.equal(await hasOpenAI('oc', missing, async () => ({ ok: true, stdout: 'OpenAI   account    stored' })), true);
+  assert.equal(await hasOpenAI('oc', missing, async () => ({ ok: false })), null);
+  const disconnected = { installed: true, openAI: await hasOpenAI('oc', missing, async () => missing) };
+  const signedIn = { subscription: true };
+  assert.ok(offerChatGPT(signedIn, disconnected));
+  assert.ok(!offerChatGPT({ subscription: false }, disconnected));
+  for (const openAI of [true, null]) assert.ok(!offerChatGPT(signedIn, { ...disconnected, openAI }));
+  assert.ok(!offerChatGPT(signedIn, disconnected, {}, true));
+  assert.ok(!offerChatGPT(signedIn, disconnected, { providers: { openai: {} } }));
+  assert.ok(!offerChatGPT(signedIn, disconnected, { disabled_providers: ['openai'] }));
   const claude = { loggedIn: true, method: 'Claude' };
   assert.ok(claudeUsesSubscription(claude, {}));
   assert.ok(!claudeUsesSubscription(claude, { ANTHROPIC_API_KEY: 'test' }));
@@ -1810,7 +1860,7 @@ async function selftest() {
       assert.equal((await post('/api/open-agy', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/open-rustdesk', { exe: '/untrusted' })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
-      assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null,
+      assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null, openAI: null, offerChatGPT: false,
         buddy: false, tailscale: false, rust: false, phone: false, restricted: false, geminiApi: false, geminiPlan: false });
       assert.equal((await post('/api/open-peekaboo', { exe: '/untrusted' })).status, 400);
       mkdirSync(join(fakeHome, '.local/bin'), { recursive: true });

@@ -25,7 +25,7 @@ Omit `--desktop` or `-Desktop` to install prerequisites for the full toolkit, in
 ## OpenCode Desktop
 
 1. Choose **Set up OpenCode**. The installer verifies downloads, keeps existing apps and adds the local Jev plugin and desktop tools to OpenCode. Leave this checkout in place. On Mac, allow Documents access for the default checkout.
-2. Choose **Sign in with ChatGPT** or connect **OpenAI** in OpenCode. Codex signs in separately. Check the active connection before use. An API key bills the API account. [OpenCode providers](https://opencode.ai/docs/providers/)
+2. If Codex is signed in with ChatGPT and OpenCode has no OpenAI connection, setup offers **Sign in with ChatGPT**. Choose **Not now** to skip it. You can connect **OpenAI** later in OpenCode. The installer never copies your Codex credentials. Check the active connection before use. An API key bills the API account. [OpenCode providers](https://opencode.ai/docs/providers/)
 3. For automatic routing, save your TypeSafe key in the installer and select **GPT-6.2 Sol → jev** in OpenCode. Jev gets up to 6,000 characters of the current prompt after credential masking. Keep secrets out. Choose a normal effort to stop routing.
 4. To test control, open an empty editor window and ask OpenCode to type `test` in it without saving. Review each tool request. A screenshot or window text may reach your active model provider.
 
