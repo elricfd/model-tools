@@ -44,7 +44,8 @@ test('Buddy registers one native plugin and preserves providers, Jev and concurr
   writeFileSync(join(src, 'package/src/gui.tsx'), 'type Pixel = string\nfunction PetArt(){}');
   const download = (asset, path) => {
     assert.match(asset.url, /opencode-buddy-1\.1\.2\.tgz$/);
-    execFileSync('tar', ['-czf', path, 'package'], { cwd: src, windowsHide: true });
+    // GNU tar treats a Windows drive letter in the archive name as a remote host.
+    writeFileSync(path, execFileSync('tar', ['-czf', '-', 'package'], { cwd: src, windowsHide: true }));
   };
   const race = (asset, path) => { download(asset, path); writeFileSync(file, JSON.stringify(doc)); };
   assert.equal((await installBuddy({ file, download: race }))[0], 'needs');
