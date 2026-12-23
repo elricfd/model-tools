@@ -212,23 +212,17 @@ async fn stream(
     });
     tokio::pin!(network);
     let shared = Arc::new(Shared::default());
-    let _speaker = if share.speaker {
-        Some(
-            media::open_speaker(shared.clone())
-                .map_err(|_| "Speaker unavailable. Turn off Speaker and retry.")?,
-        )
-    } else {
-        None
+    let open_mic = || {
+        media::open_mic(shared.clone(), media_tx.clone())
+            .map_err(|_| "Microphone unavailable. Check permissions or turn off Mic.")
     };
-    let _mic = if share.mic {
-        Some(
-            media::open_mic(shared.clone(), media_tx.clone())
-                .map_err(|_| "Microphone unavailable. Check permissions or turn off Mic.")?,
-        )
-    } else {
-        None
+    let open_speaker = || {
+        media::open_speaker(shared.clone())
+            .map_err(|_| "Sound unavailable. Turn off Sound and retry.")
     };
-    let rate = shared.out_rate.load(Relaxed);
+    let mut speaker = share.speaker.then(open_speaker).transpose()?;
+    let mut mic = share.mic.then(open_mic).transpose()?;
+    let mut rate = shared.out_rate.load(Relaxed);
     let mut resampler = media::Resampler::new(24_000, rate.max(8_000));
     let mut ready = false;
     let mut deadline = Instant::now() + HEARTBEAT;
@@ -276,6 +270,31 @@ async fn stream(
                 let Some(msg) = msg else { return Ok(()) };
                 match msg["op"].as_str() {
                     Some("ping") => deadline = Instant::now() + HEARTBEAT,
+                    Some("audio") if frame.is_some() => {
+                        match (msg["device"].as_str(), msg["on"].as_bool()) {
+                            (Some("mic"), Some(true)) if mic.is_none() => {
+                                mic = Some(open_mic()?);
+                                shared.mic.store(true, Relaxed);
+                            }
+                            (Some("mic"), Some(false)) if mic.is_some() => {
+                                // Release the hardware even if the rest of the share stays live.
+                                drop(mic.take());
+                                shared.mic.store(false, Relaxed);
+                                media_tx.try_send(json!({"realtimeInput":{"audioStreamEnd":true}}))
+                                    .map_err(|_| "Stream stalled.")?;
+                            }
+                            (Some("speaker"), Some(true)) if speaker.is_none() => {
+                                speaker = Some(open_speaker()?);
+                                rate = shared.out_rate.load(Relaxed);
+                                resampler = media::Resampler::new(24_000, rate.max(8_000));
+                            }
+                            (Some("speaker"), Some(false)) => {
+                                drop(speaker.take());
+                                shared.playback.lock().unwrap().clear();
+                            }
+                            _ => {}
+                        }
+                    }
                     Some("text") if frame.is_some() => {
                         if let Some(s) = msg["text"].as_str().filter(|s| !s.trim().is_empty()) {
                             let _ = ctrl.send(Ctrl::Send(live::text_msg(s)));
@@ -309,7 +328,7 @@ async fn stream(
                 Ev::Status(status) if status == "Live" => ready = true,
                 Ev::Said(who,text) => emit(json!({"event":"transcript","who":who,"text":text})),
                 Ev::TurnEnd => emit(json!({"event":"turn"})),
-                Ev::Audio(pcm) if share.speaker => {
+                Ev::Audio(pcm) if speaker.is_some() => {
                     let mut queue = shared.playback.lock().unwrap();
                     for s in pcm {
                         resampler.push(s as f32/32768.0, |v| if queue.len() < rate as usize * 12 { queue.push_back(v) });

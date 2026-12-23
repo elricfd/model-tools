@@ -12,6 +12,7 @@ const sources = [
 function desktop() {
   const slots = {}, children = [], timers = new Set(), timeouts = [];
   const signal = () => ({ Connect(fn) { this.fire = fn; } });
+  const layout = { Focus(key) { this.focused = key; } };
   const app = { RouteChanged: signal() };
   const servers = { local: true, List: () => [{ current: true, isLocal: servers.local }], Changed: signal() };
   const process = {
@@ -36,7 +37,7 @@ function desktop() {
     },
   };
   const node = (props, children = []) => ({ ...props, children });
-  const ui = { button: node, checkbox: node, field: node, row: node, col: node, select: node, text: text => node({ text }) };
+  const ui = { button: node, iconButton: node, checkbox: node, field: node, row: node, col: node, select: node, text: text => node({ text }) };
   const module = {};
   runInNewContext(plugin, {
     module,
@@ -46,13 +47,13 @@ function desktop() {
     clearInterval: fn => timers.delete(fn),
   });
   module.exports({
-    GetService: key => ({ App: app, Servers: servers, Process: process })[key],
+    GetService: key => ({ App: app, Layout: layout, Servers: servers, Process: process })[key],
     AddSlot(slot) { slots[slot.at] = slot; return { Refresh() {}, Withdraw() { delete slots[slot.at]; } }; },
-    CreateEditor: () => ({ Text() { return this.text; }, SetText(text) { this.text = text; } }),
+    CreateEditor: () => ({ text: '', Text() { return this.text; }, SetText(text) { this.text = text; } }),
   });
   const flatten = item => item ? [item, ...item.children.flatMap(flatten)] : [];
   const find = name => Object.values(slots).flatMap(slot => flatten(slot.render()))
-    .find(item => item.text === name || item.key === name);
+    .find(item => item.text === name || item.key === name || item.label === name);
   const press = name => find(name).onPress();
   function open() {
     press('Share');
@@ -61,7 +62,7 @@ function desktop() {
     child.emit({ event: 'sources', sources });
     return child;
   }
-  return { children, timers, timeouts, servers, app, open, press, find };
+  return { children, timers, timeouts, servers, app, layout, open, press, find };
 }
 
 test('Share only lists local sources. Start defaults to a monitor and leaves the mic and control off', () => {
@@ -121,14 +122,23 @@ test('route changes stop the old helper and discard the editor, transcript and s
   const child = d.open();
   d.press('Start');
   child.emit({ event: 'shortcut', text: '⌃⌥Esc' });
-  assert.ok(d.find('⌃⌥Esc'));
-  const field = d.find('message');
-  field.editor.SetText('Hello');
-  assert.equal(field.disabled, true);
-  field.onSubmit();
+  assert.ok(d.find('Stop').help.includes('⌃⌥Esc'));
+  assert.equal(d.find('message'), undefined);
+  assert.equal(d.find('type').disabled, true);
+  d.press('type');
+  assert.equal(d.find('message'), undefined);
   assert.equal(child.writes.length, 2);
   child.Output.fire('stdout', '{"event":"status","te');
   child.Output.fire('stdout', 'xt":"Live"}\n{"event":"turn"}\n');
+  d.press('type');
+  const field = d.find('message');
+  d.timeouts.shift()();
+  assert.equal(d.layout.focused, 'message');
+  field.editor.SetText('Hello');
+  d.press('type');
+  assert.equal(d.find('message'), undefined);
+  d.press('type');
+  assert.equal(d.find('message').editor.Text(), 'Hello');
   assert.equal(d.find('Send').disabled, false);
   field.onSubmit();
   assert.deepEqual(child.writes.at(-1), { op: 'text', text: 'Hello' });
@@ -142,6 +152,9 @@ test('route changes stop the old helper and discard the editor, transcript and s
   child.emit({ event: 'error', text: 'stale' });
   child.Exited.fire();
   d.press('Start');
+  assert.equal(d.find('message'), undefined);
+  next.emit({ event: 'status', text: 'Live' });
+  d.press('type');
   assert.notEqual(d.find('message').editor, field.editor);
   assert.equal(d.find('transcript'), undefined);
   d.servers.local = false;
@@ -164,4 +177,27 @@ test('cancel, invalid output and helper errors end sharing without exposing stde
   d.press('Dismiss');
   d.open().emit({ event: 'error', text: 'Permission required' });
   assert.ok(d.find('Permission required'));
+});
+
+test('audio switches stay inline and cannot affect another session', () => {
+  const d = desktop();
+  assert.equal(d.find('Share').icon, 'monitor');
+  assert.equal(d.find('Share').text, undefined);
+  const child = d.open();
+  const stale = d.find('mic');
+  d.press('Start');
+  child.emit({ event: 'status', text: 'Live' });
+  stale.onChange({checked: true});
+  assert.equal(child.writes.length, 2);
+  for (const [device, on] of [['mic', true], ['mic', false], ['speaker', false]]) {
+    d.find(device).onChange({checked: on});
+    assert.deepEqual(child.writes.at(-1), { op: 'audio', device, on });
+    assert.equal(d.find(device).checked, on);
+  }
+  const old = d.find('mic');
+  d.press('Stop');
+  const next = d.open();
+  old.onChange({ checked: true });
+  assert.equal(next.writes.length, 1);
+  assert.equal(d.find('mic').checked, false);
 });

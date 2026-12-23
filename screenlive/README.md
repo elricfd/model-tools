@@ -6,8 +6,8 @@ Codex handles coding and file tasks after you approve them.
 ## Share in OpenCode Desktop
 
 1. On your Mac, Windows PC or Linux desktop, install Rust and the build dependencies below. Save a Gemini API key in the installer. Under **OpenCode Desktop**, choose **Screen sharing → Install**. From this checkout you can also run `node setup.mjs --only oc-live`. Reopen OpenCode if necessary and allow ScreenLive to run its helper.
-2. In a local chat, choose **Share**, pick a display or Mac window, then **Start**. On Mac, allow Screen Recording for OpenCode in System Settings. Mic starts off. Enabling it may prompt for Microphone access.
-3. Type in **Message Gemini Live** or speak with Mic on. **Stop** ends the share. On Mac, Control + Option + Escape also stops it when the shortcut appears. Switching chats or losing the connection ends the session.
+2. In a local chat, click the monitor icon beside the model selector, pick a display or Mac window, then **Start**. On Mac, allow Screen Recording for OpenCode in System Settings. Mic starts off. Enabling it may prompt for Microphone access.
+3. Toggle **Mic** or **Sound** in the row above the composer. The speech bubble opens the Gemini Live text field. **Stop** ends the share. On Mac, hover over Stop to check if Control + Option + Escape is available. Switching chats or losing the connection ends the session.
 
 The helper sends the selected view, Live messages and optional mic audio to the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live). API charges can apply separately from your Google AI plan. It samples about once a second, skips unchanged frames for up to ten seconds and opens no listening port. Display sharing includes everything visible on that display. The Live conversation stays separate from the regular chat.
 
