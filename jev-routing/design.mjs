@@ -5,6 +5,7 @@
 // skipped: taste-skill's Stop gate for 2.5 kit builds (it lives in SKILL.md frontmatter, which only a listed skill registers), add when a kit build is wanted
 // node design.mjs --selftest
 import assert from 'node:assert';
+import { beforeRouting } from './startup.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -255,7 +256,7 @@ async function selftest() {
     assert.match(await saved('Same issue again'), /reasoning_effort medium/);
     assert.equal(load(process.env.JEV_ROUTING_LOG).at(-1).status, 'unavailable');
     // as a hook: input it cannot read adds nothing and never blocks the prompt
-    const hook = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: 'not json', encoding: 'utf8', env: { ...process.env, JEV_DESIGN_SKILLS: dir } });
+    const hook = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { input: 'not json', encoding: 'utf8', env: { ...process.env, MODEL_TOOLS_CHECKED: '1', JEV_DESIGN_SKILLS: dir } });
     assert.deepEqual([hook.status, hook.stdout], [0, '']);
   } finally {
     globalThis.fetch = real;
@@ -268,6 +269,7 @@ async function selftest() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--selftest') await selftest();
   else {
+    await beforeRouting(3000);
     let raw = '';
     for await (const c of process.stdin) raw += c;
     let out = '';

@@ -1063,7 +1063,7 @@ async function codegHub() {
 // six-hourly job update.mjs --install used to add is removed here
 const EXT = { id: 'model-tools.jev-routing', dir: join(REPO, 'codeg-jev-routing') };
 async function update() {
-  if (!codegInstalled()) return ['skipped', 'codeg not installed, so nothing starts the update check; node update.mjs --install schedules it every six hours instead'];
+  if (!codegInstalled()) return ['skipped', 'Codeg not installed. Routing checks for updates at startup. Optional six-hour checks: node update.mjs --install'];
   const cli = codegCli();
   if (!cli) return ['needs', 'codeg-cli not found beside the Codeg app or on PATH; in Codeg: Settings > System > Command-line access > Install command-line tool, then rerun'];
   const rs = [], dist = join(EXT.dir, 'dist'), main = join(dist, 'dist/index.js');

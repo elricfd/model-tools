@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -62,6 +62,36 @@ describe("summarizeRouting", () => {
 })
 
 describe("codeg-jev-routing extension runtime", () => {
+  it("waits for the startup update before starting the prompt hook or probing accounts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codeg startup "))
+    temps.push(dir)
+    vi.stubGlobal("MODEL_TOOLS_REPO", dir)
+    process.env.JEV_ROUTING_LOG = join(dir, "routing.jsonl")
+    process.env.JEV_USAGE = join(dir, "usage.jsonl")
+    mkdirSync(join(dir, "jev-routing"))
+    mkdirSync(join(dir, "installer"))
+    writeFileSync(join(dir, "update.mjs"), `
+      import { writeFileSync } from "node:fs"
+      if (process.argv[2] !== "--startup") process.exit(1)
+      await new Promise(resolve => setTimeout(resolve, 150))
+      writeFileSync("jev-routing/design.mjs", 'console.log(JSON.stringify({hookSpecificOutput:{additionalContext:"updated"}}))')
+      writeFileSync("installer/install-gui.mjs", 'console.log(JSON.stringify({version:1,routes:[]}))')
+    `)
+    const host = createTestHost({ grantedCapabilities: ["agents:read", "hooks:prompt", "events:tool", "events:turn"] })
+    host.mock("agents/list", { agents: [] })
+    try {
+      await host.load(extension)
+      const hook = host.runHook("prompt.before", { agent: "open_code", kind: "prompt", origin: { kind: "user" }, text: "hello" })
+      const accounts = host.requestPanel("main", "connectedAccounts")
+      const [note, routes] = await Promise.all([hook, accounts])
+      expect(note).toEqual({ append: [{ text: "updated", visible: false }] })
+      expect(routes).toMatchObject({ subscriptions: ["Automatic"], apiModels: [] })
+    } finally {
+      vi.unstubAllGlobals()
+      await host.unload()
+    }
+  })
+
   it("skips unchanged logs on idle polls and rereads on change or explicit refresh", async () => {
     const dir = mkdtempSync(join(tmpdir(), "codeg-jev-ext-"))
     temps.push(dir)

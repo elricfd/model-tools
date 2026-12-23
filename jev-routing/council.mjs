@@ -7,6 +7,7 @@
 // API keys come from the environment or jev-routing/.env (providers.mjs), so keys live in one place.
 // Every attempt is also written to a token ledger (usage.mjs) and `usage` renders it next to the
 // Gemini quota, so token usage and remaining quota are answerable from inside the chat.
+import { beforeRouting } from './startup.mjs';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -774,6 +775,7 @@ async function selftest() {
 if (import.meta.main && process.argv[2] === '--selftest') {
   await selftest();
 } else if (import.meta.main) {
+  await beforeRouting(8000);
   const reply = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
   createInterface({ input: process.stdin }).on('line', async (line) => {
     if (!line.trim()) return;

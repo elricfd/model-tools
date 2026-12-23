@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // node update.mjs                -> one safe update check: fetch, verify the new commit in a temp worktree, fast-forward this checkout, refresh the home copies
-// codeg starts it on launch through the jev-routing extension (node setup.mjs --only update installs that)
+// node update.mjs --startup      -> Codeg and routing wait for one check, without network-dependent setup steps
 // node update.mjs --install      -> machines without Codeg: run the check every 6 hours (schtasks / launchd / systemd user timer / cron); --uninstall, --status likewise
 // each of those takes --dry-run: print what would be written/run, change nothing
 // node update.mjs --selftest
 // exit 0 for every skip (offline, dirty, diverged, known bad ...); non-zero only for unexpected exceptions
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -14,20 +14,22 @@ import assert from 'node:assert';
 const NAME = 'model-tools-update';
 const LABEL = 'com.model-tools.update';
 const MARK = `# ${NAME}`;
-const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --selftest';
+const USAGE = 'usage: node update.mjs [--install | --uninstall | --status] [--dry-run] | --startup | --selftest';
 // verify-before-apply: each runs as `node <file> --selftest` inside the temp worktree
 const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/design.mjs', 'jev-routing/agent-guard.mjs', 'jev-routing/gate.mjs', 'jev-routing/council.mjs', 'jev-routing/usage.mjs', 'jev-routing/doctor.mjs', 'jev-routing/providers.mjs', 'setup.mjs', 'codex-pressure/pressure-test/pt.mjs'];
 // setup steps run after each check that leaves the checkout at origin: they write text and JSON under the home folder
 // (AGENTS.md, pressure-test files, voice and agent rules, settings keys, Codeg hub connection) and install or download nothing
-const SYNC = ['codex-files', 'rules', 'permissions', 'routing', 'opencode', 'codeg-hub'];
+const LOCAL = ['codex-files', 'rules', 'permissions', 'routing'];
+const NETWORK = ['opencode', 'codeg-hub'];
+const SYNC = [...LOCAL, ...NETWORK];
 const REQ = 'sci-hub-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
 
-function fileLogger(path) {
+function fileLogger(path, quiet) {
   return (msg) => {
     const line = `${new Date().toISOString()} ${msg}`;
-    console.log(line);
+    if (!quiet) console.log(line);
     try {
       appendFileSync(path, line + '\n');
       if (statSync(path).size > 200 * 1024) {
@@ -66,8 +68,8 @@ function realGit(args, { cwd, env, timeout } = {}) {
   return { code: r.status ?? -1, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
 }
 
-function realSync(repo) {
-  const r = spawnSync(process.execPath, [join(repo, 'setup.mjs'), '--only', SYNC.join(',')], { cwd: repo, timeout: 300000, encoding: 'utf8', windowsHide: true });
+function realSync(repo, steps) {
+  const r = spawnSync(process.execPath, [join(repo, 'setup.mjs'), '--only', steps.join(',')], { cwd: repo, timeout: 300000, encoding: 'utf8', windowsHide: true });
   return { code: r.status ?? -1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` || r.error?.message || '' };
 }
 
@@ -88,7 +90,8 @@ export function update(o = {}) {
   const repo = o.repo ?? import.meta.dirname;
   const git = o.git ?? realGit;
   const home = o.home ?? homedir();
-  const log = o.log ?? fileLogger(o.logPath ?? join(home, '.model-tools-update.log'));
+  const steps = o.startup ? LOCAL : SYNC;
+  const log = o.log ?? fileLogger(o.logPath ?? join(home, '.model-tools-update.log'), o.startup);
   const statePath = o.statePath ?? join(home, '.model-tools-update.json');
   const lockPath = o.lockPath ?? join(tmpdir(), `${NAME}.lock`);
   const tests = o.tests ?? TESTS;
@@ -97,13 +100,22 @@ export function update(o = {}) {
   const sync = o.sync ?? realSync;
   // steps that changed nothing print "ok" and stay out of the log
   const syncHome = () => {
-    const r = sync(repo);
+    const r = sync(repo, steps);
     for (const l of String(r.out).split('\n').filter((x) => x.trim() && !/^ok\b/.test(x))) log(`setup: ${l.trim().replace(/\s+/g, ' ')}`);
-    if (r.code) log(`setup --only ${SYNC.join(',')} exited ${r.code}; home copies may be stale`);
+    if (r.code) log(`setup --only ${steps.join(',')} exited ${r.code}; home copies may be stale`);
   };
   const g = (args, x) => git(args, { cwd: repo, ...x });
 
-  if (!lock(lockPath)) { log('already running, skipping'); return 'locked'; }
+  if (!lock(lockPath)) {
+    if (!o.startup) { log('already running, skipping'); return 'locked'; }
+    // A second host starting during verification must wait for the same checkout.
+    const until = Date.now() + (o.waitMs ?? 30000);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    while (existsSync(lockPath) && Date.now() < until) Atomics.wait(pause, 0, 0, 50);
+    if (!existsSync(lockPath)) return 'joined';
+    log('startup wait timed out, using the local checkout');
+    return 'locked';
+  }
   try {
     // 1. main working tree only
     const gd = g(['rev-parse', '--git-dir']);
@@ -120,7 +132,7 @@ export function update(o = {}) {
     if (st.code || st.out) { log('skip: tracked changes in the working tree'); return 'dirty'; }
 
     // 3. fetch; failing (offline, expired credentials) is normal
-    const f = g(['fetch', '--quiet', 'origin'], { env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }, timeout: 60000 });
+    const f = g(['fetch', '--quiet', 'origin'], { env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }, timeout: o.startup ? Math.min(o.waitMs ?? 10000, 10000) : 60000 });
     if (f.code) { log(`fetch failed, nothing done: ${firstLine(f.err)}`); return 'offline'; }
 
     // 4. only a pure fast-forward proceeds
@@ -141,7 +153,7 @@ export function update(o = {}) {
       const root = mkdtempSync(join(tmpdir(), `${NAME}-`));
       const wt = join(root, 'wt');
       try {
-        const add = g(['worktree', 'add', '--detach', wt, `origin/${branch}`]);
+        const add = g(['worktree', 'add', '--detach', wt, next]);
         if (add.code) { log(`skip: cannot create test worktree: ${firstLine(add.err)}`); return 'verify-error'; }
         for (const t of tests) {
           if (!exists(join(wt, t))) { log(`test ${t} is missing in ${next.slice(0, 7)}, skipped`); continue; }
@@ -160,7 +172,7 @@ export function update(o = {}) {
     }
 
     // 7. apply, report, then bring the home copies in line with the new checkout
-    const m = g(['merge', '--ff-only', `origin/${branch}`]);
+    const m = g(['merge', '--ff-only', next]);
     if (m.code) { log(`merge --ff-only failed: ${firstLine(m.err)}`); return 'merge-failed'; }
     const count = g(['rev-list', '--count', `${old}..${next}`]).out || '?';
     const files = g(['diff', '--name-only', old, next]).out.split('\n').filter(Boolean);
@@ -438,7 +450,7 @@ function selftest() {
     assert.equal(x.r, 'test-failed'); assert.ok(!has(x, /^merge /)); assert.equal(x.synced, 0);
     assert.equal(readState(statePath).lastBad, B);
     assert.match(x.text, /t2 --selftest: AssertionError: boom/);
-    assert.ok(has(x, /^worktree remove --force/) && has(x, /^worktree prune/) && has(x, /^worktree add --detach .* origin\/main$/));
+    assert.ok(has(x, /^worktree remove --force/) && has(x, /^worktree prune/) && has(x, new RegExp(`^worktree add --detach .* ${B}$`)));
     assert.ok(seenRun.env.PT_DIR.startsWith(dirname(seenRun.cwd)));
     // a test missing in the new commit is skipped, not failed
     x = go({}, { exists: (q) => !q.endsWith('t1') });
@@ -446,8 +458,8 @@ function selftest() {
     // success, with notices and no writes under the fake home
     x = go();
     assert.equal(x.r, 'updated');
-    assert.ok(x.seen.includes('merge --ff-only origin/main'));
-    assert.ok(x.seen.indexOf('merge --ff-only origin/main') > x.seen.findIndex((c) => c.startsWith('worktree add')));
+    assert.ok(x.seen.includes(`merge --ff-only ${B}`));
+    assert.ok(x.seen.indexOf(`merge --ff-only ${B}`) > x.seen.findIndex((c) => c.startsWith('worktree add')));
     assert.match(x.text, /updated aaaaaaa\.\.bbbbbbb \(3 commits\)/);
     assert.match(x.text, /requirements changed: run pip install -r sci-hub-mcp-server\/requirements.txt yourself/);
     assert.equal(x.synced, 1); assert.ok(!x.text.includes('setup:'));
@@ -464,6 +476,8 @@ function selftest() {
     writeFileSync(lockPath, 'x');
     x = go();
     assert.equal(x.r, 'locked'); assert.equal(x.seen.length, 0);
+    x = go({}, { startup: true, waitMs: 1 });
+    assert.equal(x.r, 'locked'); assert.ok(existsSync(lockPath)); assert.match(x.text, /timed out/);
     utimesSync(lockPath, 1, 1);
     x = go();
     assert.equal(x.r, 'updated'); assert.ok(!existsSync(lockPath));
@@ -489,10 +503,38 @@ function selftest() {
     assert.equal(gi(Ad, 'rev-parse', 'HEAD'), gi(Bd, 'rev-parse', 'HEAD'));
     assert.equal(gi(Ad, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
     assert.equal(real(), 'up-to-date');
+    // First request uses the new module and passes stdin, argv and the exit code through.
+    mkdirSync(join(Bd, 'jev-routing'));
+    for (const file of ['update.mjs', 'jev-routing/startup.mjs']) {
+      writeFileSync(join(Bd, file), readFileSync(join(import.meta.dirname, file)));
+    }
+    writeFileSync(join(Bd, 'setup.mjs'), `if (process.argv[2] === '--only') console.log('sync');`);
+    writeFileSync(join(Bd, 'route.mjs'), `
+      import { beforeRouting } from './jev-routing/startup.mjs';
+      import { readFileSync } from 'node:fs';
+      import model from './model.mjs';
+      await beforeRouting();
+      console.log(model, process.argv[2], readFileSync(0, 'utf8'));
+      process.exitCode = 7;
+    `);
+    writeFileSync(join(Bd, 'model.mjs'), "export default 'old';");
+    gi(Bd, 'add', '.'); gi(Bd, 'commit', '-m', 'old router'); gi(Bd, 'push', 'origin', 'main');
+    assert.equal(real(), 'updated');
+    writeFileSync(join(Bd, 'model.mjs'), "export default 'new';");
+    gi(Bd, 'commit', '-am', 'new router'); gi(Bd, 'push', 'origin', 'main');
+    const env = { ...process.env, TMPDIR: T, TEMP: T, TMP: T, HOME: home, USERPROFILE: home, MODEL_TOOLS_CHECKED: '' };
+    const route = () => spawnSync(process.execPath, [join(Ad, 'route.mjs'), 'two words'], {
+      cwd: T, env, encoding: 'utf8', input: 'request', timeout: 30000,
+    });
+    const first = route();
+    assert.equal(first.status, 7, first.stderr);
+    assert.equal(first.stdout.trim(), 'new two words request');
+    assert.equal(readFileSync(join(home, '.model-tools-update.log'), 'utf8').match(/updated |up to date/g)?.length, 1);
     writeFileSync(join(Ad, 'f.txt'), 'dirty edit\n'); // tracked edit blocks, even with a new commit upstream
     const stuck = gi(Ad, 'rev-parse', 'HEAD');
     commit(Bd, 'three\n'); gi(Bd, 'push', 'origin', 'main');
     assert.equal(real(), 'dirty');
+    assert.equal(route().stdout.trim(), 'new two words request');
     assert.equal(gi(Ad, 'rev-parse', 'HEAD'), stuck);
     assert.equal(readFileSync(join(Ad, 'f.txt'), 'utf8'), 'dirty edit\n');
   } finally {
@@ -509,8 +551,20 @@ if (direct) {
   const argv = process.argv.slice(2);
   const actions = ['--install', '--uninstall', '--status'].filter((a) => argv.includes(a));
   const dry = argv.includes('--dry-run');
-  if (argv.some((a) => !['--install', '--uninstall', '--status', '--dry-run', '--selftest'].includes(a))) usage();
-  if (argv.includes('--selftest')) { if (argv.length > 1) usage(); selftest(); }
+  if (argv.length === 1 && argv[0] === '--startup') {
+    try {
+      const result = update({ startup: true });
+      // Codeg used to run these too. A slow hub must not hold up the first prompt.
+      if (['updated', 'up-to-date', 'joined'].includes(result)) {
+        const child = spawn(process.execPath, [join(import.meta.dirname, 'setup.mjs'), '--only', NETWORK.join(',')], {
+          cwd: import.meta.dirname, detached: true, stdio: 'ignore', windowsHide: true,
+        });
+        child.on('error', () => {});
+        child.unref();
+      }
+    } catch { process.exitCode = 1; }
+  } else if (argv.some((a) => !['--install', '--uninstall', '--status', '--dry-run', '--selftest'].includes(a))) usage();
+  else if (argv.includes('--selftest')) { if (argv.length > 1) usage(); selftest(); }
   else if (actions.length > 1 || (dry && !actions.length)) usage();
   else if (actions.length) process.exitCode = manage(actions[0].slice(2), dry);
   else {

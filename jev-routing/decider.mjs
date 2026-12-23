@@ -1,10 +1,13 @@
 // zero-dep mcp stdio server
 // node decider.mjs jev -> jev_decide (typed choice) and jev_check (writing no-ai-slop, design anti-slop, code lint + WCAG contrast)
+import { beforeRouting } from './startup.mjs';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { apiKey, choiceResult } from './typesafe.mjs';
 import { emitRoute } from './usage.mjs';
 import { jevCheck } from './lint.mjs';
+
+await beforeRouting(8000);
 
 const decideSchema = {
   type: 'object',

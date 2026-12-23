@@ -45,7 +45,9 @@ Run these commands from the repo root with Node 22.5+ on Mac, Fedora desktop or 
 | Enter or transfer keys via Bitwarden | `node installer/keys.mjs enter` (replace `enter` with `export` or `import` to transfer) |
 | Check the installer and updater | `node setup.mjs --selftest` and `node update.mjs --selftest` |
 
-Codeg checks for updates on launch with the extension installed. Without Codeg, `node update.mjs --install` schedules checks every six hours. The [updater](update.mjs) tests new commits in a temporary worktree before it fast-forwards and refreshes local settings. See [all checks](.github/workflows/setup.yml).
+On Windows, macOS and Linux, Codeg's Jev Routing extension checks for model-tools updates on launch. The first routed chat and prompt hooks wait for the check. Jev CLI, the Codex prompt hook, the Codeg adapter and the Jev and Council servers also check when they start. Already running servers load changes on restart.
+
+The [updater](update.mjs) tests the incoming commit in a temporary worktree before fast-forwarding. Offline, failed checks and tracked local edits leave the current checkout in use. See `~/.model-tools-update.log` for the result. Optional six-hour checks are available with `node update.mjs --install`. See [all checks](.github/workflows/setup.yml).
 
 <details>
 <summary>Optional setup and manual steps</summary>

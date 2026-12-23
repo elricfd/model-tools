@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile } from "node:child_process"
 import { existsSync, watch, type FSWatcher } from "node:fs"
 import { dirname, join } from "node:path"
 import { defineExtension, type Codeg } from "@spacering-net/codeg-extension"
@@ -23,22 +23,31 @@ let initTimer: ReturnType<typeof setTimeout> | null = null
 // checkout path baked in by build.mjs; codeg runs an installed copy, so the repo cannot be found from here
 declare const MODEL_TOOLS_REPO: string
 
-// one update check per codeg start: fetch, verify, fast-forward, refresh home copies (update.mjs logs to ~/.model-tools-update.log)
-function startUpdate() {
-  if (typeof MODEL_TOOLS_REPO === "undefined") return // unbuilt source under vitest
-  const script = join(MODEL_TOOLS_REPO, "update.mjs")
-  if (!existsSync(script)) return
-  try {
-    spawn(process.execPath, [script], { cwd: MODEL_TOOLS_REPO, detached: true, stdio: "ignore", windowsHide: true }).unref()
-  } catch {}
+// Keep the Codeg handshake responsive while all routing callbacks await the same check.
+function startUpdate(repo: string, codeg: Codeg) {
+  return new Promise<void>((resolve) => {
+    execFile(process.execPath, [join(repo, "update.mjs"), "--startup"], { cwd: repo, windowsHide: true }, (error) => {
+      if (error) codeg.log.warn("Update failed, using local routing", { error: error.message })
+      resolve()
+    })
+  })
 }
 
 export default defineExtension({
   activate(codeg: Codeg) {
-    startUpdate()
     if (typeof MODEL_TOOLS_REPO !== "undefined") {
-      const routed = registerNewChats(codeg, probeRoutes(MODEL_TOOLS_REPO), pickCodexModel(MODEL_TOOLS_REPO))
-      registerHooks(codeg, runScript(MODEL_TOOLS_REPO), undefined, routed)
+      const ready = startUpdate(MODEL_TOOLS_REPO, codeg)
+      const routes = probeRoutes(MODEL_TOOLS_REPO)
+      const run = runScript(MODEL_TOOLS_REPO)
+      const routed = registerNewChats(codeg, async (signal) => {
+        await ready
+        signal.throwIfAborted()
+        return routes(signal)
+      }, pickCodexModel(MODEL_TOOLS_REPO))
+      registerHooks(codeg, async (...args) => {
+        await ready
+        return run(...args)
+      }, undefined, routed)
     }
     const routingPath = defaultRoutingLogPath()
     const usagePath = defaultUsageLogPath()

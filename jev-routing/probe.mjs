@@ -2,8 +2,11 @@
 // node probe.mjs <alias> [--sys FILE|TEXT] [--n N] < promptfile
 // Sends the same prompt N times straight at the provider and prints finish_reason + length per run,
 // so a flaky route and a real refusal can be told apart. Reads keys the way council does.
+import { beforeRouting } from './startup.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { CODEX_BASE, MODELS, chat, pick as pickRoute, rows } from './council.mjs';
+
+await beforeRouting();
 
 const argv = process.argv.slice(2);
 const alias = argv[0];

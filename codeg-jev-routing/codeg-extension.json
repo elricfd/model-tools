@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "model-tools.jev-routing",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "codeg": ">=0.54.0",
   "api": 1,
   "title": { "en": "Jev Routing" },

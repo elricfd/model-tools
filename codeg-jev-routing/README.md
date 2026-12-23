@@ -2,7 +2,7 @@
 
 Codeg extension (`codeg >= 0.54.0`) that shows active Jev model routing in the status bar and a declarative panel (`workspace` and `page` placements, sidebar nav badge).
 
-Watches `~/.local/state/jev/routing.jsonl` (written by `jev-routing/decider.mjs`, `council.mjs` and `jev.mjs`) and falls back to `~/.local/state/jev/usage.jsonl`. On activation, which happens each time Codeg starts the extension, it also starts one `node update.mjs` check in the model-tools checkout it was built in (the path is baked into `dist/` by `build.mjs`); results go to `~/.model-tools-update.log`.
+Watches `~/.local/state/jev/routing.jsonl` (written by `jev-routing/decider.mjs`, `council.mjs` and `jev.mjs`) and falls back to `~/.local/state/jev/usage.jsonl`. On activation the extension runs `node update.mjs --startup` in the checkout recorded by `build.mjs`. Account discovery and hook scripts wait for that check. Codeg can display its window while the update runs. Results go to `~/.model-tools-update.log`.
 
 Open the Jev Routing panel in a workspace and enter a task under **New routed chat**. **Automatic** uses the first available subscription agent in your Codeg order. Refresh connected accounts to pick a specific agent or API model. The subscription action asks Jev for the model when the agent is Codex and uses the agent's default when Jev is unavailable. For a metered API route, open a chat with the model preselected and confirm the actual model in the composer before you send.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { beforeRouting } from './startup.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -121,7 +122,8 @@ function bridge(toAgent, toClient, pick = classify) {
   };
 }
 
-export function start(adapter) {
+export async function start(adapter) {
+  await beforeRouting();
   const child = spawn(process.execPath, [adapter], {
     env: { ...process.env, JEV_ACP_ROUTING: '1' }, stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -172,6 +174,7 @@ if (process.argv[1] === import.meta.filename) {
   const mode = process.argv[2];
   if (mode === '--selftest') await selftest();
   else if (mode === '--pick-stdin') {
+    await beforeRouting();
     const { status, choice } = await classify(readFileSync(0, 'utf8').trim());
     console.log(JSON.stringify({ status, model: status === 'ok' ? MODELS[choice] : undefined }));
   }

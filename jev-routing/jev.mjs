@@ -5,6 +5,7 @@
 // jev --tasks [file|-]        -> route a checklist (one task per line, [x] = finished), print table + xhigh verdict
 // jev --run file [--fresh] [codex args...] -> same table, then run each task in order in one conversation, switching model per task; --fresh = a new codex process per task, no carried history
 // jev --selftest
+import { beforeRouting } from './startup.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -14,6 +15,8 @@ import { STANCES, VOICE } from './stances.mjs';
 import { redact } from './redact.mjs';
 import { findCodex, MODELS, TIERS, QUESTION, bypassJev, promptId } from './codex-bin.mjs';
 import { emitRoute } from './usage.mjs';
+
+if (process.argv[2] !== '--selftest') await beforeRouting();
 
 const CODEX = findCodex() ?? 'codex';
 
@@ -28,6 +31,7 @@ const withStanding = (task) => { const pre = [standing, voice ? VOICE : ''].filt
 function ask(batch) {
   // shortcut: all tasks go out at once; chunk if 429s appear
   const out = execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'], {
+    env: { ...process.env, MODEL_TOOLS_CHECKED: '1' },
     input: batch.map((args, id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'jev_decide', arguments: args } })).join('\n') + '\n',
     encoding: 'utf8',
     timeout: 60000,
@@ -203,7 +207,7 @@ function selftest() {
   // decider.mjs in a child with fetch mocked (offline): mock = body of async fetch()
   const line = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
   const decide = (mock, input) => execFileSync(process.execPath, [join(import.meta.dirname, 'decider.mjs'), 'jev'],
-    { input, encoding: 'utf8', env: { ...process.env, TYPESAFE_API_KEY: 'x', JEV_FETCH_STUB: mock, JEV_ROUTING_LOG: tmpLog }, stdio: 'pipe' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    { input, encoding: 'utf8', env: { ...process.env, MODEL_TOOLS_CHECKED: '1', TYPESAFE_API_KEY: 'x', JEV_FETCH_STUB: mock, JEV_ROUTING_LOG: tmpLog }, stdio: 'pipe' }).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const bad = decide('', `{oops\nnull\n${line(7, 'ping')}`); // bad lines must not kill it
   assert.deepEqual(bad.map((m) => m.id), [null, 7]);
   assert.equal(bad[0].error.code, -32700);
