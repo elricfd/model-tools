@@ -8,6 +8,8 @@ import { accessSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { desktopAsset, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
+import { installBuddy } from './installer/oc-buddy.mjs';
+import { installRustDesk } from './installer/rustdesk.mjs';
 import { configureDesktop, configureJev, desktopStatus } from './installer/opencode-config.mjs';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
@@ -23,7 +25,8 @@ const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
 export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
-const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
+export const EXTRAS = ['oc-buddy', 'rustdesk'];
+const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
@@ -77,7 +80,7 @@ export function parseArgs(argv) {
     o.only.delete('codeg-hub');
     o.only.add('update');
   }
-  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, 'freefall', 'backdesk', 'windows-mcp'].includes(n));
+  const bad = [...(o.only ?? []), ...o.skip].find((n) => ![...STEPS, ...EXTRAS, 'freefall', 'backdesk', 'windows-mcp'].includes(n));
   return bad ? { error: `unknown step ${bad}` } : o;
 }
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -950,6 +953,7 @@ function selftest() {
     assert.equal(test.status, 0, test.error?.message ?? script);
   }
   const desktopTests = spawnSync(process.execPath, ['--test', '--test-reporter=dot',
+    'installer/oc-buddy.test.mjs', 'installer/rustdesk.test.mjs', 'installer/remote.test.mjs',
     'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
     'jev-routing/opencode/route.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
   assert.equal(desktopTests.status, 0, desktopTests.error?.message ?? 'OpenCode Desktop tests failed');
@@ -961,6 +965,7 @@ function selftest() {
 async function main() {
   const known = { codex, jev, env, screenpipe, scihub, mcp,
     'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
+    'oc-buddy': () => installBuddy({ dry: DRY, file: ocFile() }), rustdesk: () => installRustDesk({ dry: DRY }),
     'windows-mcp': () => computerUse('windows-mcp'), backdesk: () => computerUse('backdesk'),
     tmux, screenlive, freefall, 'codex-files': codexFiles, rules, 'agent-mcp': agentMcp, opencode, permissions, design, routing,
     'lint-check': () => DRY ? ['would', 'Approve model-tools hooks and check Codex routing and lint with Jev'] : installHooks(CODEX_HOME, CODEX_ROUTE.hooks), update };

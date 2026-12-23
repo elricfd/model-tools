@@ -15,7 +15,10 @@ import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, OPENCODE_API_PROVIDERS, fromEnv, hints, homes, importKeys } from './keys.mjs';
 import { desktopExecutable, peekabooApp } from './desktop.mjs';
 import { desktopStatus } from './opencode-config.mjs';
-import { NPM, STEPS, claudeAuth, configuredOpenCodeApiProviders, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
+import { buddyStatus } from './oc-buddy.mjs';
+import { findRustDesk, rustDeskPrivate } from './rustdesk.mjs';
+import { remoteAction, remoteStatus } from './remote.mjs';
+import { NPM, STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
 
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
@@ -286,14 +289,26 @@ async function providerStatus() {
   return { version: 1, routes };
 }
 
+const findTailscale = () => which('tailscale', [
+  '/Applications/Tailscale.app/Contents/MacOS', '/opt/homebrew/bin', '/usr/local/bin',
+  ...(WIN ? [join(process.env.ProgramFiles || 'C:/Program Files', 'Tailscale')] : []),
+]);
+
 async function inspectSystem(ctx) {
   const keys = keyInventory(ctx.repo, ctx.envLookup);
   const ocBin = ctx.probe ? '' : findOpenCode();
   const models = probeCli(ocBin, ['models', '--standalone'], 8000);
+  const doc = readJsonSafe(opencodeConfig(ctx.home));
+  const ts = !ctx.probe && findTailscale();
+  const { ip, peerIP, access } = await remoteStatus(probeCli, ts);
   const desktop = {
+    tailscale: Boolean(ts), access, ip, phone: Boolean(peerIP),
+    rust: !ctx.probe && Boolean(findRustDesk()),
+    restricted: Boolean(peerIP && rustDeskPrivate({ peerIP })),
+    buddy: buddyStatus(doc),
     installed: ctx.probe ? ctx.probe.desktopInstalled() : Boolean(desktopExecutable()),
     peekaboo: !ctx.probe && process.platform === 'darwin' && Boolean(peekabooApp()),
-    ...desktopStatus(readJsonSafe(opencodeConfig(ctx.home)), ctx.repo),
+    ...desktopStatus(doc, ctx.repo),
   };
 
   const claudeBin = ctx.probe ? '' : findClaude();
@@ -335,6 +350,8 @@ async function inspectSystem(ctx) {
   // OpenCode (OpenUncensored)
   const ocCfg = opencodeConfig(ctx.home);
   const result = await models;
+  desktop.geminiApi = result.ok && opencodeModels(result, ['google']).length > 0;
+  desktop.geminiPlan = result.ok && opencodeModels(result, ['google-ai-plan']).length > 0;
   desktop.sol = result.ok ? opencodeModels(result, ['openai']).includes('openai/gpt-6.2-sol') : null;
   const providers = configuredOpenCodeApiProviders(ocCfg, ctx.repo);
   const opencode = {
@@ -550,7 +567,7 @@ function createJobManager(ctx, broadcast) {
     runSetup({ dry = false, skip = [], only = [] } = {}) {
       const args = [join(ctx.repo, 'setup.mjs')];
       if (dry) args.push('--dry-run');
-      const allowed = WIN ? [...STEPS, 'windows-mcp', 'backdesk'] : STEPS;
+      const allowed = [...STEPS, ...EXTRAS, ...(WIN ? ['windows-mcp', 'backdesk'] : [])];
       if ([...only, ...skip].some((s) => !allowed.includes(s))) return { ok: false, error: 'Unknown setup step' };
       if (only.length) args.push('--only', only.join(','));
       else if (skip.length) args.push('--skip', skip.join(','));
@@ -558,7 +575,7 @@ function createJobManager(ctx, broadcast) {
       return start('setup', dry ? 'Dry run' : 'Installing', async () => {
         const r = await spawnStep([process.execPath, ...args]);
         if (!dry && !current.cancelled && current.steps.some(s => s.status === 'done' &&
-          ['opencode', 'oc-jev', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
+          ['opencode', 'oc-jev', 'oc-buddy', 'computer-use', 'windows-mcp', 'backdesk', 'agent-mcp', 'rules', 'permissions'].includes(s.step))) await reloadOpencode();
         return r.ok;
       }, total);
     },
@@ -761,6 +778,10 @@ function renderHtml(csrfToken, cls = '') {
   .oc .review-list { gap: 0; }
   .oc .review-row { grid-template-columns: 155px minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--border); min-height: 54px; padding: 8px 0; }
   .oc .review-row .btn, .oc .review-row button { justify-self: start; }
+  #phone-code { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); max-width: min(390px, 92vw); padding: 22px; text-align: center; }
+  #phone-code::backdrop { background: #0009; }
+  #phone-code canvas { max-width: 100%; height: auto; }
+  #phone-code p { line-height: 1.5; }
   .oc .review-v { font-size: 14px; }
   .oc h2 { font-size: 18px; }
   .oc .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
@@ -858,6 +879,12 @@ function renderHtml(csrfToken, cls = '') {
       </div>
     </header>
     <div id="app-body"></div>
+    <dialog id="phone-code" aria-labelledby="pair-title">
+      <h2 id="pair-title">Pair OpenCode</h2>
+      <p>Connect your iPhone to Tailscale. Scan in OpenCode to give it access to this server.</p>
+      <canvas id="pair-grid" aria-label="One-time OpenCode pairing QR code"></canvas>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -1057,14 +1084,35 @@ function renderDesktop() {
   const tool = control || (mac ? 'Peekaboo' : windows ? 'Backdesk' : 'Wayland');
   const switchTool = windows ? button('data-sync="' + (control === 'Windows-MCP' ? 'backdesk' : 'windows-mcp') + '"',
     control === 'Windows-MCP' ? 'Use Backdesk' : 'Use Windows-MCP (foreground)') : '';
+  const d = state.desktop;
+  const gemini = [d.geminiApi && 'API billing', d.geminiPlan && 'Google AI Ultra'].filter(Boolean).join(' · ');
+  const phone = d.access === 'on' ? 'Tailscale on' : d.access === 'off' ? 'Off' : d.access === 'conflict' ? 'Check Tailscale Serve' : 'Connect Tailscale';
+  const agy = state.agents.antigravity;
+  const agyAction = agy.subscription ? (mac ? button('id="open-agy"', 'Open in Terminal') : '')
+    : agy.loggedIn ? '' : button('data-login="antigravity"', 'Sign in with Google');
+  const phoneActions = d.access && d.access !== 'conflict'
+    ? '<div class="row">' + (d.access === 'on' ? button('data-remote="off"', 'Turn off') : '')
+      + button('data-remote="pair"', d.access === 'on' ? 'Pair iPhone' : 'Enable and pair') + '</div>'
+    : !d.tailscale ? '<a class="btn" target="_blank" rel="noopener noreferrer" href="https://tailscale.com/download">Install Tailscale</a>'
+    : '<a class="btn" target="_blank" rel="noopener noreferrer" href="https://tailscale.com/docs/reference/tailscale-cli/serve">Setup help</a>';
+  const host = !d.rust ? 'Not installed' : d.restricted ? d.ip + ':21118 · Ask each time'
+    : mac && !d.phone ? 'Connect one iPhone to Tailscale' : 'Installed';
+  const hostActions = !d.rust ? button('data-sync="rustdesk"', 'Install RustDesk')
+    : mac && d.phone && !d.restricted ? button('data-remote="rustdesk"', 'Allow iPhone')
+    : button('id="btn-rustdesk"', 'Open RustDesk');
   const routing = !plugin ? 'Not configured' : !haveKey ? 'Add a TypeSafe key' : sol ? 'Select GPT-6.2 Sol → jev' : 'Installed';
   let h = '<main class="oc"><div class="foot"><h2>OpenCode Desktop</h2>' + setup + '</div>'
     + '<div class="review-list">'
     + row('Desktop app', installed ? 'Installed' : 'Not installed')
     + row('OpenAI', provider, signin)
+    + row('Gemini in OpenCode', gemini || 'Not connected')
+    + (agy.installed ? row('Antigravity', agy.subscription ? (mac ? 'Google account' : 'Google account · Run agy') : accountStatus(agy), agyAction) : '')
     + row('Jev routing', routing)
     + row(tool, control ? (approval ? 'Ask before use' : 'Review permissions') : 'Not configured',
-      peekaboo ? button('id="btn-peekaboo"', 'Open Peekaboo') : switchTool)
+      peekaboo ? button('id="btn-peekaboo"', 'Open Peekaboo') : switchTool || button('data-sync="computer-use"', control ? 'Sync' : 'Install'))
+    + row('OpenCode remote', phone, phoneActions)
+    + row('RustDesk', host, hostActions)
+    + row('OpenCode Buddy', d.buddy ? 'Installed' : 'Not installed', d.buddy ? '' : button('data-sync="oc-buddy"', 'Install Buddy'))
     + '</div>';
   if (!haveKey) h += '<div class="field-group">' + renderKeyField(keyInfo('TYPESAFE_API_KEY')) + '<div class="row">' + button('id="btn-save-jev"', 'Save key') + '</div></div>';
   h += renderAuthJob(state.job, '');
@@ -1379,7 +1427,44 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+let pairTimer;
+$('phone-code').onclose = () => { clearTimeout(pairTimer); $('pair-grid').width = 0; };
+async function changeRemote(button) {
+  const action = button.dataset.remote;
+  button.disabled = true;
+  try {
+    const { grid } = await api('/api/remote', { action });
+    if (grid) {
+      const canvas = $('pair-grid');
+      const scale = Math.max(3, Math.floor(300 / (grid.length + 8)));
+      canvas.width = canvas.height = scale * (grid.length + 8);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'black';
+      grid.forEach((row, y) => row.forEach((dark, x) => {
+        if (dark) ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+      }));
+      $('phone-code').showModal();
+      pairTimer = setTimeout(() => $('phone-code').close(), 60000);
+    }
+    state = await api('/api/state');
+    captureInputs();
+    render();
+  } finally { button.disabled = false; }
+}
+
 document.addEventListener('click', (e) => {
+  const remote = e.target.closest('button[data-remote]');
+  if (remote) { changeRemote(remote).catch(err => toast(err.message)); return; }
+  if (e.target.closest('#open-agy')) {
+    api('/api/open-agy', {}).catch(err => toast(err.message));
+    return;
+  }
+  if (e.target.closest('#btn-rustdesk')) {
+    api('/api/open-rustdesk', {}).catch(err => toast(err.message));
+    return;
+  }
   // the app window has its own empty profile, so sign-in pages go to the default browser, where the person is signed in
   const ext = e.target.closest('a[target="_blank"]');
   if (ext) { e.preventDefault(); api('/api/open-url', { url: ext.href }).catch((err) => toast(err.message)); return; }
@@ -1437,7 +1522,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
   const ctx = { repo, home, envLookup, probe, jobSnapshot: () => jobs.snapshot() };
   const jobs = createJobManager(ctx, broadcast);
   let port = 0;
-  let savingKeys = false;
+  let savingKeys = false, remoteBusy = false;
 
   const json = (res, status, obj) => {
     const body = JSON.stringify(obj);
@@ -1495,8 +1580,8 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           return json(res, 403, { error: 'Invalid origin or CSRF token' });
         }
         const body = await readJson(req);
-        if (savingKeys && ['/api/keys', '/api/setup', '/api/login'].includes(url.pathname)) {
-          return json(res, 409, { error: 'Wait for the API keys to finish syncing.' });
+        if ((savingKeys || remoteBusy) && ['/api/keys', '/api/setup', '/api/login'].includes(url.pathname)) {
+          return json(res, 409, { error: 'Wait for setup to finish.' });
         }
 
         if (url.pathname === '/api/keys') {
@@ -1553,6 +1638,25 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           if (!/^https:\/\/[^\s"'<>]+$/.test(target)) return json(res, 400, { error: 'Only https links open' });
           openBrowser(target);
           return json(res, 200, { ok: true });
+        }
+        if (url.pathname === '/api/remote') {
+          if (ctx.probe || !['pair', 'off', 'rustdesk'].includes(body.action) || Object.keys(body).length !== 1)
+            return json(res, 400, { error: 'Invalid remote action.' });
+          if (remoteBusy || savingKeys || jobs.snapshot()?.running) return json(res, 409, { error: 'Setup in progress.' });
+          remoteBusy = true;
+          try { return json(res, 200, await remoteAction(body.action, probeCli, findTailscale(), findOpenCode())); }
+          catch (e) { return json(res, 400, { error: e.message }); }
+          finally { remoteBusy = false; }
+        }
+        if (url.pathname === '/api/open-agy') {
+          const bin = !ctx.probe && process.platform === 'darwin' && findAgy();
+          if (!bin || !antigravityUsesAccount(ctx.home)) return json(res, 400, { error: 'Check Antigravity sign-in.' });
+          const { ok } = await probeCli('/usr/bin/open', ['-a', 'Terminal', bin]);
+          return json(res, ok ? 200 : 400, ok ? { ok } : { error: 'Run agy in Terminal.' });
+        }
+        if (url.pathname === '/api/open-rustdesk') {
+          const r = await launchDesktop(ctx.probe ? null : findRustDesk());
+          return json(res, r.ok ? 200 : 400, r);
         }
         if (url.pathname === '/api/open-desktop' || url.pathname === '/api/open-peekaboo') {
           const app = url.pathname === '/api/open-desktop' ? desktopExecutable() : process.platform === 'darwin' && peekabooApp();
@@ -1702,8 +1806,12 @@ async function selftest() {
       assert.equal((await post('/api/login', { agent: 'opencode-chatgpt', exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/open-desktop', { exe: '/untrusted' })).status, 400);
       assert.equal((await post('/api/setup', { only: ['removed-step'] })).status, 400);
+      assert.equal((await post('/api/remote', { action: 'pair', url: 'http://evil.example' })).status, 400);
+      assert.equal((await post('/api/open-agy', { exe: '/untrusted' })).status, 400);
+      assert.equal((await post('/api/open-rustdesk', { exe: '/untrusted' })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
-      assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null });
+      assert.deepEqual(initial.desktop, { installed: false, peekaboo: false, control: '', approval: false, plugin: false, sol: null,
+        buddy: false, tailscale: false, rust: false, phone: false, restricted: false, geminiApi: false, geminiPlan: false });
       assert.equal((await post('/api/open-peekaboo', { exe: '/untrusted' })).status, 400);
       mkdirSync(join(fakeHome, '.local/bin'), { recursive: true });
       writeFileSync(fakeApp, '', { mode: 0o755 });
