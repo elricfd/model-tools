@@ -36,7 +36,7 @@ export async function committed(file: string): Promise<string | null> {
   return (await git(dir, ["rev-parse", "--is-inside-work-tree"])) === null ? null : ""
 }
 
-export function registerHooks(codeg: Codeg, run: Run, before: (file: string) => Promise<string | null> = committed) {
+export function registerHooks(codeg: Codeg, run: Run, before: (file: string) => Promise<string | null> = committed, routed: ReadonlySet<string> = new Set()) {
   // conversation -> edit calls and files of its running turn; a tool event does not name its agent, so codex's are dropped at turn end
   const turns = new Map<string, { calls: Set<string>; files: Set<string> }>()
   // conversations the stop gate sent back: checked again at the next turn end, edit or no edit
@@ -44,7 +44,8 @@ export function registerHooks(codeg: Codeg, run: Run, before: (file: string) => 
 
   // design.mjs as on UserPromptSubmit; its note reaches the agent unseen by the person
   codeg.hooks.on("prompt.before", async (input) => {
-    if (input.agent === CODEX || input.kind !== "prompt" || input.origin.kind === "extension") return
+    if (input.agent === CODEX || input.kind !== "prompt") return
+    if (input.origin.kind === "extension" && !routed.has(input.conversationId ?? "")) return
     const r = await run("design.mjs", { prompt: input.text }, 7000)
     let note: unknown
     try { note = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext } catch {}

@@ -4,7 +4,7 @@
 // never starts a recording. One failed step does not stop the others; exit 1 if any failed.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
+import { accessSync, chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir, platform as osPlatform, arch as osArch } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -13,6 +13,7 @@ import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
 import { SKILLS_DIR } from './jev-routing/design.mjs';
+import { OPENCODE_API_PROVIDERS, readKeys } from './installer/keys.mjs';
 
 import { installHooks, selectHooks } from './jev-routing/install-hooks.mjs';
 import { findCodex, MODELS } from './jev-routing/codex-bin.mjs';
@@ -60,7 +61,7 @@ const DELEGATION_DEFAULTS = {
   antigravity: { config_values: { mode: 'auto' } },
 };
 const BG_SRC = join(REPO, 'installer/codeg-background.jpg');
-const CLICKS = 'in Codeg, Settings > Agents: install and enable Codex, Google Antigravity (Permission mode: Turbo) and OpenCode, order Codex, Antigravity, Gemini, OpenCode at top, switch off the others; enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
+const CLICKS = 'in Codeg, Settings > Agents: install and enable Codex, Google Antigravity (Permission mode: Turbo) and OpenCode. For an existing Claude subscription, install and enable Claude Code with Official Subscription. Enable Multi-agent collaboration, Built-in browser (read/drive + run code), Desktop windows/screen sharing, Create automations, Create to-do tasks and workspace background';
 const PUBMED = 'https://pubmed.mcp.claude.com/mcp';
 // Google's own Gmail MCP server; v1self is the variant without the send, reply and forward tools
 const GMAIL = 'https://gmailmcp.googleapis.com/mcp/v1self';
@@ -159,26 +160,28 @@ export const codegDataDir = (plat, env, home) => env.CODEG_DATA_DIR ? resolve(en
   : join(env.XDG_DATA_HOME || join(home, '.local/share'), 'app.codeg');
 // snap: null (no database) or { version, agents, order, ct, bt, ca, delegation, delegationDefaults, web, bgImg }; web is only read:
 // codeg keeps appearance in its window's localStorage and rewrites the database copy from it at every launch, so nothing set there holds.
-// fresh = nothing stored and no agent switched off: only then are the other agents switched off. On used installs only the retired agent is disabled.
+// fresh = nothing stored and no agent switched off: only then are unused agents switched off.
 // sys: slugs found installed outside Codeg (npm global, PATH), which Codeg counts as installed and setup must not reinstall over.
-export function codegPlan(snap, sys = {}) {
+export function codegPlan(snap, sys = {}, { claude = false } = {}) {
   const s = snap ?? { agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, bgImg: false };
+  const agents = claude ? [...AGENTS, 'claude_code'] : AGENTS;
+  const order = claude ? [...AGENT_ORDER, 'claude_code'] : AGENT_ORDER;
   const fresh = !s.ct.length && !Object.values(s.agents).some((a) => !a.on);
   const bypass = !['1', 'true'].includes(String(s.agents.antigravity?.env?.AGY_DANGEROUSLY_SKIP_PERMISSIONS ?? '').trim().toLowerCase());
-  const reorder = !AGENT_ORDER.every((a, i) => s.order?.[i] === a);
+  const reorder = !order.every((a, i) => s.order?.[i] === a);
   const bt = BT.filter((k) => !(s.bt ?? []).includes(k));
   const ca = CA.filter((k) => !(s.ca ?? []).includes(k));
-  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length || !!s.delegationDefaults?.claude_code;
+  const delegation = !s.delegation || !Object.keys(s.delegationDefaults ?? {}).length;
   const bgImg = !s.bgImg && existsSync(BG_SRC);
-  const p = { fresh, install: AGENTS.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: AGENTS.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass, reorder, bt, ca, delegation, bgImg };
-  const dbWork = !!s.agents.claude_code?.on || fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass || p.reorder || p.bt.length || p.ca.length || p.delegation);
+  const p = { agents, order, fresh, install: agents.filter((a) => !s.agents[a]?.ver && !sys[a]), enable: agents.filter((a) => s.agents[a] && !s.agents[a].on), ct: CT.filter((k) => !s.ct.includes(k)), bypass, reorder, bt, ca, delegation, bgImg };
+  const dbWork = fresh || !!(p.install.length || p.enable.length || p.ct.length || p.bypass || p.reorder || p.bt.length || p.ca.length || p.delegation);
   return { ...p, dbWork, work: dbWork || bgImg };
 }
 const what = (p) => [
   p.install.length && `install ${p.install.join(', ')}`,
   p.enable.length && `enable ${p.enable.join(', ')}`,
   p.fresh && 'switch the other agents off',
-  p.reorder && `order agents (${AGENT_ORDER.join(', ')})`,
+  p.reorder && `order agents (${p.order.join(', ')})`,
   p.bypass && 'antigravity: Turbo (--dangerously-skip-permissions)',
   p.ct.length && `computer use: ${p.ct.join(', ')}`,
   p.bt.length && `browser tools: ${p.bt.join(', ')}`,
@@ -271,6 +274,36 @@ export const NPM = (() => {
 const npm = (args, opt) => run([...NPM, ...args], opt);
 let rootCache;
 const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { timeout: 30000 }); return r.ok ? r.stdout.split('\n').pop().trim() : ''; })());
+export function findClaude() {
+  const installed = which('claude', [join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+  if (installed) return installed;
+  const root = npmRoot();
+  const binary = root && join(root, '@anthropic-ai/claude-code/bin/claude.exe');
+  return binary && existsSync(binary) ? binary : undefined;
+}
+export function parseClaudeAuth(stdout, ok) {
+  let status;
+  try { status = JSON.parse(stdout); } catch {}
+  if (!ok || status?.loggedIn !== true) return { loggedIn: false, method: '' };
+  let method = '';
+  if (status.authMethod === 'claude.ai') method = 'Claude';
+  if (['api_key', 'api_key_helper'].includes(status.authMethod)) method = 'API key';
+  return { loggedIn: true, method };
+}
+export function claudeAuth(bin = findClaude()) {
+  const status = bin && run([bin, 'auth', 'status', '--json'], { timeout: 10000 });
+  return parseClaudeAuth(status?.stdout, status?.ok);
+}
+export function codegClaudeSubscription(agent, auth, env = process.env) {
+  if (!auth?.loggedIn || auth.method !== 'Claude' || agent?.modelProviderId != null || agent?.model_provider_id != null) return false;
+  const overrides = agent?.env ?? {};
+  const value = (name) => String(overrides[name] ?? env[name] ?? '').trim();
+  // Codeg can override the terminal's auth mode or use a separate Claude configuration directory.
+  if (value('CLAUDE_CONFIG_DIR') !== (env.CLAUDE_CONFIG_DIR ?? '')) return false;
+  if (['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'].some(value)) return false;
+  if (['OPENAI_BASE_URL', 'OPENAI_API_KEY', 'API_BASE_URL'].some((name) => String(overrides[name] ?? '').trim())) return false;
+  return !['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((name) => /^(1|true)$/i.test(value(name)));
+}
 function codexServers(bin) {
   const r = run([bin, 'mcp', 'list', '--json'], { timeout: 60000 });
   if (!r.ok) throw new Error('Cannot read Codex MCP configuration. Run codex mcp list to diagnose.');
@@ -481,11 +514,11 @@ export async function codegSnap(dir) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const snap = { version: null, agents: {}, order: [], ct: [], bt: [], ca: [], delegation: false, delegationDefaults: {}, web: {}, bgImg: existsSync(join(dir, 'backgrounds/background.img')) };
-    for (const r of db.prepare('select agent_type t, enabled e, installed_version v, env_json env from agent_setting order by sort_order, id').all()) {
+    for (const r of db.prepare('select * from agent_setting order by sort_order, id').all()) {
       let env = {};
-      try { const p = r.env && JSON.parse(r.env); if (isObj(p)) env = p; } catch {}
-      const slug = JSON.parse(r.t);
-      snap.agents[slug] = { on: !!r.e, ver: r.v, env };
+      try { const p = r.env_json && JSON.parse(r.env_json); if (isObj(p)) env = p; } catch {}
+      const slug = JSON.parse(r.agent_type);
+      snap.agents[slug] = { on: !!r.enabled, ver: r.installed_version, env, modelProviderId: r.model_provider_id ?? null };
       snap.order.push(slug);
     }
     const q = "select key k, value v from app_metadata where deleted_at is null and (key in ('app_version','appearance_web_settings','delegation.enabled','delegation.agent_defaults') or key like 'computer\\_tools.%' escape '\\' or key like 'browser\\_tools.%' escape '\\' or key like 'chat\\_authoring.%' escape '\\')";
@@ -533,13 +566,14 @@ async function withServer(bin, dir, fn) {
   }
 }
 
-// configure agents (Antigravity in Turbo, ordered top 4), computer/browser/authoring/delegation switches and background on Codeg
+// configure agents, computer/browser/authoring/delegation switches and background on Codeg
 async function codegConfig() {
   const dir = codegDataDir(process.platform, process.env, HOME);
   let snap;
   try { snap = await codegSnap(dir); } catch (e) { return ['skipped', `cannot read ${dir}/codeg.db: ${e.message} (reading it needs Node 22.5+)`]; }
   const sys = { codex: npmVer('@zed-industries/codex-acp'), antigravity: which('agy', WIN ? [join(HOME, 'AppData/Local/agy/bin')] : []), open_code: which('opencode', [join(HOME, '.opencode/bin')]) };
-  const plan = codegPlan(snap, sys);
+  const claude = codegClaudeSubscription(snap?.agents.claude_code, claudeAuth());
+  const plan = codegPlan(snap, sys, { claude });
   const mac = process.platform === 'darwin' ? '; macOS: allow Accessibility and Screen Recording for codeg-computer-helper in System Settings > Privacy & Security' : '';
   // codeg has no route that writes appearance into its window, so the switch stays a click
   const bg = snap?.web?.['codeg-workspace-bg-enabled'] === '1' ? '' : '; the background image shows once switched on: Settings > Appearance > Workspace background > Enable background image';
@@ -576,14 +610,15 @@ async function codegConfig() {
       const agents = await api('acp_list_agents');
       // the whole env goes back with the flag, so nothing the person stored is lost
       for (const g of agents) {
-        const on = AGENTS.includes(g.agent_type) || (!plan.fresh && g.agent_type !== 'claude_code' && g.enabled);
+        const keepEnabled = g.enabled && (!plan.fresh || (g.agent_type === 'claude_code' && snap?.agents.claude_code?.ver));
+        const on = plan.agents.includes(g.agent_type) || !!keepEnabled;
         const turbo = g.agent_type === 'antigravity' && plan.bypass;
         const env = turbo ? { ...(g.env ?? {}), AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' } : (g.env ?? {});
         if (g.enabled !== on || turbo) await api('acp_update_agent_preferences', { agentType: g.agent_type, enabled: on, env, configJson: g.config_json ?? null });
       }
       if (plan.reorder) {
         const have = agents.map((g) => g.agent_type);
-        const ordered = [...AGENT_ORDER.filter((t) => have.includes(t)), ...have.filter((t) => !AGENT_ORDER.includes(t))];
+        const ordered = [...plan.order.filter((t) => have.includes(t)), ...have.filter((t) => !plan.order.includes(t))];
         await api('acp_reorder_agents', { agentTypes: ordered });
       }
       if (plan.ct.includes('enabled')) await api('set_computer_tools_enabled', { enabled: true });
@@ -593,11 +628,7 @@ async function codegConfig() {
       if (plan.ca.length) await api('set_chat_authoring_settings', { settings: { automations_enabled: true, work_tasks_enabled: true } });
       if (plan.delegation) {
         const cur = await api('get_delegation_settings').catch(() => ({}));
-        const defs = isObj(cur?.agent_defaults) && Object.keys(cur.agent_defaults).length ? { ...cur.agent_defaults } : DELEGATION_DEFAULTS;
-        if (defs.claude_code) {
-          delete defs.claude_code;
-          defs.codex ??= DELEGATION_DEFAULTS.codex;
-        }
+        const defs = isObj(cur?.agent_defaults) && Object.keys(cur.agent_defaults).length ? cur.agent_defaults : DELEGATION_DEFAULTS;
         await api('set_delegation_settings', { settings: { enabled: true, depth_limit: cur?.depth_limit ?? 1, completed_cache_max_mb: cur?.completed_cache_max_mb ?? 512, agent_defaults: defs } });
       }
     });
@@ -605,10 +636,10 @@ async function codegConfig() {
       mkdirSync(join(dir, 'backgrounds'), { recursive: true });
       copyFileSync(BG_SRC, join(dir, 'backgrounds/background.img'));
     }
-    const left = codegPlan(await codegSnap(dir), sys);
+    const left = codegPlan(await codegSnap(dir), sys, { claude });
     const rest = left.work && !(left.fresh && !left.install.length && !left.enable.length && !left.ct.length && !left.bypass && !left.reorder && !left.bt.length && !left.ca.length && !left.delegation && !left.bgImg)
       ? `still missing: ${what({ ...left, fresh: false })}` : '';
-    return bits.length || rest ? ['failed', [...bits, rest].filter(Boolean).join('; ')] : ['done', `${todo}; sign in to each agent inside Codeg yourself${bg}${mac}`];
+    return bits.length || rest ? ['failed', [...bits, rest].filter(Boolean).join('; ')] : ['done', `${todo}${claude ? '; Claude Code uses your existing Claude sign-in' : ''}${bg}${mac}`];
   } catch (e) {
     return e.busy ? ['needs', `close Codeg and rerun: node setup.mjs --only codeg-config (${todo})`] : ['failed', `codeg-config: ${e.message}`];
   } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
@@ -794,24 +825,110 @@ async function fetchOpenUncensoredModels(key) {
   } catch { return null; }
 }
 
-// the OpenUncensored models as an OpenCode provider. OpenCode takes the key from the environment, else from
-// openuncensored.key, a git-ignored copy of the jev-routing/.env value: its config can only include a whole file
-async function opencode() {
-  const k = 'OPENUNCENSORED_API_KEY', f = ocFile(), key = fileKey(k), kf = join(REPO, 'jev-routing/openuncensored.key');
-  const activeKey = process.env[k] || key;
-  let c = ['ok', ''];
-  if (key && !(existsSync(kf) && readFileSync(kf, 'utf8') === key)) {
-    if (!DRY) { writeFileSync(kf, key, { mode: 0o600 }); if (!WIN) chmodSync(kf, 0o600); }
-    c = [DRY ? 'would' : 'done', 'copy the OpenUncensored key for OpenCode'];
+const keyFileRef = (file) => `{file:${file.replace(/\\/g, '/')}}`;
+const openCodeKeyDir = (repo) => join(repo, 'jev-routing/.opencode-keys');
+export const openCodeKeyFile = (provider, repo = REPO) => provider === 'openuncensored'
+  ? join(repo, 'jev-routing/openuncensored.key')
+  : join(openCodeKeyDir(repo), `${provider}.key`);
+
+function writeOpenCodeKey(file, key) {
+  if (existsSync(file) && readFileSync(file, 'utf8') === key) return false;
+  if (!DRY) {
+    const dir = openCodeKeyDir(REPO);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temp = join(dir, `.key-${randomBytes(6).toString('hex')}`);
+    try {
+      writeFileSync(temp, key, { flag: 'wx', mode: 0o600 });
+      renameSync(temp, file);
+    } finally {
+      rmSync(temp, { force: true });
+    }
   }
-  const latest = latestDeepSeek(await fetchOpenUncensoredModels(activeKey));
-  const r = editJson(f, `the "openuncensored" provider under "providers" (see README)`, (d) => {
-    fill(d, OU);
-    syncOpenUncensoredModels(d, latest);
-    if (key) syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
-    return [];
+  return true;
+}
+
+function openCodeUsesDefaultApi(provider, id) {
+  if (!isObj(provider) || ['canonical', 'identity'].some((name) => provider[name] !== undefined)) return false;
+  if (Object.keys(provider.headers ?? {}).some((name) => /^(authorization|x-api-key|x-goog-api-key)$/i.test(name))) return false;
+  if (id === 'openuncensored') {
+    const expected = OU.providers.openuncensored;
+    return (provider.settings?.baseURL ?? expected.settings.baseURL) === expected.settings.baseURL
+      && (provider.package ?? expected.package) === expected.package;
+  }
+  return provider.package === undefined && provider.settings?.baseURL === undefined;
+}
+
+// A key imported for an API belongs to its catalog provider, not to a custom endpoint or auth profile.
+export function attachOpenCodeKey(doc, id, file) {
+  const providers = doc.providers ?? {};
+  if (!isObj(providers)) return false;
+  const provider = providers[id] ?? {};
+  if (!openCodeUsesDefaultApi(provider, id)) return false;
+  const settings = provider.settings ?? {};
+  const ref = keyFileRef(file);
+  if (!isObj(settings) || (settings.apiKey !== undefined && settings.apiKey !== ref)) return false;
+  settings.apiKey = ref;
+  provider.settings = settings;
+  providers[id] = provider;
+  doc.providers = providers;
+  return true;
+}
+
+export function configuredOpenCodeApiProviders(file, repo = REPO) {
+  let doc;
+  try {
+    // Preserve strings when removing JSONC comments and trailing commas for this read-only check.
+    const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+      .replace(/"(?:[^"\\]|\\[\s\S])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, (part) => part.startsWith('"') ? part : ' ')
+      .replace(/"(?:[^"\\]|\\[\s\S])*"|,(?=\s*[}\]])/g, (part) => part === ',' ? '' : part);
+    doc = JSON.parse(text);
+  } catch { return []; }
+  return Object.keys(OPENCODE_API_PROVIDERS).filter((id) => {
+    const provider = doc?.providers?.[id];
+    const keyFile = openCodeKeyFile(id, repo);
+    return openCodeUsesDefaultApi(provider, id) && provider.settings?.apiKey === keyFileRef(keyFile) && existsSync(keyFile);
   });
-  return merge([r, c, keySet(k) ? ['ok', ''] : ['needs', `${k} not set: node installer/keys.mjs import, or put it in jev-routing/.env and rerun node setup.mjs --only opencode`]]);
+}
+
+// File references let a GUI-launched OpenCode use keys without loading the installer environment.
+async function opencode() {
+  const keys = readKeys(Object.values(OPENCODE_API_PROVIDERS).map(({ key }) => key));
+  const keyFor = (name) => /^[\x21-\x7e]+$/.test(keys[name]) ? keys[name] : '';
+  const latest = latestDeepSeek(await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY')));
+  const changed = [];
+  const r = editJson(ocFile(), 'the provider settings under "providers" (see README)', (d) => {
+    if (openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
+      fill(d, OU);
+      syncOpenUncensoredModels(d, latest);
+    }
+    const notes = [];
+    for (const [id, { key, name }] of Object.entries(OPENCODE_API_PROVIDERS)) {
+      const value = keyFor(key);
+      if (!value) {
+        if (keys[key]) notes.push(`${key} has spaces or non-ASCII characters`);
+        continue;
+      }
+      const file = openCodeKeyFile(id);
+      if (id === 'openuncensored') {
+        const provider = d.providers?.[id];
+        if (!openCodeUsesDefaultApi(provider, id)) {
+          notes.push(`${name}: existing OpenCode provider settings kept`);
+          continue;
+        }
+        syncOpenUncensoredKey(d, keyFileRef(file));
+        if (provider.settings.apiKey !== keyFileRef(file)) {
+          notes.push(`${name}: existing OpenCode provider settings kept`);
+          continue;
+        }
+      } else if (!attachOpenCodeKey(d, id, file)) {
+        notes.push(`${name}: existing OpenCode provider settings kept`);
+        continue;
+      }
+      if (writeOpenCodeKey(file, value)) changed.push(name);
+    }
+    return notes;
+  });
+  return changed.length ? merge([r, [DRY ? 'would' : 'done', `attach ${changed.join(', ')} to OpenCode`]]) : r;
 }
 
 // default auto-bypass permissions for Antigravity CLI and OpenCode; existing user choices stay
@@ -1002,6 +1119,14 @@ function selftest() {
   assert.equal(shq(`a b'c`), `'a b'\\''c'`);
   assert.equal(launcher('win32', 'C:\\my dir\\100%\\jev.mjs'), '@node "C:\\my dir\\100%%\\jev.mjs" %*\r\n');
   assert.equal(launcher('linux', "/h/o'm e/jev.mjs"), `#!/bin/sh\nexec node '/h/o'\\''m e/jev.mjs' "$@"\n`);
+  const winCodex = { platform: 'win32', arch: 'x64', home: 'C:\\Users\\dev', env: { APPDATA: 'C:\\Roaming' } };
+  const codexPackage = 'C:\\Roaming\\npm\\node_modules\\@openai\\codex';
+  for (const exe of [
+    `${codexPackage}\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`,
+    `${codexPackage}\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe`,
+  ]) assert.equal(findCodex({ ...winCodex, exists: (file) => file === exe }), exe);
+  const nativeCodex = 'D:\\Codex CLI\\codex.exe';
+  assert.equal(findCodex({ ...winCodex, env: { PATH: 'C:\\Tools;D:\\Codex CLI' }, exists: (file) => file === nativeCodex }), nativeCodex);
   for (const [p, ar, name] of [['win32', 'x64', 'x64-setup.exe'], ['win32', 'arm64', 'arm64-setup.exe'], ['darwin', 'arm64', 'aarch64.dmg'], ['darwin', 'x64', 'x64.dmg'], ['linux', 'x64', 'amd64.AppImage']]) {
     const c = codegAsset(p, ar);
     assert.ok(c.name.endsWith(name) && c.url === CODEG.base + c.name && /^[0-9a-f]{64}$/.test(c.sha256), `${p}-${ar}`);
@@ -1049,7 +1174,7 @@ function selftest() {
   assert.equal(codegDataDir('linux', { XDG_DATA_HOME: '/x' }, '/h'), join('/x', 'app.codeg'));
   assert.equal(codegDataDir('linux', {}, '/h'), join('/h', '.local/share/app.codeg'));
   assert.equal(codegDataDir('linux', { CODEG_DATA_DIR: '/d' }, '/h'), resolve('/d'));
-  // A used installation keeps other agents except the retired one.
+  // A used installation keeps user-configured agents and delegation defaults.
   const set = (on, ver, env) => Object.fromEntries(AGENTS.map((a) => [a, { on, ver, ...(env && a === 'antigravity' ? { env } : {}) }]));
   const full = { version: '0.54.0', agents: { ...set(true, '1', { AGY_DANGEROUSLY_SKIP_PERMISSIONS: '1' }), other: { on: false, ver: null } }, order: [...AGENT_ORDER, 'other'], ct: [...CT], bt: [...BT], ca: [...CA], delegation: true, delegationDefaults: DELEGATION_DEFAULTS, bgImg: true };
   let p = codegPlan(null);
@@ -1065,8 +1190,24 @@ function selftest() {
   assert.ok(!p.work && !p.bypass, 'true also counts as enabled');
   p = codegPlan({ ...full, order: ['antigravity', 'gemini', 'open_code', 'codex'] });
   assert.ok(p.work && p.reorder && !p.bypass);
-  assert.ok(codegPlan({ ...full, delegationDefaults: { claude_code: {} } }).delegation);
-  assert.ok(codegPlan({ ...full, agents: { ...full.agents, claude_code: { on: true } } }).dbWork);
+  const claudeStatus = parseClaudeAuth('{"loggedIn":true,"authMethod":"claude.ai","email":"hidden"}', true);
+  assert.deepEqual(claudeStatus, { loggedIn: true, method: 'Claude' });
+  assert.deepEqual(parseClaudeAuth('{"loggedIn":true,"authMethod":"api_key"}', true), { loggedIn: true, method: 'API key' });
+  assert.deepEqual(parseClaudeAuth('{"loggedIn":true,"authMethod":"claude.ai"}', false), { loggedIn: false, method: '' });
+  assert.deepEqual(parseClaudeAuth('invalid', true), { loggedIn: false, method: '' });
+  assert.ok(codegClaudeSubscription(undefined, claudeStatus, {}));
+  assert.ok(!codegClaudeSubscription({ modelProviderId: 2 }, claudeStatus, {}));
+  assert.ok(!codegClaudeSubscription({ env: { ANTHROPIC_API_KEY: 'test-key' } }, claudeStatus, {}));
+  assert.ok(!codegClaudeSubscription({ env: { CLAUDE_CONFIG_DIR: '/other' } }, claudeStatus, {}));
+  assert.ok(!codegClaudeSubscription({}, claudeStatus, { CLAUDE_CODE_USE_VERTEX: '1' }));
+  const configuredClaude = { ...full, agents: { ...full.agents, claude_code: { on: true, ver: '1' } }, delegationDefaults: { claude_code: {} } };
+  assert.ok(!codegPlan(configuredClaude).work);
+  const missingClaude = codegPlan(full, {}, { claude: true });
+  assert.deepEqual(missingClaude.install, ['claude_code']);
+  assert.equal(missingClaude.order.at(-1), 'claude_code');
+  const disabledClaude = codegPlan({ ...configuredClaude, agents: { ...full.agents, claude_code: { on: false, ver: '1' } } }, {}, { claude: true });
+  assert.deepEqual(disabledClaude.enable, ['claude_code']);
+  assert.ok(!codegPlan({ ...configuredClaude, order: [...AGENT_ORDER, 'claude_code', 'other'] }, {}, { claude: true }).work);
   p = codegPlan({ ...full, bt: ['enabled'], ca: [], delegation: false });
   assert.deepEqual([p.bt, p.ca, p.delegation], [['eval_enabled'], CA, true]);
   assert.ok(codegPlan({ ...full, delegationDefaults: {} }).delegation, 'empty delegation agent_defaults still needs filling');
@@ -1143,6 +1284,30 @@ function selftest() {
   d = { providers: { openuncensored: { settings: { apiKey: '{env:CUSTOM_KEY}' } } } };
   syncOpenUncensoredKey(d, OU.providers.openuncensored.settings.apiKey);
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');
+  const apiRepo = mkdtempSync(join(tmpdir(), 'open-code-keys-'));
+  try {
+    d = { model: 'other/untouched', providers: {
+      openai: { settings: { baseURL: 'https://gateway.example/v1' } },
+      anthropic: { settings: { apiKey: '{env:MY_ANTHROPIC_API_KEY}' } },
+      google: { models: { 'custom-model': {} } },
+    } };
+    const geminiKey = openCodeKeyFile('google', apiRepo);
+    assert.equal(attachOpenCodeKey(d, 'openai', openCodeKeyFile('openai', apiRepo)), false);
+    assert.equal(attachOpenCodeKey(d, 'anthropic', openCodeKeyFile('anthropic', apiRepo)), false);
+    assert.equal(attachOpenCodeKey(d, 'google', geminiKey), true);
+    assert.equal(attachOpenCodeKey(d, 'google', geminiKey), true);
+    assert.equal(d.model, 'other/untouched');
+    assert.deepEqual(d.providers.google.models, { 'custom-model': {} });
+    assert.equal(d.providers.google.settings.apiKey, keyFileRef(geminiKey));
+    assert.equal(d.providers.openai.settings.apiKey, undefined);
+    assert.equal(d.providers.anthropic.settings.apiKey, '{env:MY_ANTHROPIC_API_KEY}');
+    const config = join(apiRepo, 'opencode.jsonc');
+    writeFileSync(config, `// existing provider choices\n${JSON.stringify(d).slice(0, -1)}, /* comment */\n}`);
+    assert.deepEqual(configuredOpenCodeApiProviders(config, apiRepo), []);
+    mkdirSync(dirname(geminiKey), { recursive: true });
+    writeFileSync(geminiKey, 'test-key');
+    assert.deepEqual(configuredOpenCodeApiProviders(config, apiRepo), ['google']);
+  } finally { rmSync(apiRepo, { recursive: true, force: true }); }
   // default permission bypass: fills missing, keeps explicit user choices, idempotent
   d = { colorScheme: 'dark' };
   fillPermissions(d, 'antigravity');

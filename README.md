@@ -22,7 +22,15 @@ For terminal setup, replace `| sh` with `| sh -s -- --cli`.
 irm https://raw.githubusercontent.com/elricfd/model-tools/main/install.ps1 | iex
 ```
 
-Run `codex login` once. Preview a routing decision with `jev --pick "task"` or start Codex with `jev "task"`.
+## Accounts in Codeg
+
+Open the installer with `node installer/install-gui.mjs`. It checks existing Claude Code, Codex and Antigravity sign-ins. Sign in through the installer for any account you want to add. Antigravity uses the Google plan selected at sign-in. If a running Codeg has the agent disabled, enable it in **Settings → Agents**.
+
+The API keys step connects Claude, OpenAI, Gemini, OpenUncensored and OpenRouter through OpenCode. It also accepts existing environment variables and a Bitwarden `.env` block. Keep custom providers in OpenCode or add them under **Codeg → Settings → Model Providers**. If OpenCode already has custom settings for a provider or a commented JSONC config, review that config when the installer reports a pending sync.
+
+In a Codeg workspace, open **Jev Routing → New routed chat**. Refresh connected accounts, then use **Automatic** to follow the enabled account order or choose a specific account. Jev selects the Codex model when available. For API use, start a chat with the selected model, confirm it in the composer, and send when ready.
+
+On a Windows PC, if the Codex browser login cannot return to the CLI, enable device code login in ChatGPT security settings and choose **Use a device code** in the installer. Verify the CLI session with `codex login status` in PowerShell.
 
 ## Existing checkout
 

@@ -4,7 +4,70 @@
     "root": {
       "type": "Stack",
       "props": { "direction": "vertical", "gap": "md" },
-      "children": ["activeCard", "routesCard", "decisionsCard"]
+      "children": ["newChatCard", "activeCard", "routesCard", "decisionsCard"]
+    },
+    "newChatCard": {
+      "type": "Card",
+      "props": { "title": "New routed chat" },
+      "children": ["newChatBody"]
+    },
+    "newChatBody": {
+      "type": "Stack",
+      "props": { "direction": "vertical", "gap": "sm" },
+      "children": ["newChatTask", "refreshAccounts", "selectSubscription", "sendSubscription", "selectApiModel", "createApi", "copyTask", "accountsStatus", "newChatResult"]
+    },
+    "newChatTask": {
+      "type": "Textarea",
+      "props": { "label": "Task", "name": "task", "placeholder": null, "value": { "$bindState": "/newChat/task" }, "rows": 3 }
+    },
+    "refreshAccounts": {
+      "type": "Button",
+      "props": { "label": "Refresh connected accounts", "variant": "secondary" },
+      "on": { "press": { "action": "codeg.request", "params": { "name": "connectedAccounts", "resultPath": "/connectedAccounts" } } }
+    },
+    "selectSubscription": {
+      "type": "Select",
+      "props": { "label": "Subscription agent", "name": "subscriptionAgent", "placeholder": null, "value": { "$bindState": "/newChat/subscriptionAgent" }, "options": { "$state": "/connectedAccounts/subscriptions" } }
+    },
+    "sendSubscription": {
+      "type": "Button",
+      "props": { "label": "Send in a new subscription chat" },
+      "on": {
+        "press": {
+          "action": "codeg.request",
+          "params": { "name": "startSubscription", "input": { "$state": "/newChat" }, "resultPath": "/newChatResult" },
+          "onSuccess": { "action": "codeg.openConversation", "params": { "conversationId": { "$state": "/newChatResult/id" } } }
+        }
+      }
+    },
+    "selectApiModel": {
+      "type": "Select",
+      "props": { "label": "API model", "name": "apiModel", "placeholder": "Choose a model", "value": { "$bindState": "/newChat/apiModel" }, "options": { "$state": "/connectedAccounts/apiModels" } }
+    },
+    "createApi": {
+      "type": "Button",
+      "props": { "label": "Open new API chat to confirm model", "variant": "secondary", "disabled": { "$cond": { "$state": "/newChat/apiModel" }, "$then": false, "$else": true } },
+      "on": {
+        "press": {
+          "action": "codeg.request",
+          "params": { "name": "createApi", "input": { "$state": "/newChat" }, "resultPath": "/newChatResult" },
+          "onSuccess": { "action": "codeg.openConversation", "params": { "conversationId": { "$state": "/newChatResult/id" } } }
+        }
+      }
+    },
+    "copyTask": {
+      "type": "Button",
+      "props": { "label": "Copy task", "variant": "secondary" },
+      "visible": [{ "$state": "/newChat/apiModel" }, { "$state": "/newChat/task" }],
+      "on": { "press": { "action": "codeg.copy", "params": { "text": { "$state": "/newChat/task" } } } }
+    },
+    "accountsStatus": {
+      "type": "Text",
+      "props": { "text": { "$state": "/connectedAccounts/message" }, "variant": "muted" }
+    },
+    "newChatResult": {
+      "type": "Text",
+      "props": { "text": { "$state": "/newChatResult/message" }, "variant": "muted" }
     },
     "activeCard": {
       "type": "Card",
@@ -77,6 +140,9 @@
     }
   },
   "state": {
+    "newChat": { "task": "", "subscriptionAgent": "Automatic", "apiModel": "" },
+    "connectedAccounts": { "subscriptions": ["Automatic"], "apiModels": [], "message": "" },
+    "newChatResult": { "message": "" },
     "summary": "Loading routing state...",
     "statusBadge": "Idle",
     "statusVariant": "secondary",

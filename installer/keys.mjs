@@ -14,6 +14,13 @@ import { parseEnv } from '../jev-routing/providers.mjs';
 
 const REPO = resolve(import.meta.dirname, '..'), WIN = process.platform === 'win32', MAC = process.platform === 'darwin';
 export const DIRS = ['jev-routing', 'screenlive'];
+export const OPENCODE_API_PROVIDERS = {
+  anthropic: { key: 'ANTHROPIC_API_KEY', name: 'Claude API' },
+  openai: { key: 'OPENAI_API_KEY', name: 'OpenAI API' },
+  google: { key: 'GEMINI_API_KEY', name: 'Gemini API' },
+  openuncensored: { key: 'OPENUNCENSORED_API_KEY', name: 'OpenUncensored' },
+  openrouter: { key: 'OPENROUTER_API_KEY', name: 'OpenRouter API' },
+};
 const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
 // key name -> folder whose .env.example lists it; per-computer settings do not end in _API_KEY
@@ -21,6 +28,12 @@ export const homes = (repo = REPO) => Object.fromEntries(DIRS.flatMap((d) => Obj
 
 // environment first, as the tools read it; registry covers a setx newer than this terminal
 export const fromEnv = (n) => process.env[n] || (WIN && spawnSync('reg', ['query', 'HKCU\\Environment', '/v', n], { encoding: 'utf8', windowsHide: true }).stdout?.match(/REG_\w+\s+(\S+)/)?.[1]) || '';
+
+export function readKeys(names, { repo = REPO, envLookup = fromEnv } = {}) {
+  const locations = homes(repo);
+  const stored = Object.fromEntries(DIRS.map((dir) => [dir, parseEnv(read(join(repo, dir, '.env')))]));
+  return Object.fromEntries(names.map((name) => [name, envLookup(name) || stored[locations[name]]?.[name] || '']));
+}
 
 export function putKey(text, name, value) {
   const line = `${name}=${value}`, re = new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=.*$`, 'm');
@@ -113,7 +126,7 @@ const clearIf = (text) => { if (norm(clip()) === norm(text)) { clip(''); console
 // ---------- commands ----------
 
 async function doExport() {
-  const vals = Object.entries(homes()).map(([k, d]) => [k, fromEnv(k) || parseEnv(read(join(REPO, d, '.env')))[k] || '']);
+  const vals = Object.entries(readKeys(Object.keys(homes())));
   const set = vals.filter(([, v]) => v), none = vals.filter(([, v]) => !v).map(([k]) => k);
   if (!set.length) throw new Error('no keys are set on this computer');
   const block = `# model-tools keys\n${set.map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
@@ -141,7 +154,7 @@ function doImport(args) {
     clearIf(text);
     if (WIN && /0x1\b/.test(spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Clipboard', '/v', 'EnableClipboardHistory'], { encoding: 'utf8', windowsHide: true }).stdout ?? '')) console.log('clipboard history is on: press Win+V and delete the note from it');
   }
-  // hands the OpenUncensored key to OpenCode
+  // Attach supported API keys to OpenCode after an import.
   process.exitCode = spawnSync(process.execPath, [join(REPO, 'setup.mjs'), '--only', 'opencode'], { stdio: 'inherit' }).status ?? 1;
 }
 
@@ -154,12 +167,16 @@ async function selftest() {
   try {
     for (const d of DIRS) { mkdirSync(join(repo, d)); copyFileSync(join(REPO, d, '.env.example'), join(repo, d, '.env.example')); }
     const env = (d) => parseEnv(read(join(repo, d, '.env')));
-    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nUNKNOWN_API_KEY=old\r\nPATH=/evil\r\n';
-    assert.deepEqual(importKeys(note, { repo }), { added: ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'], same: [], kept: [], bad: [] });
+    const note = '# model-tools keys\r\nTYPESAFE_API_KEY=t1\r\nOPENAI_API_KEY=o1\r\nGEMINI_API_KEY=g1\r\nANTHROPIC_API_KEY=a1\r\nOPENROUTER_API_KEY=r1\r\nUNKNOWN_API_KEY=old\r\nPATH=/evil\r\n';
+    const imported = ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY'];
+    assert.deepEqual(importKeys(note, { repo }), { added: imported, same: [], kept: [], bad: [] });
     assert.deepEqual(importKeys('OPENAI_API_KEY=two words', { repo }).bad, ['OPENAI_API_KEY']);
     if (!WIN) assert.equal(statSync(join(repo, 'jev-routing/.env')).mode & 0o777, 0o600);
     assert.ok(env('jev-routing').TYPESAFE_API_KEY === 't1' && env('jev-routing').OPENAI_API_KEY === 'o1' && env('screenlive').GEMINI_API_KEY === 'g1' && !('PATH' in env('jev-routing')) && !('UNKNOWN_API_KEY' in env('jev-routing')) && 'PROJECT_DIR' in env('screenlive'));
-    assert.deepEqual(importKeys(note, { repo }).same, ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']);
+    assert.deepEqual(importKeys(note, { repo }).same, imported);
+    assert.deepEqual(readKeys(imported, { repo, envLookup: (key) => key === 'GEMINI_API_KEY' ? 'g-env' : '' }), {
+      TYPESAFE_API_KEY: 't1', OPENAI_API_KEY: 'o1', ANTHROPIC_API_KEY: 'a1', OPENROUTER_API_KEY: 'r1', GEMINI_API_KEY: 'g-env',
+    });
     assert.deepEqual(importKeys('GEMINI_API_KEY=g2', { repo }).kept, ['GEMINI_API_KEY']);
     assert.equal(env('screenlive').GEMINI_API_KEY, 'g1');
     assert.deepEqual(importKeys('GEMINI_API_KEY=g2', { repo, replace: true }).added, ['GEMINI_API_KEY']);
@@ -167,7 +184,7 @@ async function selftest() {
     assert.deepEqual(Object.values(importKeys('hello', { repo })).flat(), []);
   } finally { rmSync(repo, { recursive: true, force: true }); }
   assert.equal(hints().TYPESAFE_API_KEY, 'TypeSafe: jev');
-  assert.equal(hints().OPENAI_API_KEY, 'OpenAI: optional API model listing in models.mjs');
+  assert.equal(hints().OPENAI_API_KEY, 'OpenAI API: OpenCode models and API model listing');
   // a fake terminal: typing, a paste with arrow keys in it, backspace, then Enter
   const tty = Object.assign(new EventEmitter(), { setRawMode: (m) => { tty.raw = m; }, resume() {}, pause() {} }), shown = [];
   const p = masked('K: ', tty, { write: (s) => shown.push(s) });

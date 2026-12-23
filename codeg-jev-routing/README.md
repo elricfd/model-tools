@@ -4,6 +4,8 @@ Codeg extension (`codeg >= 0.54.0`) that shows active Jev model routing in the s
 
 Watches `~/.local/state/jev/routing.jsonl` (written by `jev-routing/decider.mjs`, `council.mjs` and `jev.mjs`) and falls back to `~/.local/state/jev/usage.jsonl`. On activation, which happens each time Codeg starts the extension, it also starts one `node update.mjs` check in the model-tools checkout it was built in (the path is baked into `dist/` by `build.mjs`); results go to `~/.model-tools-update.log`.
 
+Open the Jev Routing panel in a workspace and enter a task under **New routed chat**. **Automatic** uses the first available subscription agent in your Codeg order. Refresh connected accounts to pick a specific agent or API model. The subscription action asks Jev for the model when the agent is Codex and uses the agent's default when Jev is unavailable. For a metered API route, open a chat with the model preselected and confirm the actual model in the composer before you send.
+
 It also contributes one MCP server, `freefall`, to Codex sessions only: `mcp/freefall.js` starts the MCP server of the Freefall installed by `node setup.mjs --only freefall` (`python -I -B -m freefall.cli mcp` from the install's own Python) and hands it stdin and stdout. Keys Freefall needs (`TYPESAFE_API_KEY`, `GEMINI_API_KEY`) are read from the checkout's `.env` files into that process's environment when not already set; an OpenAI key is never added. Without Freefall, or on Linux, the server answers with no tools.
 
 For every agent except Codex, which has these hooks in `~/.codex/hooks.json`, it runs three of the checkout's hook scripts with the payload Codex would send them:
@@ -14,7 +16,7 @@ For every agent except Codex, which has these hooks in `~/.codex/hooks.json`, it
 
 What lint and the gate flag goes back to the agent as the next prompt, which you see in the conversation. The gate stops after three rounds, and lint shows each flag once per conversation. Codeg learns which files a turn edited from the agent's own tool reports, so an agent that reports no file paths gets the design note only. Delegated sessions are not checked.
 
-Capabilities: `hooks:prompt`, `events:tool`, `events:turn`, `conversations:read`, `conversations:write` (to send the flags back) and `folders:read` (the folder the gate may run a `--selftest` in).
+Capabilities include `agents:read` to check Codeg's enabled agents and `conversations:write` to start routed chats and send check flags. The hooks also use `hooks:prompt`, `events:tool`, `events:turn`, `conversations:read` and `folders:read`.
 
 `node setup.mjs --only update` builds and installs it into a running Codeg, agreeing to those capabilities with `-y`, and removes the old six-hourly update job.
 

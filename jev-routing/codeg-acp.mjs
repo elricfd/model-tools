@@ -171,11 +171,15 @@ else (await import(wrapper)).start(fileURLToPath(new URL('./index.js', import.me
 if (process.argv[1] === import.meta.filename) {
   const mode = process.argv[2];
   if (mode === '--selftest') await selftest();
+  else if (mode === '--pick-stdin') {
+    const { status, choice } = await classify(readFileSync(0, 'utf8').trim());
+    console.log(JSON.stringify({ status, model: status === 'ok' ? MODELS[choice] : undefined }));
+  }
   else if (mode === '--install' || mode === '--uninstall') {
     const bin = join(homedir(), '.codeg/npm-global/bin/codex-acp');
     install(bin, mode === '--uninstall');
     console.log(bin, '->', readlinkSync(bin));
-  } else throw new Error('Use --install, --uninstall or --selftest');
+  } else throw new Error('Use --install, --uninstall, --pick-stdin or --selftest');
 }
 
 async function selftest() {

@@ -1,5 +1,6 @@
 .env
 openuncensored.key
+/jev-routing/.opencode-keys/
 setup.log
 node_modules/
 __pycache__/

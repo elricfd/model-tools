@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 export const MODELS = { low: 'gpt-6.2-sol', medium: 'gpt-6.2-sol', high: 'gpt-6.3-astra', xhigh: 'gpt-6.3-astra' };
 
@@ -20,14 +20,25 @@ export const bypassJev = (text) => /\bbypass\s+jev\b/i.test(text);
 export const promptId = (text) => createHash('sha256').update(text.trim()).digest('hex');
 
 // Desktop launches have a short PATH. On Windows avoid passing prompts through cmd.exe.
-export function findCodex() {
-  if (process.env.CODEX_BIN) return process.env.CODEX_BIN;
-  const win = process.platform === 'win32';
-  const dirs = [...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
-    join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin',
-    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin'];
-  const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
-  return dirs.flatMap((d) => win ? [join(d, 'codex.exe'),
-    join(d, 'node_modules/@openai/codex/node_modules/@openai', 'codex-win32-' + process.arch, 'vendor', triple, 'codex/codex.exe'),
-    join(d, 'node_modules/@openai/codex/vendor', triple, 'codex/codex.exe')] : [join(d, 'codex')]).find(existsSync);
+export function findCodex({ env = process.env, platform = process.platform, arch = process.arch, home = homedir(), exists = existsSync } = {}) {
+  if (env.CODEX_BIN) return env.CODEX_BIN;
+  const path = platform === 'win32' ? win32 : posix;
+  const dirs = [...(env.PATH ?? '').split(path.delimiter).filter(Boolean), path.join(home, '.local/bin')];
+  if (platform !== 'win32') {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin');
+    return dirs.map((dir) => path.join(dir, 'codex')).find(exists);
+  }
+
+  dirs.push(path.join(env.APPDATA || path.join(home, 'AppData/Roaming'), 'npm'));
+  const triple = (arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+  const packageName = `codex-win32-${arch}`;
+  return dirs.flatMap((dir) => {
+    const scope = path.join(dir, 'node_modules/@openai');
+    const wrapper = path.join(scope, 'codex');
+    const packages = [path.join(wrapper, 'node_modules/@openai', packageName), path.join(scope, packageName), wrapper];
+    return [path.join(dir, 'codex.exe'), ...packages.flatMap((pkg) => [
+      path.join(pkg, 'vendor', triple, 'bin/codex.exe'),
+      path.join(pkg, 'vendor', triple, 'codex/codex.exe'),
+    ])];
+  }).find(exists);
 }
