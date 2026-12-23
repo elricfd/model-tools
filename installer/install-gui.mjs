@@ -556,7 +556,8 @@ function createJobManager(ctx, broadcast) {
         current.ok = Boolean(ok) && !current.cancelled;
         current.child = null;
       }
-      broadcast('job', snapshot());
+      // Send the setup result with fresh desktop checks, never with pre-install flags.
+      if (kind !== 'setup') broadcast('job', snapshot());
       broadcast('state', await inspectSystem(ctx));
     }).catch(async (e) => {
       pushLog(`error: ${e.message}`);
@@ -1018,19 +1019,35 @@ function keyInfo(name) {
   return state?.keys?.find((k) => k.name === name) || { name, set: false, source: 'none' };
 }
 
+function unverifiedSteps() {
+  const { job, meta, desktop } = state;
+  const checks = {
+    'oc-desktop': desktop.installed, 'oc-jev': desktop.plugin,
+    'computer-use': desktop.control && desktop.approval,
+    'oc-live': desktop.live, 'oc-buddy': desktop.buddy, rustdesk: desktop.rust,
+  };
+  return meta.steps.filter(id => !job.steps.some(s => s.step === id) || (Object.hasOwn(checks, id) && !checks[id]));
+}
+
+function guidedOutcome() {
+  const { job, meta } = state;
+  if (job?.kind !== 'setup' || job.totalSteps !== meta.steps.length) return 'idle';
+  if (job.running) return 'running';
+  if (job.cancelled) return 'cancelled';
+  const failed = !job.ok || job.steps.some(s => s.status === 'failed');
+  if (job.label === 'Dry run') return failed || job.steps.length !== job.totalSteps ? 'previewFailed' : 'preview';
+  if (failed) return 'failed';
+  if (job.steps.some(s => !['ok', 'done', 'skipped'].includes(s.status))) return 'review';
+  return unverifiedSteps().length ? 'incomplete' : 'complete';
+}
+
 function stepDone(id) {
   if (!state) return false;
   const a = state.agents;
   if (id === 'github') return a.github.loggedIn;
   if (id === 'claude' || id === 'codex' || id === 'antigravity') return a[id].subscription;
   if (id === 'keys') return state.keys.some((key) => key.set);
-  if (id === 'install') {
-    const job = state.job;
-    return Boolean(job?.kind === 'setup' && job.label !== 'Dry run' && job.totalSteps === state.meta.steps.length && !job.running && job.ok
-      && state.desktop.installed && state.desktop.plugin && state.desktop.control && state.desktop.approval
-      && state.meta.steps.every(id => job.steps.some(s => s.step === id))
-      && !job.steps.some((s) => ['needs', 'failed', 'would'].includes(s.status)));
-  }
+  if (id === 'install') return guidedOutcome() === 'complete';
   return false;
 }
 
@@ -1075,7 +1092,7 @@ function renderProgressBlock(job) {
   if (job?.kind !== 'setup') return '';
   const steps = job.steps || [];
   const total = job.totalSteps || state.meta.steps.length || 18;
-  const pct = job.running ? Math.min(96, Math.round((steps.length / total) * 100)) : 100;
+  const pct = Math.min(job.running ? 96 : 100, Math.round((steps.length / total) * 100));
   const okCount = steps.filter((x) => x.status === 'ok' || x.status === 'done' || x.status === 'would').length;
   const needCount = steps.filter((x) => x.status === 'needs').length;
   const failCount = steps.filter((x) => x.status === 'failed').length;
@@ -1190,7 +1207,7 @@ function renderDesktop() {
   const job = state.job;
   if (job?.reopen) h += '<div class="warn-note">Finish any system prompts, then reopen OpenCode.</div>';
   const progress = renderProgressBlock(job);
-  h += job?.kind === 'setup' && !job.running && job.ok && job.steps.every(s => ['ok', 'done'].includes(s.status))
+  h += job?.kind === 'setup' && job.label !== 'Dry run' && !job.running && job.ok && job.steps.length === job.totalSteps && job.steps.every(s => ['ok', 'done'].includes(s.status))
     ? '<details><summary>Setup complete</summary>' + progress + '</details>' : progress;
   if (state.job?.running && state.job.kind === 'setup') h += '<div class="row"><button type="button" id="btn-cancel-job">Cancel</button></div>';
   return h + '<div class="foot"><a class="btn" href="https://opencode.ai/mobile" target="_blank" rel="noopener noreferrer">iPhone setup</a>'
@@ -1222,6 +1239,12 @@ function renderGuided() {
   const step = WIZARD[stepIdx];
   const busy = Boolean(state.job?.running);
   const a = state.agents;
+  const outcome = step.id === 'install' ? guidedOutcome() : 'idle';
+  const title = {
+    running: state.job?.label === 'Dry run' ? 'Checking setup' : 'Installing',
+    preview: 'Dry run complete', previewFailed: 'Dry run failed', complete: 'Setup complete', cancelled: 'Setup cancelled',
+    review: 'Setup needs attention', failed: 'Setup failed', incomplete: 'Setup incomplete',
+  }[outcome] || step.title;
 
   if (step.id === 'overview') {
     const featured = ['oc-desktop', 'codex', 'jev', 'computer-use', 'oc-live', 'oc-buddy', 'rustdesk', 'screenpipe'];
@@ -1264,9 +1287,15 @@ function renderGuided() {
       + '</div></details>';
   } else {
     const job = state.job;
-    const isSetup = job?.kind === 'setup' && job.totalSteps === state.meta.steps.length;
-    if (isSetup) {
+    if (outcome === 'complete') {
+      body = (job.reopen ? '<p>Reopen OpenCode to load the changes.</p>' : '')
+        + '<details><summary>Installation details</summary>' + renderProgressBlock(job) + '</details>';
+    } else if (outcome !== 'idle') {
       body = renderProgressBlock(job);
+      if (outcome === 'incomplete') {
+        const names = unverifiedSteps().map(id => component(id)[0]).join(', ');
+        body = '<div class="row">Could not verify ' + esc(names) + '<button type="button" id="btn-recheck">Refresh</button></div>' + body;
+      }
     } else {
       const rows = [
         ['GitHub', a.github.loggedIn ? '@' + a.github.account : 'Not signed in', a.github.loggedIn],
@@ -1282,17 +1311,21 @@ function renderGuided() {
         '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v' + (ok ? ' ready' : '') + '">' + esc(v) + '</span></div>'
       ).join('') + '</div>';
     }
-    if (!isSetup || !job.running) body += renderRulesPreview();
+    if (!busy && outcome !== 'complete') body += renderRulesPreview();
   }
 
   let leftFoot = stepIdx > 0 ? '<button type="button" id="btn-back"' + (busy ? ' disabled' : '') + '>Back</button>' : '<span></span>';
   let rightFoot = '';
   if (step.id === 'install') {
-    const ran = state.job?.kind === 'setup' && state.job.label !== 'Dry run' && state.job.totalSteps === state.meta.steps.length;
-    rightFoot = busy
-      ? '<button type="button" id="btn-cancel-job">Cancel</button>'
-      : '<button type="button" class="ghost" id="btn-dry">Dry run</button>'
-        + '<button type="button" class="primary" id="btn-ok">' + (ran ? 'Run full setup' : 'Install all') + '</button>';
+    if (outcome === 'complete') {
+      rightFoot = '<button type="button" class="primary" id="btn-finish">Done</button>';
+    } else if (busy) {
+      rightFoot = '<button type="button" id="btn-cancel-job">Cancel</button>';
+    } else {
+      const action = outcome === 'idle' || state.job.label === 'Dry run' ? 'Install all' : 'Retry setup';
+      rightFoot = '<button type="button" class="ghost" id="btn-dry">Dry run</button>'
+        + '<button type="button" class="primary" id="btn-ok">' + action + '</button>';
+    }
   } else if (step.id === 'keys') {
     rightFoot = '<button type="button" class="primary" id="btn-next"' + (busy ? ' disabled' : '') + '>Save and continue</button>';
   } else {
@@ -1302,7 +1335,7 @@ function renderGuided() {
 
   return '<div class="wizard">' + rail
     + '<main class="pane"><div class="pane-top">'
-    + '<div class="sec-head"><h2>' + esc(step.title) + '</h2><span class="step-count">Step ' + (stepIdx + 1) + ' of ' + WIZARD.length + '</span></div>'
+    + '<div class="sec-head"><h2 aria-live="polite">' + esc(title) + '</h2><span class="step-count">Step ' + (stepIdx + 1) + ' of ' + WIZARD.length + '</span></div>'
     + '<div class="stage">' + body + '</div></div>'
     + '<footer class="pane-foot">' + leftFoot + '<div class="row">' + rightFoot + '</div></footer></main></div>';
 }
@@ -1398,6 +1431,7 @@ function render() {
   $('btn-open-desktop').hidden = !state.desktop.installed;
   for (const id of ['mode-guided', 'mode-desktop', 'btn-open-desktop']) $(id).disabled = Boolean(state.job?.running);
   $('app-body').innerHTML = mode === 'desktop' ? renderDesktop() : mode === 'guided' ? renderGuided() : renderAdvanced();
+  $('btn-quit').hidden = Boolean($('btn-finish'));
   bindDynamic();
   if ((mode === 'desktop' || state.job?.kind === 'setup') && state.desktop.offerChatGPT && !offeredChatGPT && !state.job?.running && !state.job?.cancelled
       && state.job?.label !== 'Dry run' && !$('phone-code').open) {
@@ -1444,6 +1478,7 @@ function runAdvancedSetup(dry) {
 }
 
 function bindDynamic() {
+  if ($('btn-finish')) $('btn-finish').onclick = () => $('btn-quit').click();
   if ($('mode-advanced')) $('mode-advanced').onclick = () => { captureInputs(); mode = 'advanced'; render(); };
   if ($('btn-recheck')) $('btn-recheck').onclick = async () => {
     $('btn-recheck').disabled = true;
@@ -1503,8 +1538,11 @@ $('mode-desktop').onclick = () => { captureInputs(); mode = 'desktop'; render();
 $('mode-guided').onclick = () => { captureInputs(); mode = 'guided'; render(); };
 $('btn-open-desktop').onclick = () => api('/api/open-desktop', {}).then(() => toast('Opening OpenCode…')).catch((e) => toast(e.message));
 $('btn-quit').onclick = async () => {
+  const complete = Boolean($('btn-finish'));
   try { await api('/api/quit', {}); } catch {}
-  document.body.innerHTML = '<div class="shell-wrap"><div class="window"><div class="adv"><p>Installer stopped.</p></div></div></div>';
+  es.close();
+  document.body.innerHTML = '<div class="shell-wrap"><div class="window"><div class="adv"><p>'
+    + (complete ? 'Setup complete. You can close this window.' : 'Installer stopped.') + '</p></div></div></div>';
 };
 
 document.addEventListener('keydown', (e) => {
@@ -1941,6 +1979,30 @@ async function selftest() {
       assert.equal((await post('/api/open-rustdesk', { exe: '/untrusted' })).status, 400);
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
       assert.deepEqual(initial.meta.steps, [...STEPS, 'oc-live', 'oc-buddy', 'rustdesk']);
+      // Render the actual wizard with no network calls or installed applications.
+      const page = new Script(html.match(/<script>([\s\S]+)<\/script>/)[1] + `
+        stepIdx = WIZARD.length - 1;
+        (input) => { state = input; return renderGuided(); }
+      `).runInNewContext({
+        document: { getElementById: () => ({}), querySelector: () => ({}), addEventListener() {} },
+        fetch: () => new Promise(() => {}), EventSource: class { addEventListener() {} },
+      });
+      const ready = { installed: true, plugin: true, control: 'Peekaboo', approval: true, live: true, buddy: true, rust: true };
+      const results = GUI_STEPS.map(step => ({ step, status: 'ok' }));
+      const finish = (job, desktop = ready) => page({ ...initial, desktop, job: {
+        kind: 'setup', label: 'Installing', totalSteps: results.length, steps: results, ok: true, ...job,
+      } });
+      assert.match(finish(), /Setup complete[\s\S]*Installation details[\s\S]*id="btn-finish">Done/);
+      assert.doesNotMatch(finish(), /id="btn-ok"|Run full setup/);
+      assert.match(finish({ label: 'Dry run' }), /Dry run complete[\s\S]*Install all/);
+      assert.match(finish({ label: 'Dry run', ok: false }), /Dry run failed/);
+      assert.match(finish({ running: true }), /btn-cancel-job/);
+      assert.match(finish({ cancelled: true, ok: false }), /Setup cancelled/);
+      assert.match(finish({ ok: false }), /Setup failed[\s\S]*Retry setup/);
+      assert.match(finish({ steps: results.slice(1) }), /Setup incomplete/);
+      assert.match(finish({}, { ...ready, approval: false }), /Setup incomplete/);
+      assert.match(finish({ steps: [...results.slice(1), { step: 'codex', status: 'needs' }] }), /Setup needs attention/);
+      assert.doesNotMatch(finish({ totalSteps: 1 }), /Setup complete/);
       // Exercise the same child command as the real installer without touching the host.
       writeFileSync(join(fakeRepo, 'setup.mjs'), "import { writeFileSync } from 'node:fs'; writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));");
       const checkSetup = async (request, steps) => {
