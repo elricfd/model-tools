@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, chmodSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const desktop = '2.6.7';
 const peek = '4.11.0';
@@ -24,8 +25,27 @@ export function desktopAsset(plat, arch) {
   return image && release('anomalyco/opencode', desktop, 'opencode-desktop-' + image[0], image[1]);
 }
 
+// A long synchronous build can leave a stale connection in the HTTP pool.
+// The built-in fetch has no retry option. Only retry before writing a file.
+export async function releaseResponse(url, timeout) {
+  const signal = AbortSignal.timeout(timeout);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(url, { signal });
+      if (attempt === 2 || ![408, 500, 502, 503, 504].includes(res.status) || res.headers.has('retry-after')) return res;
+      await res.body?.cancel();
+    } catch (e) {
+      if (attempt === 2 || signal.aborted || !(e instanceof TypeError)) {
+        const asset = basename(new URL(url).pathname);
+        throw new Error(`Could not download ${asset} (${e.cause?.code || e.name})`, { cause: e });
+      }
+    }
+    await delay(500 * 2 ** attempt, undefined, { signal });
+  }
+}
+
 export async function fetchChecked(a, file) {
-  const res = await fetch(a.url, { signal: AbortSignal.timeout(20 * 60000) });
+  const res = await releaseResponse(a.url, 20 * 60000);
   if (!res.ok) return `download ${a.name}: HTTP ${res.status}`;
   await pipeline(res.body, createWriteStream(file, { flags: 'wx' }));
   const h = createHash('sha256');

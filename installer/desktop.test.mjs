@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { desktopAsset, desktopPaths, fetchChecked, installDesktop } from './desktop.mjs';
+import { desktopAsset, desktopPaths, fetchChecked, installDesktop, releaseResponse } from './desktop.mjs';
 import { configureDesktop, configureJev, desktopStatus } from './opencode-config.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
@@ -48,12 +48,28 @@ test('Windows dry run makes no download and existing installations are kept', as
 
 test('rejects a mismatched download and never overwrites an existing file', async t => {
   const path = join(fixture(t), 'app');
-  t.mock.method(globalThis, 'fetch', async () => new Response('unexpected content'));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('unexpected content'));
   const asset = desktopAsset('darwin', 'arm64');
   assert.match(await fetchChecked(asset, path), /SHA-256 mismatch/);
+  assert.equal(fetch.mock.callCount(), 1);
   writeFileSync(path, 'keep');
   await assert.rejects(fetchChecked(asset, path), { code: 'EEXIST' });
   assert.equal(readFileSync(path, 'utf8'), 'keep');
+});
+
+test('retries a lost connection and transient HTTP errors, but leaves a missing release alone', async t => {
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    count++;
+    if (count === 1) throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } });
+    if (count === 2) return new Response('', { status: 502 });
+    return count === 3 ? new Response('ok') : new Response('', { status: 404 });
+  });
+  const { url } = desktopAsset('darwin', 'arm64');
+  assert.equal(await (await releaseResponse(url, 10000)).text(), 'ok');
+  assert.equal(count, 3);
+  assert.equal((await releaseResponse(url, 10000)).status, 404);
+  assert.equal(count, 4);
 });
 
 test('registers Jev and background control once and keeps providers, plugins and other tools', t => {

@@ -6,6 +6,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { releaseResponse } from './desktop.mjs';
 
 const runFile = promisify(execFile);
 
@@ -46,7 +47,7 @@ async function matchesHash(path, expected) {
 }
 
 async function downloadVerified(release, path) {
-  const response = await fetch(release.url, { signal: AbortSignal.timeout(5 * 60_000) });
+  const response = await releaseResponse(release.url, 5 * 60_000);
   if (!response.ok || !response.body) throw new Error(`download failed (HTTP ${response.status})`);
   await pipeline(Readable.fromWeb(response.body), createWriteStream(path, { flags: 'wx' }));
   if (!await matchesHash(path, release.sha256)) throw new Error(`${release.name} failed SHA-256 verification`);

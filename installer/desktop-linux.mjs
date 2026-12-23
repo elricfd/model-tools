@@ -4,6 +4,7 @@ import { constants, createReadStream } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
+import { releaseResponse } from './desktop.mjs';
 
 const run = promisify(execFile);
 
@@ -81,7 +82,7 @@ function sha256(bytes) {
 }
 
 async function getArchive(url, asset) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  const response = await releaseResponse(url, 60_000);
   if (!response.ok || !response.body) throw new Error(`download returned HTTP ${response.status}`);
   const chunks = [];
   let size = 0;
