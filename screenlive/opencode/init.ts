@@ -167,7 +167,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
           help: "Sends the selected view, messages and optional mic audio to Google. API charges may apply." }),
         ...sound(s),
         canControl && ui.checkbox({
-          key: "control", text: "Control", checked: s.control, help: "Approve each click or scroll in this window",
+          key: "control", text: "Control", checked: s.control, help: "Approve each action in this window",
           onChange(e) {
             if (s !== share || s.live || !s.source.control) return
             s.control = !!e.checked
@@ -225,7 +225,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       ]),
       s.typing && ui.row({ gap: 6, align: "center" }, [
         ui.field({ key: "message", editor: s.editor, disabled: !s.ready, grow: 1, minW: 0, size: "small",
-          label: "Message Gemini Live", placeholder: "Message Gemini Live", onSubmit: submit }),
+          label: "Message Gemini Live", placeholder: s.control ? "Ask for an action" : "Message Gemini Live", onSubmit: submit }),
         ui.iconButton({ label: "Send", help: "Send to Gemini Live", icon: "arrow-up", variant: "ghost", disabled: !s.ready, size: "small", onPress: submit })
       ])
     ]

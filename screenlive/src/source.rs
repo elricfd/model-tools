@@ -44,6 +44,10 @@ impl Source {
         })
     }
 
+    pub fn is_ableton(&self) -> bool {
+        self.target.is_some() && self.owner.starts_with("com.ableton.live/")
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.target.is_some() {
             "window"
@@ -340,6 +344,21 @@ mod tests {
         assert!(selected.matches(&monitor(7, "Panel A")));
         assert!(!selected.matches(&monitor(8, "Panel A")));
         assert!(!selected.matches(&monitor(7, "Panel B")));
+    }
+
+    #[test]
+    fn ableton_requires_a_window_owned_by_live() {
+        assert!(
+            Source::window(1, 4, "Live", "com.ableton.live", "Untitled")
+                .unwrap()
+                .is_ableton()
+        );
+        assert!(
+            !Source::window(1, 4, "Live", "fake.app", "Ableton Live")
+                .unwrap()
+                .is_ableton()
+        );
+        assert!(!Source::monitor(4, "Live".into(), "com.ableton.live/Live".into()).is_ableton());
     }
 
     #[test]

@@ -385,6 +385,15 @@ async function openCodeJev() {
   return config[0] === 'needs' ? config : merge([config, await rules(true)]);
 }
 
+function screenCommand(dir, dry) {
+  const file = join(dir, 'commands', 'screen.md');
+  if (existsSync(file)) return ['ok', 'Existing /screen command kept'];
+  if (dry) return ['would', 'Add /screen to OpenCode'];
+  mkdirSync(dirname(file), { recursive: true });
+  copyFileSync(join(REPO, 'installer/commands/screen.md'), file, constants.COPYFILE_EXCL);
+  return ['done', 'Added /screen to OpenCode'];
+}
+
 async function computerUse(choice) {
   if (choice && !WIN) return ['skipped', 'Windows only'];
   const options = { home: HOME, env: process.env, arch: process.arch, dry: DRY };
@@ -406,7 +415,11 @@ async function computerUse(choice) {
   const { status, message, command } = result;
   if (!command || !['ok', 'done'].includes(status)) return [status, message];
   const config = editJson(ocFile(), 'register desktop MCP and ask before desktop actions', d => configureDesktop(d, command, Boolean(choice)));
-  return merge([[status, message], config]);
+  const steps = [[status, message], config];
+  if (process.platform === 'darwin' && ['ok', 'done', 'would'].includes(config[0])) {
+    steps.push(screenCommand(dirname(ocFile()), DRY));
+  }
+  return merge(steps);
 }
 
 function macInstall(dmg, tmp) {
@@ -888,6 +901,13 @@ function selftest() {
   assert.equal(d.providers.openuncensored.settings.apiKey, '{env:CUSTOM_KEY}');
   const apiRepo = mkdtempSync(join(tmpdir(), 'open-code-keys-'));
   try {
+    assert.equal(screenCommand(apiRepo, true)[0], 'would');
+    assert.equal(screenCommand(apiRepo, false)[0], 'done');
+    const screen = join(apiRepo, 'commands', 'screen.md');
+    assert.match(readFileSync(screen, 'utf8'), /\$ARGUMENTS/);
+    writeFileSync(screen, 'custom');
+    assert.equal(screenCommand(apiRepo, false)[0], 'ok');
+    assert.equal(readFileSync(screen, 'utf8'), 'custom');
     d = { model: 'other/untouched', providers: {
       openai: { settings: { baseURL: 'https://gateway.example/v1' } },
       anthropic: { settings: { apiKey: '{env:MY_ANTHROPIC_API_KEY}' } },

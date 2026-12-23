@@ -11,7 +11,9 @@ Codex handles coding and file tasks after you approve them.
 
 The helper sends the selected view, Live messages and optional mic audio to the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live). API charges can apply separately from your Google AI plan. It samples about once a second, skips unchanged frames for up to ten seconds and opens no listening port. Display sharing includes everything visible on that display. The Live conversation stays separate from the regular chat.
 
-Displays are view-only. On macOS 14 or later, a single window can also accept clicks and scrolling through Peekaboo 4.11. Enable control for that share and review each action. Approval expires after 20 seconds. Check the target before approving. An input already sent can take effect after Stop. Peekaboo uses a private temporary snapshot folder for approved actions. A forced quit may leave it behind.
+Displays are view-only. On macOS 14 or later, select one window and enable **Control** before starting. Ask by voice or through the speech bubble. Peekaboo 4.11 supports clicks, double-clicks, scrolling and dragging within the window. Review each action and choose **Allow once** or **Deny**. Approval expires after 20 seconds. Check the target before approving. An input already sent can take effect after Stop. Peekaboo uses a private temporary snapshot folder for approved actions. A forced quit may leave it behind.
+
+For Ableton Live, try “Add a MIDI track.” The helper also supports adding audio tracks, return tracks and MIDI clips, toggling the browser and switching between Session and Arrangement. It uses [Ableton’s Mac shortcuts](https://www.ableton.com/en/manual/live-keyboard-shortcuts/) only in windows owned by `com.ableton.live`. Check the selection first. Custom bindings, plug-ins or missing focus may prevent the expected result. If Peekaboo cannot confirm the window, the helper stops the action.
 
 Windows and Linux X11 support displays only. The helper disables sharing on Wayland because the capture backend can grab other displays before cropping.
 

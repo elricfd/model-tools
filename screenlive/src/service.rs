@@ -175,7 +175,7 @@ async fn capture(source: Source, grab: Capture) -> Result<Vec<u8>> {
 struct Request {
     id: String,
     call: String,
-    action: Value,
+    action: Action,
     frame: Arc<Vec<u8>>,
     expires: Instant,
 }
@@ -185,10 +185,13 @@ impl Request {
         let exe = share.control.as_ref().ok_or("Control disabled.")?;
         let target = share.source.target.ok_or("Select a window.")?;
         let current = capture(share.source.clone(), grab).await?;
-        if current != *self.frame || Instant::now() >= self.expires {
+        // Live's meters move even while idle. Peekaboo compares the approved frame and both
+        // hit areas against the new snapshot immediately before dispatch.
+        if (current != *self.frame && !share.source.is_ableton()) || Instant::now() >= self.expires
+        {
             return Err("Window changed or approval expired.".into());
         }
-        control::perform(exe, target, &current, &self.action).await
+        control::perform(exe, target, &self.frame, self.action).await
     }
 }
 
@@ -203,7 +206,9 @@ async fn stream(
     let (media_tx, media_rx) = mpsc::channel(16);
     let (events, mut incoming) = mpsc::unbounded_channel();
     let mode = if share.control.is_some() {
-        Mode::Control
+        Mode::Control {
+            ableton: share.source.is_ableton(),
+        }
     } else {
         Mode::View
     };
@@ -230,6 +235,7 @@ async fn stream(
     let mut sent = Instant::now();
     let mut frame: Option<Arc<Vec<u8>>> = None;
     let mut taking = None;
+    let mut refresh_after_input = false;
     let mut serial = 0_u64;
     let mut pending: Option<Request> = None;
     type Execution<'a> = (
@@ -256,12 +262,13 @@ async fn stream(
                 taking = None;
                 next = Instant::now() + Duration::from_secs(1);
                 let jpeg = result?;
-                if frame.as_deref() != Some(&jpeg) || sent.elapsed() >= Duration::from_secs(10) {
+                if refresh_after_input || frame.as_deref() != Some(&jpeg) || sent.elapsed() >= Duration::from_secs(10) {
                     media_tx.try_send(live::frame_msg(&jpeg)).map_err(|_| "Stream stalled.")?;
                     if frame.is_none() {
                         emit(json!({"event":"status","text":"Live"}));
                         shared.mic.store(share.mic, Relaxed);
                     }
+                    refresh_after_input = false;
                     frame = Some(Arc::new(jpeg));
                     sent = Instant::now();
                 }
@@ -322,6 +329,9 @@ async fn stream(
             (p, text) = async { (&mut applying.as_mut().unwrap().2).await }, if applying.is_some() => {
                 applying = None;
                 finish(p, &text);
+                // Discard any capture started before dispatch. Verify on a new frame.
+                taking = None;
+                refresh_after_input = true;
                 next = Instant::now();
             }
             Some(ev) = incoming.recv() => match ev {
@@ -335,12 +345,12 @@ async fn stream(
                     }
                 }
                 Ev::Action {id, action} => {
-                    let description = match Action::parse(&action) {
-                        Some(Action::Click(x,y)) => format!("Click at {:.1}% across, {:.1}% down", x as f32/10.0, y as f32/10.0),
-                        Some(Action::Scroll(dir)) => format!("Scroll {dir}"),
-                        None => { reply(&id, "Unsupported action."); continue; }
+                    let Some(action) = Action::parse(&action, share.source.is_ableton()) else {
+                        reply(&id, "Unsupported action.");
+                        continue;
                     };
-                    if let Some(frame) = &frame && share.control.is_some() && pending.is_none() && applying.is_none() {
+                    let description = action.describe();
+                    if let Some(frame) = &frame && !refresh_after_input && share.control.is_some() && pending.is_none() && applying.is_none() {
                         serial += 1;
                         let request = Request {id:serial.to_string(), call:id, action, frame:frame.clone(), expires:Instant::now()+APPROVAL};
                         emit(json!({"event":"action","id":request.id,"text":description}));
@@ -360,6 +370,9 @@ async fn stream(
                     if let Some((call,id,_)) = &applying && cancelled.as_ref().is_none_or(|c| c == call) {
                         emit(json!({"event":"result","id":id,"text":"Interrupted. Check the window."}));
                         applying = None;
+                        taking = None;
+                        refresh_after_input = true;
+                        next = Instant::now();
                     }
                 }
                 _ => {}
@@ -546,7 +559,7 @@ mod tests {
         let req = Request {
             id: "1".into(),
             call: "2".into(),
-            action: json!({"kind":"scroll_up"}),
+            action: Action::Scroll("up"),
             frame: Arc::new(vec![1]),
             expires: Instant::now() + APPROVAL,
         };
