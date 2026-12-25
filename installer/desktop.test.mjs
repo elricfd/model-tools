@@ -149,11 +149,14 @@ test('selectFrontierModels keeps only the latest non-fast OpenAI and Claude fami
   assert.deepEqual(selectFrontierModels('claude-agent', ['opus', 'sonnet', 'haiku', 'legacy']).keep.sort(), ['haiku', 'opus', 'sonnet']);
   const claudeLive = selectFrontierModels('claude-agent', [
     'claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001',
-    'claude-opus-4-6', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-6',
-    'claude-sonnet-5', 'claude-sonnet-5-6', 'fable', 'haiku', 'opus', 'sonnet',
+    'claude-opus-4-6', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-opus-5-6',
+    'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'fable', 'haiku', 'opus', 'sonnet',
   ]);
-  assert.deepEqual(claudeLive.keep.sort(), ['claude-haiku-4-5-20251001', 'claude-opus-5-6', 'claude-sonnet-5-6']);
-  assert.ok(claudeLive.disable.includes('claude-fable-5-1') && claudeLive.disable.includes('fable') && claudeLive.disable.includes('opus'));
+  assert.deepEqual(claudeLive.keep.sort(), ['haiku', 'opus', 'sonnet']);
+  assert.ok(claudeLive.disable.includes('claude-fable-5-1') && claudeLive.disable.includes('fable'));
+  assert.ok(claudeLive.disable.includes('claude-opus-5-5') && claudeLive.disable.includes('claude-opus-5-6'));
+  assert.ok(claudeLive.disable.includes('claude-sonnet-5-5') && claudeLive.disable.includes('claude-sonnet-5-6'));
+  assert.deepEqual(selectFrontierModels('claude-agent', ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6']).keep.sort(), ['claude-opus-5-6', 'claude-sonnet-5-6']);
   assert.deepEqual(selectFrontierModels('google', ['gemini-helium']).disable, []);
 });
 
@@ -174,6 +177,26 @@ test('configureOpenCodePreferences disables opencode provider and keeps unrelate
   const before = JSON.stringify(doc);
   configureOpenCodePreferences(doc, { openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-fast'] });
   assert.equal(JSON.stringify(doc), before);
+
+  const migrated = {
+    providers: {
+      'claude-agent': {
+        models: {
+          fable: { disabled: true },
+          haiku: { disabled: true },
+          opus: { disabled: true },
+          sonnet: { disabled: true },
+        },
+      },
+    },
+  };
+  assert.deepEqual(configureOpenCodePreferences(migrated, {
+    'claude-agent': ['claude-haiku-4-5-20251001', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'],
+  }), []);
+  for (const alias of ['opus', 'sonnet', 'haiku']) assert.equal(migrated.providers['claude-agent'].models[alias].disabled, undefined);
+  for (const id of ['fable', 'claude-haiku-4-5-20251001', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6']) {
+    assert.equal(migrated.providers['claude-agent'].models[id].disabled, true);
+  }
 });
 
 test('configureOpenCodeCli fills defaults without overwriting user choices', () => {

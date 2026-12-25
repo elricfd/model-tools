@@ -141,6 +141,11 @@ export function selectFrontierModels(provider, ids) {
     }
   } else if (provider === 'anthropic' || provider === 'claude-agent') {
     for (const family of ['opus', 'sonnet', 'haiku']) {
+      if (provider === 'claude-agent' && list.includes(family)) {
+        // OpenCode keeps rolling claude-agent aliases unhidden and hides matching explicit IDs.
+        keep.add(family);
+        continue;
+      }
       const versioned = list.flatMap(id => {
         let m = id.match(new RegExp(`^claude-${family}-(\\d+(?:[.-]\\d+)*)$`));
         if (m) return [{ id, version: m[1] }];
@@ -168,7 +173,14 @@ export function configureOpenCodePreferences(doc, modelsByProvider = {}) {
   }
   for (const [provider, ids] of Object.entries(modelsByProvider)) {
     if (!['openai', 'anthropic', 'claude-agent'].includes(provider)) continue;
-    const { keep, disable } = selectFrontierModels(provider, ids);
+    const prevModels = isObj(doc.providers) && isObj(doc.providers[provider]) && isObj(doc.providers[provider].models)
+      ? doc.providers[provider].models
+      : undefined;
+    // opencode models --standalone hides already-disabled aliases, so include them back when choosing.
+    const knownIds = provider === 'claude-agent'
+      ? [...ids, ...['opus', 'sonnet', 'haiku'].filter(a => prevModels?.[a]?.disabled === true)]
+      : ids;
+    const { keep, disable } = selectFrontierModels(provider, knownIds);
     if (!disable.length) continue;
     if (doc.providers !== undefined && !isObj(doc.providers)) {
       notes.push(`Existing providers kept; review ${provider} model filters by hand`);
