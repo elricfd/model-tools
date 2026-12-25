@@ -696,10 +696,22 @@ function findOpenCodeCli() {
   return which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 }
 
-function listOpenCodeModels(bin) {
+function ensureWindowsClaudePath(bin, claudeExe) {
+  if (!WIN || !bin || !claudeExe || process.env.OPENCODE_CLAUDE_PATH) return ['ok', ''];
+  const current = run([bin, 'service', 'get', 'env', 'OPENCODE_CLAUDE_PATH'], { timeout: 10000 });
+  const existing = current.ok ? current.stdout.trim() : '';
+  // Respect a working custom path; replace missing or .cmd shims that fail spawn() with EINVAL on Windows.
+  if (existing && !/\.(cmd|bat)$/i.test(existing) && existsSync(existing)) return ['ok', ''];
+  if (DRY) return ['would', `set OPENCODE_CLAUDE_PATH=${claudeExe} on OpenCode service`];
+  const set = run([bin, 'service', 'set', 'env', 'OPENCODE_CLAUDE_PATH', claudeExe], { timeout: 30000 });
+  return set.ok ? ['done', `set OPENCODE_CLAUDE_PATH to ${claudeExe}`] : ['needs', `could not set OPENCODE_CLAUDE_PATH: ${set.err}`];
+}
+
+function listOpenCodeModels(bin, claudeExe) {
   const out = {};
   if (!bin) return out;
-  const r = run([bin, 'models', '--standalone'], { timeout: 15000 });
+  const env = WIN && !process.env.OPENCODE_CLAUDE_PATH && claudeExe ? { OPENCODE_CLAUDE_PATH: claudeExe } : undefined;
+  const r = run([bin, 'models', '--standalone'], { timeout: 25000, env });
   if (!r.ok) return out;
   for (const raw of r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/\r?\n/)) {
     const line = raw.trim();
@@ -716,7 +728,10 @@ async function opencode() {
   const keys = readKeys(Object.values(OPENCODE_API_PROVIDERS).map(({ key }) => key));
   const keyFor = (name) => /^[\x21-\x7e]+$/.test(keys[name]) ? keys[name] : '';
   const latest = latestDeepSeek(await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY')));
-  const modelsByProvider = listOpenCodeModels(findOpenCodeCli());
+  const ocBin = findOpenCodeCli();
+  const claudeExe = WIN ? findClaude() : undefined;
+  const claudePath = ensureWindowsClaudePath(ocBin, claudeExe);
+  const modelsByProvider = listOpenCodeModels(ocBin, claudeExe);
   const changed = [];
   const r = editJson(ocFile(), 'the provider settings under "providers" (see README)', (d) => {
     if (keyFor('OPENUNCENSORED_API_KEY') && openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
@@ -752,7 +767,7 @@ async function opencode() {
   });
   const cli = editJson(join(opencodeDir(process.env, HOME), 'cli.json'), 'highlights=false, session.sidebar="auto", session.permissions="autoaccept"', configureOpenCodeCli);
   const desktop = await applyDesktopPrefs(desktopStateDbPath(process.platform, HOME, process.env), { dry: DRY });
-  const parts = [r, cli, desktop];
+  const parts = [claudePath, r, cli, desktop];
   if (changed.length) parts.push([DRY ? 'would' : 'done', `attach ${changed.join(', ')} to OpenCode`]);
   return merge(parts);
 }

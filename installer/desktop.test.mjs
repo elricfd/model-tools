@@ -147,6 +147,13 @@ test('selectFrontierModels keeps only the latest non-fast OpenAI and Claude fami
   assert.deepEqual(anthropic.disable.sort(), ['claude-3-5-haiku-20241022', 'claude-opus-4-6', 'claude-opus-5-5-20260901', 'claude-sonnet-4-5-20250929']);
 
   assert.deepEqual(selectFrontierModels('claude-agent', ['opus', 'sonnet', 'haiku', 'legacy']).keep.sort(), ['haiku', 'opus', 'sonnet']);
+  const claudeLive = selectFrontierModels('claude-agent', [
+    'claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001',
+    'claude-opus-4-6', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-6',
+    'claude-sonnet-5', 'claude-sonnet-5-6', 'fable', 'haiku', 'opus', 'sonnet',
+  ]);
+  assert.deepEqual(claudeLive.keep.sort(), ['claude-haiku-4-5-20251001', 'claude-opus-5-6', 'claude-sonnet-5-6']);
+  assert.ok(claudeLive.disable.includes('claude-fable-5-1') && claudeLive.disable.includes('fable') && claudeLive.disable.includes('opus'));
   assert.deepEqual(selectFrontierModels('google', ['gemini-helium']).disable, []);
 });
 
