@@ -12,7 +12,12 @@ main() {
   REPO=https://github.com/elricfd/model-tools.git
   DIR=${MODEL_TOOLS_DIR:-$HOME/Documents/Github/model-tools}
   SUDO=sudo
-  if [ "$(id -u)" = 0 ]; then SUDO=; fi
+  if [ "$(id -u)" = 0 ]; then
+    if [ "$(uname -s)" = Darwin ] || [ -n "${SUDO_USER:-}" ]; then
+      die "Run install.sh as your normal user, not with sudo or as root. It asks for sudo only when needed."
+    fi
+    SUDO=
+  fi
   DESKTOP=0
   if [ "${1:-}" = "--desktop" ]; then
     [ "$#" = 1 ] || die "--desktop takes no other options"

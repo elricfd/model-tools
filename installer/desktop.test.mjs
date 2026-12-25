@@ -207,3 +207,31 @@ test('applyDesktopPrefs updates spellcheck, autoApprove and updater toggles with
   assert.deepEqual(get('plugin.updater', 'installOnQuit'), { enabled: true });
   check.close();
 });
+
+test('applyDesktopPrefs distinguishes pending vs already-applied prefs when database is exclusively locked', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = join(fixture(t), 'opencode.sqlite');
+  const holder = new DatabaseSync(dbPath);
+  try {
+    holder.exec('PRAGMA journal_mode = WAL; PRAGMA locking_mode = EXCLUSIVE;');
+    holder.exec('CREATE TABLE state (name TEXT, key TEXT, value TEXT, updated_at INTEGER, PRIMARY KEY (name, key))');
+    holder.prepare('INSERT INTO state VALUES (?, ?, ?, ?)').run('opencode.global.dat', 'rune.settings', JSON.stringify({ spellcheck: true }), 1);
+
+    const pendingDry = await applyDesktopPrefs(dbPath, { dry: true });
+    assert.equal(pendingDry[0], 'would');
+    const pending = await applyDesktopPrefs(dbPath, { dry: false });
+    assert.equal(pending[0], 'needs');
+    assert.match(pending[1], /Close OpenCode Desktop/);
+
+    const put = holder.prepare('INSERT OR REPLACE INTO state VALUES (?, ?, ?, ?)');
+    put.run('opencode.global.dat', 'rune.settings', JSON.stringify({ spellcheck: false }), 2);
+    put.run('opencode.global.dat', 'settings.v3', JSON.stringify({ permissions: { autoApprove: true } }), 2);
+    put.run('plugin.updater', 'releaseNotes', JSON.stringify({ enabled: false }), 2);
+    put.run('plugin.updater', 'installOnQuit', JSON.stringify({ enabled: true }), 2);
+
+    assert.deepEqual(await applyDesktopPrefs(dbPath, { dry: false }), ['ok', 'OpenCode Desktop preferences']);
+    assert.deepEqual(await applyDesktopPrefs(dbPath, { dry: true }), ['ok', 'OpenCode Desktop preferences']);
+  } finally {
+    holder.close();
+  }
+});

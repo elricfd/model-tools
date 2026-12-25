@@ -327,6 +327,8 @@ const dryIo = {
   },
 };
 
+const darwinRoot = (os, uid) => os === 'darwin' && uid === 0;
+
 function manage(action, dry) {
   if (action === 'install') {
     const dir = dirname(import.meta.filename), gd = realGit(['rev-parse', '--git-dir'], { cwd: dir }), cd = realGit(['rev-parse', '--git-common-dir'], { cwd: dir });
@@ -337,6 +339,10 @@ function manage(action, dry) {
   }
   const os = process.platform;
   const env = { node: process.execPath, script: import.meta.filename, home: homedir(), uid: process.getuid?.() };
+  if (darwinRoot(os, env.uid)) {
+    console.error('macOS LaunchAgents must be managed as your normal user, not root (uid 0); rerun without sudo');
+    if (!dry) return 2;
+  }
   let cron = false;
   if (os === 'linux') {
     if (dry) console.log(`[dry-run] if "systemctl --user show-environment" fails (WSL, containers) the crontab fallback is used instead:\n[dry-run]   ${cronLine(env.node, env.script)}`);
@@ -362,6 +368,9 @@ function selftest() {
   assert.equal(xmlEsc('<a&b>'), '&lt;a&amp;b&gt;');
   assert.equal(linked('/r', '.git', '.git'), false);
   assert.equal(linked('/r', '/r/.git/worktrees/w', '/r/.git'), true);
+  assert.equal(darwinRoot('darwin', 0), true);
+  assert.equal(darwinRoot('darwin', 501), false);
+  assert.equal(darwinRoot('linux', 0), false);
   const u = units(sp.node, sp.script);
   assert.ok(u.service.includes('Type=oneshot') && u.service.includes('ExecStart="/usr/bin/node" "/opt/my app & 100%%/update.mjs"'));
   assert.ok(['OnBootSec=5min', 'OnUnitActiveSec=6h', 'Persistent=true', 'WantedBy=timers.target'].every((x) => u.timer.includes(x)));

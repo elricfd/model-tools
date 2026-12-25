@@ -166,6 +166,7 @@ export function mergeServers(doc, path, wants, node, shape) {
   return notes;
 }
 export const opencodeDir = (env, home) => env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
+export const disallowRoot = (plat, uid, env = {}) => uid === 0 && (plat === 'darwin' || Boolean(env.SUDO_USER));
 // one text for Antigravity and OpenCode, from the Codex rules and voice; no slash commands or Codex-only toggles
 export function buildRules(codexMd, voice) {
   codexMd = codexMd.replace(/\r\n/g, '\n');
@@ -1007,6 +1008,11 @@ function selftest() {
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
+  assert.equal(disallowRoot('darwin', 0, {}), true);
+  assert.equal(disallowRoot('darwin', 501, {}), false);
+  assert.equal(disallowRoot('linux', 0, { SUDO_USER: 'me' }), true);
+  assert.equal(disallowRoot('linux', 0, {}), false);
+  assert.equal(disallowRoot('win32', undefined, {}), false);
   // Older updaters still run this entry point when verifying a new checkout.
   for (const script of ['keys.mjs', 'install-gui.mjs']) {
     const test = spawnSync(process.execPath, [join(REPO, 'installer', script), '--selftest'], { stdio: 'inherit', timeout: 60000 });
@@ -1024,6 +1030,11 @@ function selftest() {
 // ---------- main ----------
 
 async function main() {
+  if (disallowRoot(process.platform, process.getuid?.(), process.env)) {
+    console.error('Run setup.mjs as your normal user, not with sudo or as root.');
+    process.exitCode = 2;
+    return;
+  }
   const known = { codex, jev, env, screenpipe, scihub, mcp,
     'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
     'oc-live': () => installLive({ dry: DRY, file: ocFile(), repo: REPO, build: screenlive }),

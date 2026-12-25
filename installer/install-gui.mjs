@@ -19,7 +19,7 @@ import { liveStatus } from './oc-live.mjs';
 import { buddyStatus } from './oc-buddy.mjs';
 import { findRustDesk, rustDeskPrivate } from './rustdesk.mjs';
 import { remoteAction, remoteStatus } from './remote.mjs';
-import { NPM, STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
+import { NPM, STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, disallowRoot, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
 
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
@@ -2220,6 +2220,10 @@ if (direct) {
   } else if (args.length === 1 && args[0] === '--provider-status') {
     console.log(JSON.stringify(await providerStatus()));
   } else {
+    if (disallowRoot(process.platform, process.getuid?.(), process.env)) {
+      console.error('Run the installer as your normal user, not with sudo or as root.');
+      process.exit(2);
+    }
     const noOpen = args.includes('--no-open');
     const pi = args.indexOf('--port');
     const wantPort = pi >= 0 ? Number(args[pi + 1]) : 0;

@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -208,6 +209,48 @@ export function desktopStateDbPath(plat, home, env) {
   return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'rune-opencode.stable', 'opencode.sqlite');
 }
 
+function planDesktopPrefs(db, updates) {
+  const get = db.prepare('SELECT value FROM state WHERE name = ? AND key = ?');
+  const changed = [];
+  const writes = [];
+  for (const [name, key, transform] of updates) {
+    const row = get.get(name, key);
+    let cur = {};
+    if (row?.value) {
+      try {
+        const parsed = JSON.parse(row.value);
+        if (!isObj(parsed)) continue;
+        cur = parsed;
+      } catch { continue; }
+    }
+    const next = transform(cur);
+    if (JSON.stringify(next) !== JSON.stringify(cur) || !row) {
+      changed.push(`${name}.${key}`);
+      writes.push([name, key, JSON.stringify(next)]);
+    }
+  }
+  return { changed, writes };
+}
+
+// OpenCode Desktop holds an exclusive SQLite lock while open; inspect a temp copy to avoid false-positive warnings once applied.
+function inspectLockedDesktopPrefs(DatabaseSync, dbPath, updates) {
+  if (statSync(dbPath).size > 50 * 1024 * 1024) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'oc-prefs-'));
+  let snap;
+  try {
+    const copy = join(dir, 'opencode.sqlite');
+    copyFileSync(dbPath, copy);
+    if (existsSync(dbPath + '-wal')) copyFileSync(dbPath + '-wal', copy + '-wal');
+    snap = new DatabaseSync(copy);
+    return planDesktopPrefs(snap, updates).changed;
+  } catch {
+    return null;
+  } finally {
+    snap?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 export async function applyDesktopPrefs(dbPath, { dry = false } = {}) {
   if (!dbPath || !existsSync(dbPath)) return ['skipped', 'OpenCode Desktop state database not found yet'];
   let DatabaseSync;
@@ -224,25 +267,7 @@ export async function applyDesktopPrefs(dbPath, { dry = false } = {}) {
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: dry });
-    const get = db.prepare('SELECT value FROM state WHERE name = ? AND key = ?');
-    const changed = [];
-    const writes = [];
-    for (const [name, key, transform] of updates) {
-      const row = get.get(name, key);
-      let cur = {};
-      if (row?.value) {
-        try {
-          const parsed = JSON.parse(row.value);
-          if (!isObj(parsed)) continue;
-          cur = parsed;
-        } catch { continue; }
-      }
-      const next = transform(cur);
-      if (JSON.stringify(next) !== JSON.stringify(cur) || !row) {
-        changed.push(`${name}.${key}`);
-        writes.push([name, key, JSON.stringify(next)]);
-      }
-    }
+    const { changed, writes } = planDesktopPrefs(db, updates);
     if (!changed.length) return ['ok', 'OpenCode Desktop preferences'];
     if (dry) return ['would', `update ${changed.join(', ')} in OpenCode Desktop`];
     const put = db.prepare('INSERT INTO state (name, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(name, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at');
@@ -258,6 +283,9 @@ export async function applyDesktopPrefs(dbPath, { dry = false } = {}) {
     return ['done', `updated ${changed.join(', ')} (reopen OpenCode Desktop to apply)`];
   } catch (e) {
     if (/locked|busy/i.test(e.message)) {
+      const pending = inspectLockedDesktopPrefs(DatabaseSync, dbPath, updates);
+      if (pending && !pending.length) return ['ok', 'OpenCode Desktop preferences'];
+      if (dry && pending?.length) return ['would', `update ${pending.join(', ')} in OpenCode Desktop (close OpenCode Desktop first)`];
       return ['needs', 'Close OpenCode Desktop and rerun node setup.mjs --only opencode to apply desktop preferences'];
     }
     return ['needs', `OpenCode Desktop preferences not updated (${e.message})`];
