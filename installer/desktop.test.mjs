@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { desktopAsset, desktopPaths, fetchChecked, installDesktop, releaseResponse } from './desktop.mjs';
-import { configureDesktop, configureJev, desktopStatus } from './opencode-config.mjs';
+import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStatus, providerDenied, selectFrontierModels } from './opencode-config.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
 const allow = { action: '*', resource: '*', effect: 'allow' };
@@ -128,4 +128,82 @@ test('Windows switches require an explicit choice and keep custom options', () =
   doc.mcp.servers.desktop.disabled = true;
   assert.throws(() => configureDesktop(doc, fallback, true));
   assert.deepEqual(doc.permissions, [ask]);
+});
+
+test('selectFrontierModels keeps only the latest non-fast OpenAI and Claude families', () => {
+  const openai = selectFrontierModels('openai', [
+    'gpt-5.6-luna', 'gpt-6-astra', 'gpt-6-astra-fast', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol',
+    'gpt-6.1-terra', 'gpt-6.1-terra-fast', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.2-sol-fast',
+    'gpt-6.3-astra', 'gpt-6.3-astra-fast',
+  ]);
+  assert.deepEqual(openai.keep.sort(), ['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra']);
+  assert.ok(openai.disable.includes('gpt-6.3-astra-fast') && openai.disable.includes('gpt-6-luna') && openai.disable.includes('gpt-6.1-sol'));
+
+  const anthropic = selectFrontierModels('anthropic', [
+    'claude-opus-4-6', 'claude-opus-5-5', 'claude-opus-5-5-20260901',
+    'claude-sonnet-4-5-20250929', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-3-5-haiku-20241022',
+  ]);
+  assert.deepEqual(anthropic.keep.sort(), ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(anthropic.disable.sort(), ['claude-3-5-haiku-20241022', 'claude-opus-4-6', 'claude-opus-5-5-20260901', 'claude-sonnet-4-5-20250929']);
+
+  assert.deepEqual(selectFrontierModels('claude-agent', ['opus', 'sonnet', 'haiku', 'legacy']).keep.sort(), ['haiku', 'opus', 'sonnet']);
+  assert.deepEqual(selectFrontierModels('google', ['gemini-helium']).disable, []);
+});
+
+test('configureOpenCodePreferences disables opencode provider and keeps unrelated settings', () => {
+  const doc = {
+    providers: {
+      google: { settings: { apiKey: 'keep' } },
+      openai: { models: { 'gpt-6.3-astra': { disabled: true } } },
+    },
+  };
+  assert.deepEqual(configureOpenCodePreferences(doc, { openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-fast'] }), []);
+  assert.equal(doc.update, 'auto');
+  assert.equal(providerDenied(doc.policies, 'opencode'), true);
+  assert.equal(providerDenied(doc.policies, 'openai'), false);
+  assert.equal(doc.providers.openai.models['gpt-6.3-astra-fast'].disabled, true);
+  assert.equal(doc.providers.openai.models['gpt-6.3-astra'].disabled, undefined);
+  assert.deepEqual(doc.providers.google, { settings: { apiKey: 'keep' } });
+  const before = JSON.stringify(doc);
+  configureOpenCodePreferences(doc, { openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-fast'] });
+  assert.equal(JSON.stringify(doc), before);
+});
+
+test('configureOpenCodeCli fills defaults without overwriting user choices', () => {
+  const cli = {};
+  assert.deepEqual(configureOpenCodeCli(cli), []);
+  assert.deepEqual(cli, {
+    $schema: 'https://opencode.ai/v2/cli.json',
+    highlights: false,
+    session: { sidebar: 'auto', permissions: 'autoaccept' },
+  });
+  const custom = { highlights: true, session: { sidebar: 'hide', permissions: 'prompt' } };
+  configureOpenCodeCli(custom);
+  assert.deepEqual(custom, {
+    $schema: 'https://opencode.ai/v2/cli.json',
+    highlights: true,
+    session: { sidebar: 'hide', permissions: 'prompt' },
+  });
+});
+
+test('applyDesktopPrefs updates spellcheck, autoApprove and updater toggles without clobbering sibling fields', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = join(fixture(t), 'opencode.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE state (name TEXT, key TEXT, value TEXT, updated_at INTEGER, PRIMARY KEY (name, key))');
+  db.prepare('INSERT INTO state VALUES (?, ?, ?, ?)').run('opencode.global.dat', 'rune.settings', JSON.stringify({ theme: 'oc-2', spellcheck: true }), 1);
+  db.prepare('INSERT INTO state VALUES (?, ?, ?, ?)').run('opencode.global.dat', 'settings.v3', JSON.stringify({ navigation: { mode: 'sessions' }, permissions: { autoApprove: false, autoApproveProjects: { a: true } } }), 1);
+  db.close();
+
+  assert.equal((await applyDesktopPrefs(dbPath, { dry: true }))[0], 'would');
+  assert.equal((await applyDesktopPrefs(dbPath, { dry: false }))[0], 'done');
+  assert.equal((await applyDesktopPrefs(dbPath, { dry: false }))[0], 'ok');
+
+  const check = new DatabaseSync(dbPath, { readOnly: true });
+  const get = (n, k) => JSON.parse(check.prepare('SELECT value FROM state WHERE name = ? AND key = ?').get(n, k).value);
+  assert.deepEqual(get('opencode.global.dat', 'rune.settings'), { theme: 'oc-2', spellcheck: false });
+  assert.deepEqual(get('opencode.global.dat', 'settings.v3'), { navigation: { mode: 'sessions' }, permissions: { autoApprove: true, autoApproveProjects: { a: true } } });
+  assert.deepEqual(get('plugin.updater', 'releaseNotes'), { enabled: false });
+  assert.deepEqual(get('plugin.updater', 'installOnQuit'), { enabled: true });
+  check.close();
 });

@@ -92,8 +92,11 @@ async function verifyLint(bin) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const provider = 'model_providers.linttest={name="linttest",wire_api="responses",base_url="http://127.0.0.1:' + server.address().port + '/v1"}';
-    const child = spawn(bin, ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'workspace-write',
-      '-c', 'model_provider="linttest"', '-c', provider, 'Write 17 simple constants to example.js.'],
+    // Codex on Windows downgrades -s workspace-write to read-only unless windows.sandbox is set; exec mode also rejects interactive approvals.
+    const args = ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'workspace-write', '-c', 'approval_policy="never"',
+      ...(process.platform === 'win32' ? ['-c', 'windows.sandbox="unelevated"'] : []),
+      '-c', 'model_provider="linttest"', '-c', provider, 'Write 17 simple constants to example.js.'];
+    const child = spawn(bin, args,
     { cwd: dir, env: { ...process.env, JEV_ROUTING_LOG: log, JEV_ROUTE_EPHEMERAL: '1' }, windowsHide: true, stdio: 'ignore', timeout: 60000 });
     const [code] = await once(child, 'close');
     if (code !== 0) throw new Error('Codex test session failed or timed out. Check codex exec and rerun node setup.mjs --only lint-check');

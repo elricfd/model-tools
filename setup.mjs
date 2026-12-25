@@ -7,11 +7,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, constants } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
-import { desktopAsset, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
+import { desktopAsset, desktopExecutable, desktopPaths, fetchChecked, installDesktop, macControl } from './installer/desktop.mjs';
 import { installLive } from './installer/oc-live.mjs';
 import { installBuddy } from './installer/oc-buddy.mjs';
 import { installRustDesk } from './installer/rustdesk.mjs';
-import { configureDesktop, configureJev, desktopStatus } from './installer/opencode-config.mjs';
+import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStateDbPath, desktopStatus } from './installer/opencode-config.mjs';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
 import { parseEnv } from './jev-routing/providers.mjs';
@@ -137,7 +137,7 @@ export function addHooks(doc, want) {
   for (const [event, entries] of Object.entries(want)) {
     const have = ((doc.hooks ??= {})[event] ??= []);
     for (const e of entries) {
-      const existing = have.find((h) => h.hooks?.some((x) => x.command === e.hooks[0].command));
+      const existing = have.find((h) => h.hooks?.some((x) => same(x.command, e.hooks[0].command)));
       if (!existing) have.push(structuredClone(e));
       else if (existing.matcher === 'Agent|mcp__jev__jev_decide' && existing.hooks.length === 1) existing.matcher = e.matcher;
     }
@@ -683,18 +683,46 @@ export function configuredOpenCodeApiProviders(file, repo = REPO) {
   });
 }
 
+function findOpenCodeCli() {
+  const app = desktopExecutable();
+  if (app) {
+    const candidates = process.platform === 'darwin' ? [join(app, 'Contents/Resources/opencode-cli')]
+      : WIN ? [join(dirname(app), 'opencode-cli.exe'), join(dirname(app), 'resources/opencode-cli.exe')]
+      : ['/usr/share/opencode/opencode-cli', '/opt/OpenCode/opencode-cli'];
+    const bundled = candidates.find(existsSync);
+    if (bundled) return bundled;
+  }
+  return which('opencode', [join(HOME, '.opencode/bin'), join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+}
+
+function listOpenCodeModels(bin) {
+  const out = {};
+  if (!bin) return out;
+  const r = run([bin, 'models', '--standalone'], { timeout: 15000 });
+  if (!r.ok) return out;
+  for (const raw of r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!/^[\w.-]+\/[\w./:+-]+$/.test(line)) continue;
+    const cut = line.indexOf('/');
+    const provider = line.slice(0, cut), model = line.slice(cut + 1);
+    (out[provider] ??= []).push(model);
+  }
+  return out;
+}
+
 // File references let a GUI-launched OpenCode use keys without loading the installer environment.
 async function opencode() {
   const keys = readKeys(Object.values(OPENCODE_API_PROVIDERS).map(({ key }) => key));
   const keyFor = (name) => /^[\x21-\x7e]+$/.test(keys[name]) ? keys[name] : '';
   const latest = latestDeepSeek(await fetchOpenUncensoredModels(keyFor('OPENUNCENSORED_API_KEY')));
+  const modelsByProvider = listOpenCodeModels(findOpenCodeCli());
   const changed = [];
   const r = editJson(ocFile(), 'the provider settings under "providers" (see README)', (d) => {
     if (keyFor('OPENUNCENSORED_API_KEY') && openCodeUsesDefaultApi(d.providers?.openuncensored ?? {}, 'openuncensored')) {
       fill(d, OU);
       syncOpenUncensoredModels(d, latest);
     }
-    const notes = [];
+    const notes = configureOpenCodePreferences(d, modelsByProvider);
     for (const [id, { key, name }] of Object.entries(OPENCODE_API_PROVIDERS)) {
       const value = keyFor(key);
       if (!value) {
@@ -721,7 +749,11 @@ async function opencode() {
     }
     return notes;
   });
-  return changed.length ? merge([r, [DRY ? 'would' : 'done', `attach ${changed.join(', ')} to OpenCode`]]) : r;
+  const cli = editJson(join(opencodeDir(process.env, HOME), 'cli.json'), 'highlights=false, session.sidebar="auto", session.permissions="autoaccept"', configureOpenCodeCli);
+  const desktop = await applyDesktopPrefs(desktopStateDbPath(process.platform, HOME, process.env), { dry: DRY });
+  const parts = [r, cli, desktop];
+  if (changed.length) parts.push([DRY ? 'would' : 'done', `attach ${changed.join(', ')} to OpenCode`]);
+  return merge(parts);
 }
 
 // default auto-bypass permissions for Antigravity CLI and OpenCode; existing user choices stay

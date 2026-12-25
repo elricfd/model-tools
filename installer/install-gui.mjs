@@ -14,7 +14,7 @@ import assert from 'node:assert';
 import { parseEnv } from '../jev-routing/providers.mjs';
 import { DIRS, OPENCODE_API_PROVIDERS, fromEnv, hints, homes, importKeys } from './keys.mjs';
 import { desktopExecutable, peekabooApp } from './desktop.mjs';
-import { desktopStatus } from './opencode-config.mjs';
+import { desktopStatus, providerDenied } from './opencode-config.mjs';
 import { liveStatus } from './oc-live.mjs';
 import { buddyStatus } from './oc-buddy.mjs';
 import { findRustDesk, rustDeskPrivate } from './rustdesk.mjs';
@@ -261,10 +261,19 @@ async function hasOpenAI(bin, models, probe = probeCli) {
   return auth.ok ? /^\s*OpenAI\s+/im.test(stripAnsi(auth.stdout)) : null;
 }
 
+function hasCustomOpenAI(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const keys = Object.keys(entry);
+  if (!keys.length) return true;
+  if (keys.some((key) => key !== 'models')) return true;
+  if (!entry.models || typeof entry.models !== 'object' || Array.isArray(entry.models)) return true;
+  return Object.values(entry.models).some((m) => !m || typeof m !== 'object' || Object.keys(m).some((k) => k !== 'disabled'));
+}
+
 function offerChatGPT(codex, desktop, doc, hasKey) {
   return codex.subscription && desktop.installed && desktop.openAI === false && !hasKey
-    && !doc?.providers?.openai && !doc?.provider?.openai && !doc?.disabled_providers?.includes?.('openai')
-    && !doc?.enabled_providers && !doc?.policies?.some?.(p => p?.action === 'provider.use' && p.effect === 'deny');
+    && !hasCustomOpenAI(doc?.providers?.openai) && !doc?.provider?.openai && !doc?.disabled_providers?.includes?.('openai')
+    && !doc?.enabled_providers && !providerDenied(doc?.policies, 'openai');
 }
 
 function probeCli(bin, args, timeout = 5000) {
@@ -413,15 +422,31 @@ async function inspectSystem(ctx) {
   };
 }
 
+export const isHttpsUrl = (url) => /^https:\/\/[^\s"'<>]+$/.test(String(url ?? ''));
+
+export function recordAuthUrl(job, url, openUrl) {
+  if (!job || job.cancelled || job.authUrl || !isHttpsUrl(url)) return false;
+  job.authUrl = url;
+  Promise.resolve(openUrl?.(url)).catch(() => {});
+  return true;
+}
+
+export function openBrowserArgv(url, plat = process.platform) {
+  if (plat === 'darwin') return ['open', [url]];
+  // explorer.exe drops long Windows OAuth URLs; FileProtocolHandler passes the full URL to the default browser.
+  if (plat === 'win32') return ['rundll32.exe', ['url.dll,FileProtocolHandler', url]];
+  return ['xdg-open', [url]];
+}
+
 function openBrowser(url) {
-  const args = process.platform === 'darwin' ? ['open', [url]]
-    : WIN ? ['explorer.exe', [url]]
-    : ['xdg-open', [url]];
-  try {
-    const c = spawn(args[0], args[1], { detached: true, stdio: 'ignore', windowsHide: true });
-    c.on('error', () => {}); // terminal URL is always printed as fallback
-    c.unref();
-  } catch { /* terminal URL is printed */ }
+  const [bin, args] = openBrowserArgv(url);
+  return new Promise((done) => {
+    try {
+      const c = spawn(bin, args, { detached: true, stdio: 'ignore', windowsHide: true });
+      c.once('error', () => done(false));
+      c.once('spawn', () => { c.unref(); done(true); });
+    } catch { done(false); }
+  });
 }
 
 // a chromium-family browser in --app mode shows the page as its own window, no tabs or address bar;
@@ -500,8 +525,7 @@ function createJobManager(ctx, broadcast) {
         current.steps[current.steps.length - 1].message += `\n${line.trim()}`;
       }
       if (captureAuth) {
-        const url = extractAuthUrl(line);
-        if (url && !current.authUrl) current.authUrl = url;
+        recordAuthUrl(current, extractAuthUrl(line), ctx.openUrl);
         const code = extractDeviceCode(line);
         if (code && !current.deviceCode) current.deviceCode = code;
         if (/paste.*code|enter (?:the |your )?(?:authorization )?code here/i.test(line)) current.needsInput = true;
@@ -525,10 +549,8 @@ function createJobManager(ctx, broadcast) {
       if (privateLogin) {
         // Never put OpenCode authorization links or CLI output into the job history.
         createInterface({ input, crlfDelay: Infinity }).on('line', (line) => {
-          if (current?.child !== child || current.cancelled || current.authUrl) return;
-          const url = chatGPTAuthorization(line);
-          if (!url) return;
-          current.authUrl = url;
+          if (current?.child !== child) return;
+          if (!recordAuthUrl(current, chatGPTAuthorization(line), ctx.openUrl)) return;
           broadcast('job', snapshot());
         });
       } else if (captureAuth) {
@@ -1705,7 +1727,7 @@ es.addEventListener('job', (ev) => {
 </html>`;
 }
 
-export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fromEnv, probe = null, desktopOnly = false } = {}) {
+export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fromEnv, probe = null, desktopOnly = false, openUrl = openBrowser } = {}) {
   const bootToken = randomBytes(24).toString('hex');
   const sessionToken = randomBytes(24).toString('hex');
   const csrfToken = randomBytes(24).toString('hex');
@@ -1718,7 +1740,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
     }
   };
 
-  const ctx = { repo, home, envLookup, probe, jobSnapshot: () => jobs.snapshot() };
+  const ctx = { repo, home, envLookup, probe, openUrl, jobSnapshot: () => jobs.snapshot() };
   const jobs = createJobManager(ctx, broadcast);
   let port = 0;
   let savingKeys = false, remoteBusy = false;
@@ -1846,9 +1868,9 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
         }
         if (url.pathname === '/api/open-url') {
           const target = String(body.url ?? '');
-          if (!/^https:\/\/[^\s"'<>]+$/.test(target)) return json(res, 400, { error: 'Only https links open' });
-          openBrowser(target);
-          return json(res, 200, { ok: true });
+          if (!isHttpsUrl(target)) return json(res, 400, { error: 'Only https links open' });
+          const ok = await openUrl(target);
+          return json(res, ok === false ? 500 : 200, ok === false ? { error: 'Could not open default browser' } : { ok: true });
         }
         if (url.pathname === '/api/remote') {
           if (ctx.probe || !['pair', 'off', 'rustdesk'].includes(body.action) || Object.keys(body).length !== 1)
@@ -1937,6 +1959,21 @@ async function selftest() {
   assert.equal(chatGPTAuthorization(auth.replace('openai.com', 'openai.com.example.org')), '');
   assert.equal(chatGPTAuthorization(auth.replace('127.0.0.1', 'example.com')), '');
   assert.equal(chatGPTAuthorization('https://auth.openai.com/other'), '');
+  assert.deepEqual(openBrowserArgv(auth, 'win32'), ['rundll32.exe', ['url.dll,FileProtocolHandler', auth]]);
+  assert.deepEqual(openBrowserArgv(auth, 'darwin'), ['open', [auth]]);
+  assert.deepEqual(openBrowserArgv(auth, 'linux'), ['xdg-open', [auth]]);
+  assert.ok(isHttpsUrl(auth) && !isHttpsUrl('http://example.com') && !isHttpsUrl('https://example.com/a b'));
+  {
+    const autoOpened = [];
+    const job = { cancelled: false, authUrl: '' };
+    assert.equal(recordAuthUrl(job, 'http://example.com', (u) => autoOpened.push(u)), false);
+    assert.equal(recordAuthUrl({ cancelled: true, authUrl: '' }, auth, (u) => autoOpened.push(u)), false);
+    assert.equal(recordAuthUrl(job, auth, (u) => autoOpened.push(u)), true);
+    assert.equal(recordAuthUrl(job, 'https://example.com/second', (u) => autoOpened.push(u)), false);
+    assert.equal(job.authUrl, auth);
+    assert.deepEqual(autoOpened, [auth]);
+    assert.equal(recordAuthUrl({ cancelled: false, authUrl: '' }, auth, () => Promise.reject(new Error('fail'))), true);
+  }
   assert.equal(extractAuthUrl('\x1b[1mOpen https://github.com/login/device.\x1b[0m'), 'https://github.com/login/device');
   assert.equal(extractAuthUrl('no link here'), '');
   assert.equal(extractDeviceCode('! One-time code (4990-2DC4) copied to clipboard'), '4990-2DC4');
@@ -1959,6 +1996,10 @@ async function selftest() {
   for (const openAI of [true, null]) assert.ok(!offerChatGPT(signedIn, { ...disconnected, openAI }));
   assert.ok(!offerChatGPT(signedIn, disconnected, {}, true));
   assert.ok(!offerChatGPT(signedIn, disconnected, { providers: { openai: {} } }));
+  assert.ok(offerChatGPT(signedIn, disconnected, { providers: { openai: { models: { 'gpt-6-luna': { disabled: true } } } } }));
+  assert.ok(offerChatGPT(signedIn, disconnected, { policies: [{ action: 'provider.use', resource: 'opencode', effect: 'deny' }] }));
+  assert.ok(!offerChatGPT(signedIn, disconnected, { policies: [{ action: 'provider.use', resource: 'openai', effect: 'deny' }] }));
+  assert.ok(!offerChatGPT(signedIn, disconnected, { policies: [{ action: 'provider.use', resource: '*', effect: 'deny' }] }));
   assert.ok(!offerChatGPT(signedIn, disconnected, { disabled_providers: ['openai'] }));
   const claude = { loggedIn: true, method: 'Claude' };
   assert.ok(claudeUsesSubscription(claude, {}));
@@ -2000,7 +2041,12 @@ async function selftest() {
       copyFileSync(join(REPO, d, '.env.example'), join(fakeRepo, d, '.env.example'));
     }
     const fakeApp = join(fakeHome, '.local/bin', 'desktop');
-    const srv = createInstallerServer({ repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { desktopInstalled: () => existsSync(fakeApp) } });
+    const openedUrls = [];
+    let openResult = true;
+    const srv = createInstallerServer({
+      repo: fakeRepo, home: fakeHome, envLookup: () => '', probe: { desktopInstalled: () => existsSync(fakeApp) },
+      openUrl: async (target) => { openedUrls.push(target); return openResult; },
+    });
     const { port, url } = await srv.listen(0);
     const base = `http://127.0.0.1:${port}`;
     try {
@@ -2141,6 +2187,11 @@ async function selftest() {
       for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'http://x.example']) {
         assert.equal((await fetch(`${base}/api/open-url`, { method: 'POST', headers: { Cookie: cookie, 'X-CSRF-Token': csrf, Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: bad }) })).status, 400);
       }
+      assert.equal((await post('/api/open-url', { url: auth })).status, 200);
+      assert.deepEqual(openedUrls, [auth]);
+      openResult = false;
+      assert.equal((await post('/api/open-url', { url: auth })).status, 500);
+      assert.deepEqual(openedUrls, [auth, auth]);
     } finally { await srv.close(); }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 
