@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [setup.mjs, install.sh, install.ps1, 'installer/**', update.mjs, '.gitignore', '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'sci-hub-mcp-server/**']
+    paths: [setup.mjs, install.sh, install.ps1, 'installer/**', update.mjs, '.gitignore', '.github/workflows/setup.yml', 'screenlive/**', 'jev-routing/**', 'codex-pressure/**', 'welib-mcp-server/**']
 permissions:
   contents: read
 jobs:
@@ -66,10 +66,10 @@ jobs:
             node installer/keys.mjs import | grep 'already set: TYPESAFE_API_KEY, OPENUNCENSORED_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY'
           fi
           ! git status --porcelain | grep -E '\.env$|\.key$'
-      - name: sci-hub tests (offline)
+      - name: welib tests (offline)
         run: |
-          py=sci-hub-mcp-server/.venv/bin/python; [ -x "$py" ] || py=sci-hub-mcp-server/.venv/Scripts/python.exe
-          "$py" -B sci-hub-mcp-server/test_sci_hub.py
+          py=welib-mcp-server/.venv/bin/python; [ -x "$py" ] || py=welib-mcp-server/.venv/Scripts/python.exe
+          "$py" -B welib-mcp-server/test_welib.py
       - name: ScreenLive tests
         working-directory: screenlive
         run: cargo test --release --locked -- --skip captures_a_real_frame --skip audio_devices_are_usable

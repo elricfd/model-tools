@@ -62,7 +62,7 @@ The stop hook records edits, including multi-file patches. It checks JavaScript 
 
 | Files | Check |
 |---|---|
-| Python modules directly under `sci-hub-mcp-server` | Compile in memory with the project virtual environment, without importing the edited module |
+| Python modules directly under `welib-mcp-server` | Compile in memory with the project virtual environment, without importing the edited module |
 | Rust sources under `screenlive/src` | Parse with Rust 2024 rustfmt, discarding formatted output |
 
 Missing files or tools produce a warning. Failed checks can request up to three corrections before the hook warns and lets the turn end. Run relevant project tests separately. Prose revision and research verification remain agent instructions. The hook does not forward final answers to a second model.

@@ -93,7 +93,7 @@ remember() { grep -qsF "$1" "$2" || printf '\n%s\n' "$1" >>"$2"; }
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
-# setup needs Node 22.5+ and Python 3.10+ (sci-hub server)
+# setup needs Node 22.5+ and Python 3.10+ (welib server)
 node_ok() { has node && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 5) ? 0 : 1)'; }
 py_ok() { has python3 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; }
 

@@ -8,7 +8,7 @@ Reduce agreement bias in Codex decisions. Models tend to side with the user's fr
 
 ## What already exists
 
-- **Jev (TypeSafe)** is in every Codex session as `jev_decide`. It sees only the text sent to it and classifies a short request: the Sci-Hub gate, or a model tier when I ask for one. Codex decides approach questions itself. Status `low_confidence` (under 0.6) or `unavailable` is no answer. Skip on "bypass jev".
+- **Jev (TypeSafe)** is in every Codex session as `jev_decide`. It sees only the text sent to it and classifies a short request: the WeLib gate, or a model tier when I ask for one. Codex decides approach questions itself. Status `low_confidence` (under 0.6) or `unavailable` is no answer. Skip on "bypass jev".
 - **Code section** in `AGENTS.md`: least code that does the task, root-cause fixes, one runnable check. It replaced the ponytail plugin on 2026-12-15.
 - **pressure-test** skill exists in chat (tiers, domain rules). The Codex version should match its logic where it applies to code.
 

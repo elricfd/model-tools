@@ -92,4 +92,4 @@ Use `node setup.mjs --only a,b` to select steps or `--skip a,b` to omit them.
 
 ## Tools
 
-[Model routing and Council](jev-routing/ROUTING.md) · [Pressure test](codex-pressure/) · [Paper lookup](sci-hub-mcp-server/) · [ScreenLive](screenlive/) · [Local inference](local-llm/)
+[Model routing and Council](jev-routing/ROUTING.md) · [Pressure test](codex-pressure/) · [Paper lookup](welib-mcp-server/) · [ScreenLive](screenlive/) · [Local inference](local-llm/)

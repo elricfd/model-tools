@@ -1032,7 +1032,7 @@ const COMPONENTS = {
   rustdesk: ['RustDesk', 'Remote desktop, off by default'],
   screenpipe: ['Screenpipe', 'Searchable screen history, recording off'],
   env: ['Key files', 'Local API key storage'],
-  scihub: ['Sci-Hub', 'Research paper lookup'],
+  welib: ['WeLib', 'Research paper lookup'],
   mcp: ['Codex tools', 'Routing, research and screen history'],
   tmux: ['tmux', 'Persistent terminal sessions'],
   screenlive: ['ScreenLive service', 'Local screen capture engine'],

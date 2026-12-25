@@ -6,19 +6,19 @@ import re
 import socket
 import tempfile
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 import requests
 
 log = logging.getLogger(__name__)
 
-# Some mirrors need intermediate certs requests cannot fetch; SCIHUB_INSECURE_TLS=1 skips verification.
-VERIFY = os.environ.get('SCIHUB_INSECURE_TLS') != '1'
+# Some hosts need intermediate certs requests cannot fetch; WELIB_INSECURE_TLS=1 skips verification.
+VERIFY = os.environ.get('WELIB_INSECURE_TLS') != '1'
 if not VERIFY:
     import urllib3
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; model-tools-scihub/1.0)'}
-DEFAULT_MIRRORS = ('sci-hub.se', 'sci-hub.st', 'sci-hub.ru', 'sci-hub.box', 'sci-hub.red')
+HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; model-tools-welib/1.0)'}
+DEFAULT_BASE_URL = 'https://welib.gl'
 CROSSREF = 'https://api.crossref.org/works'
 OPENALEX = 'https://api.openalex.org/works'
 DOI_RE = re.compile(r'10\.\d{4,9}/\S+')
@@ -30,68 +30,56 @@ EMPTY_META = {'title': '', 'author': '', 'year': ''}
 
 def _err_text(e):
     if isinstance(e, requests.exceptions.SSLError):
-        return f'{e} (TLS verification failed; if the mirror certificate chain is broken, set SCIHUB_INSECURE_TLS=1)'
+        return f'{e} (TLS verification failed; if the certificate chain is broken, set WELIB_INSECURE_TLS=1)'
     return str(e)
 
 
-def _extract_pdf_src(html):
-    """Extract direct PDF URL/path from a Sci-Hub HTML page (iframe, embed, object, or button)."""
+def _base_url():
+    raw = (os.environ.get('WELIB_BASE_URL') or DEFAULT_BASE_URL).strip().rstrip('/')
+    if not raw.startswith(('http://', 'https://')):
+        raw = f'https://{raw}'
+    parts = urlsplit(raw)
+    if parts.scheme != 'https' or not parts.hostname:
+        raise ValueError(f'refusing non-https WELIB_BASE_URL: {raw}')
+    return raw
+
+
+def _extract_scidb_links(html, base_url):
+    """Extract a WeLib /md5/ record link and direct PDF URL (if present) from a /scidb/<doi> page."""
     soup = BeautifulSoup(html, 'html.parser')
-    for tag, attr in (('iframe', 'src'), ('embed', 'src'), ('object', 'data')):
-        el = soup.find(tag, attrs={attr: True})
-        if el and el.get(attr):
-            src = el[attr].strip()
-            return f'https:{src}' if src.startswith('//') else src
-    for el in soup.find_all(['button', 'a']):
-        href = (el.get('href') or '').strip()
-        if '.pdf' in href.lower():
-            return f'https:{href}' if href.startswith('//') else href
-        m = re.search(r"location\.href\s*=\s*['\"]([^'\"]+\.pdf[^'\"]*)['\"]", el.get('onclick') or '', re.I)
-        if m:
-            src = m.group(1).replace('\\/', '/')
-            return f'https:{src}' if src.startswith('//') else src
-    return None
+    record_url = None
+    for a in soup.find_all('a', href=True):
+        href = a['href'].strip()
+        if href.startswith('/md5/'):
+            record_url = urljoin(base_url + '/', href)
+            break
 
+    pdf_url = None
+    for a in soup.find_all('a', href=True):
+        href = a['href'].strip()
+        if href.startswith('/search') or '.pdf' not in href.lower():
+            continue
+        candidate = urljoin(base_url + '/', f'https:{href}' if href.startswith('//') else href)
+        if urlsplit(candidate).scheme == 'https':
+            pdf_url = candidate
+            break
 
-class SciHubClient:
-    """Minimal Sci-Hub mirror client using modern domains, 15s timeouts and verified TLS."""
+    if not pdf_url:
+        for el in soup.find_all(['iframe', 'embed'], src=True):
+            src = el['src'].strip()
+            parts = urlsplit(src)
+            if 'viewer.html' in parts.path:
+                file_param = (parse_qs(parts.query).get('file') or [''])[0].strip()
+                if file_param.startswith('https://'):
+                    pdf_url = file_param
+                    break
+            elif '.pdf' in src.lower():
+                candidate = urljoin(base_url + '/', f'https:{src}' if src.startswith('//') else src)
+                if urlsplit(candidate).scheme == 'https':
+                    pdf_url = candidate
+                    break
 
-    def __init__(self, mirrors=None):
-        env_m = [m.strip().removeprefix('https://').removeprefix('http://').strip('/')
-                 for m in os.environ.get('SCIHUB_MIRRORS', '').split(',') if m.strip()]
-        self.available_base_url_list = list(mirrors or env_m or DEFAULT_MIRRORS)
-        self.current_base_url_index = 0
-        self.session = requests.Session()
-        self.session.headers.update(HEADERS)
-
-    @property
-    def base_url(self):
-        return f'https://{self.available_base_url_list[self.current_base_url_index]}/'
-
-    def _change_base_url(self):
-        self.current_base_url_index += 1
-        if self.current_base_url_index >= len(self.available_base_url_list):
-            raise Exception('No more scihub urls available, none are working')
-
-    def _get_direct_url(self, doi):
-        r = self.session.get(f'{self.base_url}{doi}', timeout=15, verify=VERIFY)
-        if r.status_code != 200:
-            return None
-        return _extract_pdf_src(r.content)
-
-
-def create_scihub_instance():
-    """Create a SciHub client whose session enforces VERIFY and a default timeout."""
-    sh = SciHubClient()
-    get = sh.session.get
-
-    def checked_get(url, **kw):
-        kw['verify'] = VERIFY
-        kw.setdefault('timeout', 30)
-        return get(url, **kw)
-
-    sh.session.get = checked_get
-    return sh
+    return {'record_url': record_url, 'pdf_url': pdf_url}
 
 
 def normalize_doi(doi):
@@ -161,10 +149,43 @@ def open_copy(doi):
     return {k: v for k, v in links.items() if v}
 
 
-def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
-    """Links to a free legal copy of a DOI, else its Sci-Hub PDF URL; nothing is downloaded.
+def _fetch_welib_scidb(clean_doi):
+    """Fetch welib.gl/scidb/<doi> only. Avoids /search and /md5/ which redirect to /verify_captcha."""
+    base = _base_url()
+    page_url = f'{base}/scidb/{quote(clean_doi, safe="/")}'
+    r = requests.get(page_url, headers=HEADERS, timeout=15, verify=VERIFY, allow_redirects=False)
+    if r.status_code in REDIRECTS:
+        loc = r.headers.get('Location', '')
+        if 'verify_captcha' in loc:
+            return {'doi': clean_doi, 'page_url': page_url, 'status': 'captcha_required'}
+        return {'doi': clean_doi, 'page_url': page_url, 'status': f'redirected: {loc or r.status_code}'}
+    if r.status_code != 200:
+        return {'doi': clean_doi, 'status': 'not_found'}
+    links = _extract_scidb_links(r.content, base)
+    record_url = links['record_url']
+    pdf_url = links['pdf_url']
+    if pdf_url:
+        try:
+            pdf_url = validate_pdf_url(pdf_url)
+        except ValueError as e:
+            log.warning('Rejected PDF URL for %s: %s', clean_doi, e)
+            pdf_url = None
+            if not record_url:
+                return {'doi': clean_doi, 'status': f'rejected_pdf_url: {e}'}
+    if not record_url and not pdf_url:
+        return {'doi': clean_doi, 'page_url': page_url, 'status': 'not_found'}
+    out = {'doi': clean_doi, 'page_url': page_url, 'status': 'success', 'source': 'welib'}
+    if record_url:
+        out['record_url'] = record_url
+    if pdf_url:
+        out['pdf_url'] = pdf_url
+    return out
 
-    Every search goes through here, so Sci-Hub is never contacted for a paper that is free elsewhere.
+
+def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
+    """Links to a free legal copy of a DOI, else its WeLib /scidb/<doi> page; nothing is downloaded.
+
+    Every search checks OpenAlex first so WeLib is never contacted for a paper that is free elsewhere.
     meta (title/author/year) skips the Crossref lookup.
     """
     clean = normalize_doi(doi)
@@ -175,38 +196,22 @@ def search_paper_by_doi(doi, meta=None, open_copy_failed=False):
             free = open_copy(clean)
         except Exception as e:
             log.warning('Open-access lookup failed for %s: %s', clean, _err_text(e))
-            return {'doi': clean, 'status': 'open_access_check_failed: Sci-Hub was not contacted; try again'}
+            return {'doi': clean, 'status': 'open_access_check_failed: WeLib was not contacted; try again'}
         if free:
             return {'doi': clean, **free, 'status': 'success', 'source': 'open access', **(meta or crossref_meta(clean))}
-    sh = create_scihub_instance()
-    url, err = None, None
-    limit = min(len(getattr(sh, 'available_base_url_list', (1, 2, 3, 4, 5))), 6)
-    for _ in range(limit):
-        try:
-            url = sh._get_direct_url(clean)
-        except Exception as e:
-            err = e
-            log.warning('Sci-Hub lookup failed for %s: %s', clean, _err_text(e))
-        if url:
-            break
-        try:
-            sh._change_base_url()
-        except Exception as e:  # mirrors exhausted
-            log.warning('%s', e)
-            break
-    if not url:
-        status = _err_text(err) if isinstance(err, requests.exceptions.SSLError) else 'not_found'
-        return {'doi': clean, 'status': status}
     try:
-        url = validate_pdf_url(urljoin(sh.base_url, url))
-    except ValueError as e:
-        log.warning('Rejected PDF URL for %s: %s', clean, e)
-        return {'doi': clean, 'status': f'rejected_pdf_url: {e}'}
-    return {'doi': clean, 'pdf_url': url, 'status': 'success', 'source': 'sci-hub', **(meta or crossref_meta(clean))}
+        res = _fetch_welib_scidb(clean)
+    except Exception as e:
+        log.warning('WeLib lookup failed for %s: %s', clean, _err_text(e))
+        status = _err_text(e) if isinstance(e, requests.exceptions.SSLError) else 'not_found'
+        return {'doi': clean, 'status': status}
+    if res.get('status') != 'success':
+        return res
+    return {**res, **(meta or crossref_meta(clean))}
 
 
 def search_paper_by_title(title, open_copy_failed=False):
-    """Find a DOI for title via Crossref, then search Sci-Hub by DOI."""
+    """Find a DOI for title via Crossref, then check open access and WeLib /scidb/<doi>."""
     try:
         r = requests.get(CROSSREF, params={'query.title': title, 'rows': 1}, timeout=15, verify=VERIFY)
         if r.status_code == 200:
@@ -219,7 +224,7 @@ def search_paper_by_title(title, open_copy_failed=False):
 
 
 def search_papers_by_keyword(keyword, num_results=10):
-    """Search Crossref by keyword (1..10 results) and return the papers with a free or Sci-Hub copy."""
+    """Search Crossref by keyword (1..10 results) and return papers with a free or WeLib copy."""
     rows = max(1, min(int(num_results), 10))
     papers = []
     try:
@@ -236,7 +241,7 @@ def search_papers_by_keyword(keyword, num_results=10):
 
 
 def _target_path(output_path):
-    base = Path(os.environ.get('SCIHUB_DOWNLOAD_DIR') or Path.home() / 'Downloads' / 'scihub').resolve()
+    base = Path(os.environ.get('WELIB_DOWNLOAD_DIR') or Path.home() / 'Downloads' / 'welib').resolve()
     target = (base / output_path).resolve()  # resolve() follows symlinks, so a link out of base is caught
     if not target.is_relative_to(base):
         raise ValueError(f'output_path must stay inside {base}')

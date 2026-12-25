@@ -22,7 +22,7 @@ const TESTS = ['jev-routing/jev.mjs', 'jev-routing/lint.mjs', 'jev-routing/desig
 const LOCAL = ['codex-files', 'rules', 'permissions', 'routing'];
 const NETWORK = ['opencode'];
 const SYNC = [...LOCAL, ...NETWORK];
-const REQ = 'sci-hub-mcp-server/requirements.txt';
+const REQ = 'welib-mcp-server/requirements.txt';
 
 // ---------- logging, state, lock ----------
 
@@ -502,7 +502,7 @@ function selftest() {
     assert.ok(x.seen.includes(`merge --ff-only ${B}`));
     assert.ok(x.seen.indexOf(`merge --ff-only ${B}`) > x.seen.findIndex((c) => c.startsWith('worktree add')));
     assert.match(x.text, /updated aaaaaaa\.\.bbbbbbb \(3 commits\)/);
-    assert.match(x.text, /requirements changed: run pip install -r sci-hub-mcp-server\/requirements.txt yourself/);
+    assert.match(x.text, /requirements changed: run pip install -r welib-mcp-server\/requirements.txt yourself/);
     assert.equal(x.synced, 1); assert.ok(!x.text.includes('setup:'));
     assert.match(x.text, /running MCP servers keep the old code until restarted/);
     assert.equal(snap(), before);

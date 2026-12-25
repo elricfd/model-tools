@@ -28,7 +28,7 @@ if (-not (Has winget)) { throw 'winget is missing: install App Installer from th
 Sync-Path
 Say 'Installing what is missing (Windows may ask to allow changes for each one)'
 if (-not (Has git)) { Add-Package 'Git.Git' }
-# setup needs Node 22.5+ and Python 3.10+ (sci-hub server)
+# setup needs Node 22.5+ and Python 3.10+ (welib server)
 $node = try { [version](node -p 'process.versions.node') } catch { $null }
 if (-not $node -or $node -lt [version]'22.5') { Add-Package 'OpenJS.NodeJS.LTS' }
 if (-not (Has gh)) { Add-Package 'GitHub.cli' }

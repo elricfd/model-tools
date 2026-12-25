@@ -27,7 +27,7 @@ export { findCodex };
 const REPO = import.meta.dirname;
 const HOME = homedir();
 const WIN = process.platform === 'win32';
-export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'scihub', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
+export const STEPS = ['codex', 'jev', 'env', 'screenpipe', 'welib', 'mcp', 'oc-desktop', 'tmux', 'screenlive', 'codex-files', 'rules', 'agent-mcp', 'opencode', 'permissions', 'oc-jev', 'computer-use', 'design', 'routing', 'lint-check', 'update'];
 export const EXTRAS = ['oc-live', 'oc-buddy', 'rustdesk'];
 const USAGE = `usage: node setup.mjs [--dry-run] [--only a,b] [--skip a,b] | --selftest\nsteps: ${STEPS.join(', ')}; optional: ${EXTRAS.join(', ')}; Windows only: backdesk or windows-mcp; "freefall" (voice and screen agent, pinned v0.3.0) run only when named in --only`;
 const SP = { screenpipe: '0.4.60', mcp: '0.22.0', record: 'screenpipe record --disable-audio --disable-telemetry --retention-days 30 --retention-mode all' };
@@ -229,7 +229,7 @@ function codexServers(bin) {
   if (!r.ok) throw new Error('Cannot read Codex MCP configuration. Run codex mcp list to diagnose.');
   return Object.fromEntries(JSON.parse(r.stdout).map((s) => [s.name, s.transport]));
 }
-const venvPy = () => join(REPO, 'sci-hub-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
+const venvPy = () => join(REPO, 'welib-mcp-server', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python');
 const fileKey = (n) => { try { return parseEnv(readFileSync(join(REPO, 'jev-routing/.env'), 'utf8'))[n] || ''; } catch { return ''; } };
 const keySet = (n) => !!(process.env[n] || fileKey(n) || (WIN && run(['reg', 'query', 'HKCU\\Environment', '/v', n], { timeout: 15000 }).ok));
 // edit a JSON file in place: fn(doc) changes it and returns notes for what it left alone. not plain JSON = needs, untouched
@@ -319,17 +319,16 @@ async function screenpipe() {
   return [need.length && st === 'ok' ? 'needs' : st, `${msg}; not recording; start it yourself: ${SP.record}${need.length ? `; missing ${need.join('; ')}` : ''}`];
 }
 
-async function scihub() {
-  const script = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
+async function welib() {
   const py = venvPy();
-  if (existsSync(py) && run([py, '-c', 'import mcp, requests, bs4'], { timeout: 30000 }).ok) return ['ok', 'sci-hub-mcp-server/.venv ready'];
-  if (DRY) return ['would', 'python -m venv sci-hub-mcp-server/.venv; pip install -r requirements.txt'];
+  if (existsSync(py) && run([py, '-c', 'import mcp, requests, bs4'], { timeout: 30000 }).ok) return ['ok', 'welib-mcp-server/.venv ready'];
+  if (DRY) return ['would', 'python -m venv welib-mcp-server/.venv; pip install -r requirements.txt'];
   const sys = [WIN ? 'python' : 'python3', 'python', 'py'].map((n) => which(n)).filter(Boolean).find((p) => run([p, '-c', 'import sys; sys.exit(sys.version_info < (3, 10))'], { timeout: 15000 }).ok);
   if (!sys) return ['needs', 'install Python 3.10+ (python.org), then rerun'];
-  const cwd = join(REPO, 'sci-hub-mcp-server');
+  const cwd = join(REPO, 'welib-mcp-server');
   let r = existsSync(py) ? { ok: true } : run([sys, '-m', 'venv', '.venv'], { cwd, timeout: 120000 });
   if (r.ok) r = run([py, '-m', 'pip', 'install', '--disable-pip-version-check', '-r', 'requirements.txt'], { cwd, timeout: 600000 });
-  return r.ok ? ['done', 'created sci-hub-mcp-server/.venv and installed requirements'] : ['failed', `venv/pip: ${r.err}`];
+  return r.ok ? ['done', 'created welib-mcp-server/.venv and installed requirements'] : ['failed', `venv/pip: ${r.err}`];
 }
 
 const ocFile = () => { const d = opencodeDir(process.env, HOME), j = join(d, 'opencode.jsonc'); return existsSync(j) ? j : join(d, 'opencode.json'); };
@@ -342,18 +341,18 @@ async function mcp() {
   const bin = findCodex();
   if (!bin) return ['skipped', 'codex is not installed'];
   const have = codexServers(bin), node = process.execPath;
-  const script = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
+  const script = join(REPO, 'welib-mcp-server', 'welib_server.py');
   const sp = npmRoot() && join(npmRoot(), 'screenpipe-mcp/dist/cli.js');
   const spEnv = { SCREENPIPE_DISABLE_TELEMETRY: '1', SCREENPIPE_MCP_SENTRY_DISABLED: '1' };
   const list = [
     ...routeWants(),
-    { name: 'scihub', kind: 'any', args: [script], env: {}, cmd: venvPy(), ready: existsSync(venvPy()) },
+    { name: 'welib', kind: 'any', args: [script], env: {}, cmd: venvPy(), ready: existsSync(venvPy()) },
     { name: 'screenpipe', kind: 'node', args: [sp], env: spEnv, ready: !!sp && existsSync(sp) },
   ];
   return merge(list.map((w) => {
     const d = mcpDecision(have[w.name], w);
     if (d.act === 'ok') return ['ok', ''];
-    if (w.ready === false) return ['skipped', `${w.name}: its program is not installed yet (run the ${w.name === 'scihub' ? 'scihub' : 'screenpipe'} step)`];
+    if (w.ready === false) return ['skipped', `${w.name}: its program is not installed yet (run the ${w.name === 'welib' ? 'welib' : 'screenpipe'} step)`];
     if (d.act === 'hands-off') return ['needs', `${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone. Edit it yourself: codex mcp remove ${w.name}`];
     if (DRY) return ['would', `${d.act === 'add' ? 'register' : 're-register stale'} ${w.name}`];
     const envArgs = Object.entries(w.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]);
@@ -564,11 +563,11 @@ async function rules(openCodeOnly = false) {
   return merge(rs);
 }
 
-// jev, council, pubmed and scihub (when venv ready) for Antigravity and OpenCode, in their own config files
+// jev, council, pubmed and welib (when venv ready) for Antigravity and OpenCode, in their own config files
 async function agentMcp() {
-  const py = venvPy(), sci = join(REPO, 'sci-hub-mcp-server', 'sci_hub_server.py');
-  const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }, ...(existsSync(py) ? [{ name: 'scihub', kind: 'any', cmd: py, args: [sci], env: {} }] : [])];
-  const hint = 'the jev, council, scihub and pubmed (' + PUBMED + ') servers under';
+  const py = venvPy(), welibScript = join(REPO, 'welib-mcp-server', 'welib_server.py');
+  const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }, ...(existsSync(py) ? [{ name: 'welib', kind: 'any', cmd: py, args: [welibScript], env: {} }] : [])];
+  const hint = 'the jev, council, welib and pubmed (' + PUBMED + ') servers under';
   // gmail goes to Antigravity only, signed in through the user's own Google Cloud OAuth client (README); the secret is never printed
   const [clientId, clientSecret] = ['GMAIL_OAUTH_CLIENT_ID', 'GMAIL_OAUTH_CLIENT_SECRET'].map((n) => process.env[n] || fileKey(n));
   const gmail = clientId && clientSecret ? [{ name: 'gmail', url: GMAIL, extra: { oauth: { clientId, clientSecret } } }] : [];
@@ -902,28 +901,28 @@ function selftest() {
   assert.equal(putBlock(`top\n${BLOCK[0]}\nold\n${BLOCK[1]}\nbottom\n`, 'new'), `top\n${BLOCK[0]}\nnew\n${BLOCK[1]}\nbottom\n`);
   assert.equal(putBlock(`x\n${BLOCK[0]}\nno end\n`, 'a'), null);
   // rules text from the sources
-  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\ncodex only\n\n## Code\nWrite less.\n\n## Terminals\nUse tmux.\n\n## Connectors\nFind papers with PubMed. Other connectors stay off by default: turn on (set_session_connector_enabled). Full text: Sci-Hub.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
+  const md = '## Jev\nCall jev_decide first. Skip when told.\n\n## Model routing\ncodex only\n\n## Code\nWrite less.\n\n## Terminals\nUse tmux.\n\n## Connectors\nFind papers with PubMed. Other connectors stay off by default: turn on (set_session_connector_enabled). Full text: WeLib.\n\n## Agreement bias\nCheck claims.\nFor big calls run /pressure-test after jev_decide. Then stop.\n';
   // committed(): a past version of a repo file is recognised, other text is not; first half needs a git checkout
   const head = spawnSync('git', ['-C', REPO, 'show', 'HEAD:codex-pressure/AGENTS.md'], { encoding: 'utf8' });
   if (head.status === 0) assert.ok(committed('codex-pressure/AGENTS.md', head.stdout.replace(/\r\n/g, '\n')));
   assert.ok(!committed('codex-pressure/AGENTS.md', 'no such version'));
   const rt = buildRules(md, 'VOICE TEXT');
-  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: Sci-Hub.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
+  assert.ok(rt.includes('Call jev_decide first.') && rt.includes('Find papers with PubMed.') && rt.includes('Full text: WeLib.') && rt.includes('Check claims.') && rt.includes('Then stop.') && rt.includes('VOICE TEXT') && rt.includes('## Code\nWrite less.') && rt.includes('## Terminals\nUse tmux.'));
   assert.ok(!rt.includes('/pressure-test') && !rt.includes('codex only') && !rt.includes('set_session_connector_enabled') && rt.includes('ask_model') && rt.includes('jev_check'));
   assert.ok(buildRules(md.replace(/\n/g, '\r\n'), 'V').includes('Call jev_decide first.'));
   assert.ok(buildRules(md, VOICE).endsWith(VOICE));
-  // json merge (including custom cmd like python venv for scihub)
-  const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }, { name: 'scihub', kind: 'any', cmd: '/v/python', args: ['/s/sci.py'], env: {} }];
+  // json merge (including custom cmd like python venv for welib)
+  const wants = [{ name: 'jev', kind: 'node', args: ['/r/d.mjs', 'jev'], env: {} }, { name: 'welib', kind: 'any', cmd: '/v/python', args: ['/s/welib.py'], env: {} }];
   let d = { keep: 1, mcpServers: { other: { command: 'x' } } };
   assert.deepEqual(mergeServers(d, ['mcpServers'], wants, '/n/node', 'antigravity'), []);
-  assert.deepEqual(d, { keep: 1, mcpServers: { other: { command: 'x' }, jev: { command: '/n/node', args: ['/r/d.mjs', 'jev'] }, scihub: { command: '/v/python', args: ['/s/sci.py'] } } });
+  assert.deepEqual(d, { keep: 1, mcpServers: { other: { command: 'x' }, jev: { command: '/n/node', args: ['/r/d.mjs', 'jev'] }, welib: { command: '/v/python', args: ['/s/welib.py'] } } });
   const before = JSON.stringify(d);
   mergeServers(d, ['mcpServers'], wants, '/n/node', 'antigravity');
   assert.equal(JSON.stringify(d), before, 'second merge changes nothing');
   d = { mcp: { servers: { jev: { type: 'local', command: ['/old/node', '/old.mjs'] } } } };
   mergeServers(d, ['mcp', 'servers'], wants, '/n/node', 'opencode');
   assert.deepEqual(d.mcp.servers.jev, { type: 'local', command: ['/n/node', '/r/d.mjs', 'jev'] });
-  assert.deepEqual(d.mcp.servers.scihub, { type: 'local', command: ['/v/python', '/s/sci.py'] });
+  assert.deepEqual(d.mcp.servers.welib, { type: 'local', command: ['/v/python', '/s/welib.py'] });
   const before2 = JSON.stringify(d);
   mergeServers(d, ['mcp', 'servers'], wants, 'node', 'opencode');
   assert.equal(JSON.stringify(d), before2, 'opencode entry that is right stays');
@@ -1072,7 +1071,7 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const known = { codex, jev, env, screenpipe, scihub, mcp,
+  const known = { codex, jev, env, screenpipe, welib, mcp,
     'oc-desktop': () => installDesktop({ dry: DRY }), 'oc-jev': openCodeJev, 'computer-use': computerUse,
     'oc-live': () => installLive({ dry: DRY, file: ocFile(), repo: REPO, build: screenlive }),
     'oc-buddy': () => installBuddy({ dry: DRY, file: ocFile() }), rustdesk: () => installRustDesk({ dry: DRY }),

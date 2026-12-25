@@ -23,12 +23,12 @@ const TAKES_SELFTEST = /(===\s*|includes\()['"]--selftest['"]/;
 const note = (dir, session) => join(dir, `${String(session).replace(/[^\w-]/g, '_')}.txt`);
 
 const ROOT = dirname(import.meta.dirname);
-const PY = join(ROOT, 'sci-hub-mcp-server/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const PY = join(ROOT, 'welib-mcp-server/.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 
 function target(file) {
   if (CHECKED.has(extname(file).toLowerCase())) return file;
   const rel = relative(ROOT, file).replaceAll('\\', '/');
-  if (/^(sci-hub-mcp-server\/[^/]+\.py|screenlive\/src\/.+\.rs)$/.test(rel)) return file;
+  if (/^(welib-mcp-server\/[^/]+\.py|screenlive\/src\/.+\.rs)$/.test(rel)) return file;
 }
 
 // one appended line per edit, so parallel subagents never rewrite each other's notes
@@ -107,7 +107,7 @@ function selftest() {
     assert.equal(check(fail, undefined), '');
     assert.equal(check(join(tmp, 'gone.mjs'), tmp), null);
     assert.equal(target(join(tmp, 'other.ts')), undefined);
-    for (const n of ['screenlive/src/live.rs', 'sci-hub-mcp-server/test_sci_hub.py']) {
+    for (const n of ['screenlive/src/live.rs', 'welib-mcp-server/test_welib.py']) {
       assert.equal(target(join(ROOT, n)), join(ROOT, n));
     }
     // a mention of the flag is not a selftest: only a comparison against argv counts

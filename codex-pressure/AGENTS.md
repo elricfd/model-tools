@@ -16,8 +16,8 @@ Commits and PRs carry no AI co-author or generated-by lines.
 My terminals use tmux. List with `tmux ls` and read with `tmux capture-pane -p -t NAME -S -300`.
 
 ## Connectors
-Use Gmail, Google Calendar, PubMed, jev, council, screenpipe and scihub. Use other connectors only when requested by name.
-Verify research claims against the cited sources. Find papers with PubMed. Use Sci-Hub only for a specific paper when no free copy opens. First call jev_decide with the server's options. Skip Sci-Hub on open, none or an inconclusive or unavailable decision.
+Use Gmail, Google Calendar, PubMed, jev, council, screenpipe and welib. Use other connectors only when requested by name.
+Verify research claims against the cited sources. Find papers with PubMed. Use WeLib only for a specific paper when no free copy opens. First call jev_decide with the server's options. Skip WeLib on open, none or an inconclusive or unavailable decision.
 
 ## Agreement bias
 Check claims independently. Push back with evidence and reconsider when new evidence or reasoning warrants it. Use the $pressure-test skill for major architectural decisions, weeks of work or hard-to-reverse actions.
