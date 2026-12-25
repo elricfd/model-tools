@@ -185,7 +185,19 @@ const findGh = () => which('gh', [
   ...(WIN ? [join(process.env.ProgramFiles ?? 'C:\\Program Files', 'GitHub CLI')] : []),
 ]);
 
-const findAgy = () => which('agy', [join(HOME, '.local/bin'), join(HOME, 'AppData/Local/agy/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+const findAgy = () => which('agy', [join(HOME, '.local/bin'), join(process.env.LOCALAPPDATA || join(HOME, 'AppData/Local'), 'agy/bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+
+async function installAgy(run, find = findAgy, windows = WIN) {
+  if (!find()) {
+    const command = windows
+      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        "$ErrorActionPreference = 'Stop'; Invoke-Expression (Invoke-RestMethod https://antigravity.google/cli/install.ps1)"]
+      : ['bash', '-c', 'script=$(curl -fsSL --proto "=https" --proto-redir "=https" https://antigravity.google/cli/install.sh) && bash -c "$script"'];
+    if (!(await run(command)).ok) return false;
+  }
+  const bin = find();
+  return Boolean(bin && (await run([bin, '--version'])).ok);
+}
 const findOpenCode = () => {
   const app = desktopExecutable();
   if (app) {
@@ -468,7 +480,7 @@ function createJobManager(ctx, broadcast) {
   const snapshot = () => current ? {
     id: current.id, kind: current.kind, label: current.label, running: current.running,
     ok: current.ok, authUrl: current.authUrl, deviceCode: current.deviceCode,
-    needsInput: current.needsInput, totalSteps: current.totalSteps,
+    needsInput: current.needsInput, authenticating: Boolean(current.authenticating), totalSteps: current.totalSteps,
     steps: current.steps, log: current.log.slice(-120), reopen: Boolean(current.reopen), cancelled: current.cancelled,
   } : null;
 
@@ -505,6 +517,10 @@ function createJobManager(ctx, broadcast) {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     current.child = child;
+    if (captureAuth || privateLogin) {
+      current.authenticating = true;
+      broadcast('job', snapshot());
+    }
     for (const input of [child.stdout, child.stderr]) {
       if (privateLogin) {
         // Never put OpenCode authorization links or CLI output into the job history.
@@ -531,7 +547,14 @@ function createJobManager(ctx, broadcast) {
     child.on('close', (code) => {
       if (current?.child === child) {
         current.child = null;
-        if (privateLogin) current.authUrl = '';
+        current.authenticating = false;
+        current.authUrl = '';
+        if (current.retry && !current.cancelled && code !== 0) {
+          current.retry = false;
+          current.deviceCode = '';
+          current.needsInput = false;
+          return done(spawnStep(argv, { env, cwd, captureAuth, privateLogin }));
+        }
       }
       done({ ok: code === 0, code: code ?? -1 });
     });
@@ -570,6 +593,11 @@ function createJobManager(ctx, broadcast) {
 
   return {
     snapshot,
+    retryLogin(id) {
+      if (current?.id !== id || !current?.authenticating || current.cancelled || current.authUrl || current.retry) return false;
+      current.retry = current.child.kill();
+      return current.retry;
+    },
     sendInput(text) {
       if (!current?.running || !current.child?.stdin?.writable) return { ok: false, error: 'No active login waiting for input' };
       current.child.stdin.write(`${String(text).trim()}\n`);
@@ -601,6 +629,13 @@ function createJobManager(ctx, broadcast) {
       }, selected.length);
     },
     runLogin(agent) {
+      if (agent === 'install-agy' && !ctx.probe) {
+        return start('install:antigravity', 'Antigravity CLI', async () => {
+          const ok = await installAgy(spawnStep);
+          if (!ok && !current.cancelled) pushLog('Could not install or verify agy. Check the installer output below and retry.');
+          return ok;
+        });
+      }
       if (agent === 'opencode-chatgpt') {
         const bin = ctx.probe ? '' : findOpenCode();
         if (!bin) return { ok: false, error: 'In OpenCode, connect OpenAI and choose Sign in with ChatGPT.' };
@@ -1063,7 +1098,24 @@ function captureInputs() {
   }
 }
 
+function canReopen(agent) {
+  const job = state.job;
+  return job?.running && !job.cancelled && job.authenticating && job.kind === 'login:' + agent;
+}
+
+function loginButton(agent, label, disabled, style = '') {
+  const reopen = canReopen(agent);
+  return '<button type="button" class="' + style + '" data-login="' + esc(agent) + '"'
+    + (disabled && !reopen ? ' disabled' : '') + '>' + esc(reopen ? (state.job.authUrl ? 'Reopen sign-in page' : 'Restart sign-in') : label) + '</button>';
+}
+
 function renderAuthJob(job, matchKind) {
+  if (job?.kind === 'install:antigravity' && (!matchKind || matchKind === 'login:antigravity')) {
+    if (job.running) return '<div class="auth-panel" role="status">Installing Antigravity CLI… <button id="btn-cancel-job">Cancel</button></div>';
+    if (job.cancelled) return '<p>Installation cancelled.</p>';
+    if (job.ok) return '<p role="status">Antigravity CLI installed.</p>';
+    return '<div role="alert">Antigravity CLI installation failed.<pre>' + esc(job.log.slice(-6).join('\\n')) + '</pre></div>';
+  }
   if (!job || (matchKind && job.kind !== matchKind)) return '';
   if (!matchKind && !String(job.kind).startsWith('login:')) return '';
   if (!job.running && !job.authUrl && !job.deviceCode && job.ok !== false) return '';
@@ -1075,7 +1127,7 @@ function renderAuthJob(job, matchKind) {
     h += '<div class="row"><span class="code-box">' + esc(job.deviceCode) + '</span>'
       + '<button type="button" id="btn-copy-code">Copy code</button></div>';
   }
-  if (job.authUrl) {
+  if (job.running && !job.cancelled && job.authUrl) {
     h += '<div class="row"><a class="btn primary" href="' + esc(job.authUrl) + '" target="_blank" rel="noopener noreferrer">Open sign-in page</a></div>';
   }
   if (job.running && job.needsInput) {
@@ -1146,10 +1198,8 @@ function accountStatus(account) {
 
 function installGuide(agent) {
   if (state.agents[agent].installed) return '';
-  const [name, url] = agent === 'antigravity'
-    ? ['Antigravity CLI (agy)', 'https://antigravity.google/docs/getting-started/?tab=cli']
-    : ['OpenCode CLI', 'https://opencode.ai/docs/'];
-  return '<a class="btn" href="' + url + '" target="_blank" rel="noopener noreferrer">Install ' + name + '</a>';
+  if (agent === 'antigravity') return loginButton('install-agy', 'Install Antigravity CLI (agy)', state.job?.running, 'primary');
+  return '<a class="btn" href="https://opencode.ai/docs/" target="_blank" rel="noopener noreferrer">Install OpenCode CLI</a>';
 }
 
 function renderDesktop() {
@@ -1164,7 +1214,7 @@ function renderDesktop() {
     + '<span class="review-v">' + esc(value) + '</span>' + action + '</div>';
   const setup = button('data-sync="oc-desktop,opencode,oc-jev,computer-use"', ready ? 'Sync OpenCode' : 'Set up OpenCode', ready ? '' : 'primary');
   const signin = installed && state.agents.opencode.installed && !state.desktop.openAI
-    ? button('data-login="opencode-chatgpt"', 'Sign in with ChatGPT', ready ? 'primary' : '') : '';
+    ? loginButton('opencode-chatgpt', 'Sign in with ChatGPT', disabled, ready ? 'primary' : '') : '';
   const provider = sol ? 'GPT-6.2 Sol available' : state.desktop.openAI ? 'Connected'
     : state.desktop.openAI === null ? 'Connection not verified' : 'Not connected';
   const tool = control || (mac ? 'Peekaboo' : windows ? 'Backdesk' : 'Wayland');
@@ -1175,7 +1225,7 @@ function renderDesktop() {
   const phone = d.access === 'on' ? 'Tailscale on' : d.access === 'off' ? 'Off' : d.access === 'conflict' ? 'Check Tailscale Serve' : 'Connect Tailscale';
   const agy = state.agents.antigravity;
   const agyAction = agy.subscription ? (mac ? button('id="open-agy"', 'Open in Terminal') : '')
-    : agy.loggedIn ? '' : button('data-login="antigravity"', 'Sign in with Google');
+    : agy.loggedIn ? '' : loginButton('antigravity', 'Sign in with Google', disabled);
   const phoneActions = d.access && d.access !== 'conflict'
     ? '<div class="row">' + (d.access === 'on' ? button('data-remote="off"', 'Turn off') : '')
       + button('data-remote="pair"', d.access === 'on' ? 'Pair iPhone' : 'Enable and pair') + '</div>'
@@ -1227,11 +1277,10 @@ function renderAccount(step, account, busy) {
   const names = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google' };
   const login = 'Sign in with ' + names[step];
   return '<div class="status-line' + (account.subscription ? ' ready' : '') + '">' + esc(accountStatus(account)) + '</div>'
-    + '<div class="row"><button type="button" class="' + (account.subscription ? '' : 'primary') + '" data-login="' + step + '"'
-    + (busy ? ' disabled' : '') + '>' + login + '</button>'
+    + '<div class="row">' + (step === 'antigravity' && !account.installed ? installGuide(step)
+      : loginButton(step, login, busy, account.subscription ? '' : 'primary'))
     + (step === 'codex' && !account.subscription ? '<button type="button" class="ghost" data-login="codex-device"'
       + (busy ? ' disabled' : '') + ' title="Requires device code login in ChatGPT security settings">Use a device code</button>' : '') + '</div>'
-    + (step === 'antigravity' ? installGuide('antigravity') : '')
     + renderAuthJob(state.job, 'login:' + step);
 }
 
@@ -1261,7 +1310,7 @@ function renderGuided() {
 
   const rail = '<nav class="rail" aria-label="Install steps">' + WIZARD.map((w, i) => {
     const ok = stepDone(w.id);
-    return '<button type="button" class="step-tab' + (i === stepIdx ? ' active' : '') + '" data-step="' + i + '"' + (i === stepIdx ? ' aria-current="step"' : '') + (busy ? ' disabled' : '') + '>'
+    return '<button type="button" class="step-tab' + (i === stepIdx ? ' active' : '') + '" data-step="' + i + '"' + (i === stepIdx ? ' aria-current="step"' : '') + (busy && !canReopen(w.id) ? ' disabled' : '') + '>'
       + '<span>' + (i + 1) + '. ' + esc(w.nav) + '</span>'
       + (ok ? '<span class="step-mark" aria-label="ready">&#10003;</span>' : '') + '</button>';
   }).join('') + '</nav>';
@@ -1270,8 +1319,8 @@ function renderGuided() {
   if (step.id === 'github') {
     body = '<div class="status-line' + (a.github.loggedIn ? ' ready' : '') + '">'
       + esc(a.github.loggedIn ? ('Signed in as @' + a.github.account) : (a.github.installed ? 'Not signed in' : 'GitHub CLI (gh) not installed'))
-      + '</div><div class="row"><button type="button" class="' + (a.github.loggedIn ? '' : 'primary') + '" data-login="github"' + (busy || !a.github.installed ? ' disabled' : '') + '>'
-      + (a.github.loggedIn ? 'Re-authenticate' : 'Sign in to GitHub') + '</button></div>'
+      + '</div><div class="row">' + loginButton('github', a.github.loggedIn ? 'Re-authenticate' : 'Sign in to GitHub',
+        busy || !a.github.installed, a.github.loggedIn ? '' : 'primary') + '</div>'
       + renderAuthJob(state.job, 'login:github');
   } else if (step.id === 'claude' || step.id === 'codex' || step.id === 'antigravity') {
     body = renderAccount(step.id, a[step.id], busy);
@@ -1393,9 +1442,9 @@ function renderAdvanced() {
     + '<div class="list">' + accRows.map((r) =>
       '<div class="item"><span class="item-label">' + esc(r.name) + '</span>'
       + '<span class="item-val' + (r.ready ? ' ready' : '') + '">' + esc(r.val) + '</span>'
-      + '<button type="button" data-login="' + esc(r.id) + '"' + (r.dis ? ' disabled' : '') + '>' + esc(r.btn) + '</button></div>'
+      + (r.id === 'antigravity' && !a.antigravity.installed ? installGuide(r.id) : loginButton(r.id, r.btn, r.dis)) + '</div>'
     ).join('') + '</div>'
-    + '<div class="row">' + installGuide('antigravity') + installGuide('opencode') + '</div>'
+    + '<div class="row">' + installGuide('opencode') + '</div>'
     + '</section><section class="adv-sec"><div class="sec-head"><h2>Desktop</h2></div>'
     + '<button type="button" data-desktop>OpenCode setup</button>'
     + '</section>';
@@ -1597,6 +1646,14 @@ document.addEventListener('click', (e) => {
   if (ext) { e.preventDefault(); api('/api/open-url', { url: ext.href }).catch((err) => toast(err.message)); return; }
   if (e.target.closest('button[data-desktop]')) return $('mode-desktop').click();
   const tab = e.target.closest('button[data-step]');
+  const login = e.target.closest('button[data-login]');
+  const agent = tab ? WIZARD[Number(tab.dataset.step)].id : login?.dataset.login;
+  if (agent && canReopen(agent)) {
+    const { authUrl, id } = state.job;
+    const request = authUrl ? api('/api/open-url', { url: authUrl }) : api('/api/job/retry-login', { id });
+    request.catch(err => toast(err.message));
+    return;
+  }
   if (tab && !state?.job?.running) {
     captureInputs();
     stepIdx = Number(tab.dataset.step);
@@ -1609,7 +1666,6 @@ document.addEventListener('click', (e) => {
     if (inp) { inp.type = inp.type === 'password' ? 'text' : 'password'; tog.textContent = inp.type === 'password' ? 'Show' : 'Hide'; }
     return;
   }
-  const login = e.target.closest('button[data-login]');
   if (login) { api('/api/login', { agent: login.dataset.login }).catch((err) => toast(err.message)); return; }
   if (e.target.closest('#btn-peekaboo')) {
     api('/api/open-peekaboo', {}).catch((err) => toast(err.message));
@@ -1780,6 +1836,10 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
           const r = jobs.runSetup({ dry: Boolean(body.dry), only: body.only, skip: body.skip });
           return json(res, r.ok ? 202 : r.error.startsWith('Already') ? 409 : 400, r);
         }
+        if (url.pathname === '/api/job/retry-login') {
+          if (!jobs.retryLogin(body.id)) return json(res, 409, { error: 'Sign-in changed. Try again.' });
+          return json(res, 202, { ok: true });
+        }
         if (url.pathname === '/api/login') {
           const r = jobs.runLogin(String(body.agent ?? ''));
           return json(res, r.ok ? 202 : (r.error?.startsWith('Already') ? 409 : 400), r);
@@ -1860,6 +1920,15 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
 // ---------- selftest ----------
 
 async function selftest() {
+  for (const windows of [false, true]) {
+    const calls = [];
+    const run = async argv => { calls.push(argv); return { ok: true }; };
+    assert.ok(await installAgy(run, () => calls.length ? 'agy' : '', windows));
+    assert.ok(calls[0].at(-1).includes('https://antigravity.google/cli/install.' + (windows ? 'ps1' : 'sh')));
+    assert.deepEqual(calls[1], ['agy', '--version']);
+    assert.equal(await installAgy(run, () => '', windows), false);
+    assert.equal(await installAgy(async () => ({ ok: false }), () => 'agy', windows), false);
+  }
   assert.ok(runningService('http://127.0.0.1:4096\n'));
   assert.ok(runningService('running'));
   assert.ok(!runningService('stopped'));
@@ -1980,13 +2049,39 @@ async function selftest() {
       const initial = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
       assert.deepEqual(initial.meta.steps, [...STEPS, 'oc-live', 'oc-buddy', 'rustdesk']);
       // Render the actual wizard with no network calls or installed applications.
+      let click, request;
       const page = new Script(html.match(/<script>([\s\S]+)<\/script>/)[1] + `
-        stepIdx = WIZARD.length - 1;
-        (input) => { state = input; return renderGuided(); }
+        (input, step = 'install') => {
+          stepIdx = WIZARD.findIndex(w => w.id === step);
+          state = input;
+          return renderGuided();
+        }
       `).runInNewContext({
-        document: { getElementById: () => ({}), querySelector: () => ({}), addEventListener() {} },
-        fetch: () => new Promise(() => {}), EventSource: class { addEventListener() {} },
+        document: { getElementById: () => ({}), querySelector: () => ({}), addEventListener(type, fn) { if (type === 'click') click = fn; } },
+        fetch: (path, opts) => { if (opts.body) request = [path, JSON.parse(opts.body)]; return new Promise(() => {}); },
+        EventSource: class { addEventListener() {} },
       });
+      const press = (key, value) => click({ target: { closest: selector =>
+        selector === 'button[data-' + key + ']' ? { dataset: { [key]: value } } : null } });
+      assert.match(page(initial, 'antigravity'), /data-login="install-agy">Install Antigravity CLI/);
+      press('login', 'install-agy');
+      assert.deepEqual(request, ['/api/login', { agent: 'install-agy' }]);
+      for (const agent of ['codex', 'claude', 'github', 'antigravity']) {
+        const job = { id: 7, running: true, authenticating: true, kind: 'login:' + agent, authUrl: auth };
+        const agents = { ...initial.agents, [agent]: { ...initial.agents[agent], installed: true } };
+        const view = page({ ...initial, agents, job }, agent);
+        assert.match(view, /Reopen sign-in page/);
+        press('login', agent);
+        assert.deepEqual(request, ['/api/open-url', { url: auth }]);
+        request = null;
+        press('step', view.match(/data-step="(\d+)" aria-current="step">/)[1]);
+        assert.deepEqual(request, ['/api/open-url', { url: auth }]);
+        job.authUrl = '';
+        assert.match(page({ ...initial, agents, job }, agent), /Restart sign-in/);
+        press('login', agent);
+        assert.deepEqual(request, ['/api/job/retry-login', { id: 7 }]);
+      }
+      assert.equal((await post('/api/job/retry-login', { id: 7 })).status, 409);
       const ready = { installed: true, plugin: true, control: 'Peekaboo', approval: true, live: true, buddy: true, rust: true };
       const results = GUI_STEPS.map(step => ({ step, status: 'ok' }));
       const finish = (job, desktop = ready) => page({ ...initial, desktop, job: {
