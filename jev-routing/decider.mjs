@@ -44,7 +44,7 @@ if (process.env.JEV_FETCH_STUB) {
 
 const TOOLS = [
   { name: 'jev_decide', description: 'Typed choice via TypeSafe Jev, from the text you send only (it never sees the session). Returns {status:"ok", choice, probabilities, confidence}; {status:"low_confidence", ...} when confidence is under 0.6; or {status:"unavailable", reason} when Jev cannot answer (credits, key, network). On low_confidence or unavailable, decide yourself.', inputSchema: decideSchema },
-  { name: 'jev_check', description: 'Writing (no-ai-slop), UI design (anti-slop), and code review via TypeSafe Jev without keeping rulebooks in agent memory. Call mode:"brief" before starting writing or UI design to get compact task-specific principles (Jev selects relevant design modules from context). Call mode:"check" (default) on draft text, UI code, or a file path to run Jev noul checks and return only triggered flags with fixes; pass contrast:[["#fg","#bg"],...] for exact WCAG AA ratios.', inputSchema: checkSchema },
+  { name: 'jev_check', description: 'Writing, UI design and code rules via TypeSafe Jev. mode:"brief" returns the principles for a task before you start. mode:"check" (default) reviews text, UI code or a file and returns only the fixes that apply. contrast:[["#fg","#bg"],...] returns exact WCAG AA ratios.', inputSchema: checkSchema },
 ];
 
 async function jev({ question, options, context }) {

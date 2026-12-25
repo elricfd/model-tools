@@ -3,8 +3,8 @@
 
 export const WRITING_BRIEF = `Writing anti-slop brief (no-ai-slop + copywriting):
 Jobs:
-- Edit (default): make minimum effective edits to strip AI patterns, repetition and tangled prose while preserving the writer's real voice (vocabulary, cadence, bluntness, humor, uncertainty, digressions). Leave strong human sentences alone; never invent claims, numbers, quotes or opinions (tag missing specifics [your number here]). Return edited draft + short "What changed" list.
-- Detect (when asked to audit/flag without rewriting): name each pattern found, quote the line, and give a short fix. Never rewrite, score, or guess AI authorship; offer to edit after.
+- Edit (default): make minimum effective edits to strip AI patterns, repetition and tangled prose while preserving the writer's real voice (vocabulary, cadence, bluntness, humor, uncertainty, digressions). Leave strong human sentences alone; never invent claims, numbers, quotes or opinions (tag missing specifics [your number here]). Return only the draft unless asked.
+- Detect (when asked to audit/flag without rewriting): name each pattern found, quote the line, and give a short fix. Never rewrite, score, or guess AI authorship.
 - Voice sample: when the user supplies a sample, match its sentence lengths, vocabulary and habits instead of smoothing them.
 Principles:
 - Lead with the point when setup adds nothing; keep personal asides/stories that build context, tension or character.

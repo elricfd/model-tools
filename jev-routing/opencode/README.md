@@ -11,6 +11,8 @@ For each new task in this mode, Jev receives up to 6,000 characters of the curre
 - Short continuations like “keep going” retain the last tier. Input sent while busy, including queued messages, skips reclassification. Subagents and auxiliary requests skip routing.
 - The picker stays on `jev`. Decisions appear as `"via":"opencode"` in `~/.local/state/jev/routing.jsonl`. The plugin stores the tier per session without saving prompt text in its log or plugin storage.
 
+The plugin also applies the commit guard and [local style checks](../ROUTING.md#verification-and-measurement) to every model.
+
 The [server plugin](https://opencode.ai/docs/build/plugins/server) uses the experimental model resolution hook. On the Mac, both the standalone 2.6.4 CLI and Desktop's bundled 2.6.7 CLI passed the loopback test. From the repository root on the host, run `node --test jev-routing/opencode/route.test.mjs` and `node jev-routing/opencode/smoke.mjs`. The smoke test accepts an optional OpenCode executable path and uses a temporary home, mock Jev and a local fake provider.
 
 To verify desktop approvals without controlling an app, run `node installer/desktop-smoke.mjs` from the repository root. It accepts the same executable path. The test checks that the desktop tool waits for approval even if an earlier rule allows every action.

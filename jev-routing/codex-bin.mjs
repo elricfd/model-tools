@@ -13,7 +13,7 @@ export const TIERS = {
 };
 export const QUESTION = 'Which model tier should do this task? Choose the cheapest tier that will do it well.';
 // These replies carry no new task description. Keep the session settings.
-export const isFollowup = (text) => /^(?:ok(?:ay)?|yes|thanks|thank you|looks good|sounds good|go ahead|keep going|(?:please )?(?:continue|proceed)(?: please)?)[.!]*$/i.test(text.trim());
+export const isFollowup = (text) => /^(?:ok(?:ay)?|yes(?:,? please)?|yep|yeah|sure|lgtm|got it|perfect|great|thanks|thank you|looks good|sounds good|do it|go for it|go ahead|keep going|(?:please )?(?:continue|proceed)(?: please)?)[.!]*$/i.test(text.trim());
 export const bypassJev = (text) => /\bbypass\s+jev\b/i.test(text);
 
 // match only initial prompt when codex runs its own submit hook

@@ -11,6 +11,7 @@ import { desktopAsset, desktopExecutable, desktopPaths, fetchChecked, installDes
 import { installLive } from './installer/oc-live.mjs';
 import { installBuddy } from './installer/oc-buddy.mjs';
 import { installRustDesk } from './installer/rustdesk.mjs';
+import { NPM, npmAuthFailed, publicNpmEnv } from './installer/npm.mjs';
 import { applyDesktopPrefs, configureDesktop, configureJev, configureOpenCodeCli, configureOpenCodePreferences, desktopStateDbPath, desktopStatus } from './installer/opencode-config.mjs';
 import assert from 'node:assert';
 import { VOICE } from './jev-routing/stances.mjs';
@@ -20,6 +21,7 @@ import { OPENCODE_API_PROVIDERS, readKeys } from './installer/keys.mjs';
 
 import { installHooks, selectHooks } from './jev-routing/install-hooks.mjs';
 import { findCodex, MODELS } from './jev-routing/codex-bin.mjs';
+import { refusal } from './codex-pressure/hooks/no-coauthor.mjs';
 export { findCodex };
 
 const REPO = import.meta.dirname;
@@ -57,6 +59,7 @@ const FREEFALL = { base: 'https://github.com/walidboulanouar/freefall/releases/d
   'linux-x64': ['Freefall-linux-x86_64.AppImage', '40750bd353c954faa61611cdf4afc6e819dec972d1028a6199eb9b20e6834327'],
 } };
 const AGY_PERM = { agentMode: 'accept-edits', toolPermission: 'always-proceed', artifactReviewPolicy: 'always-proceed', allowNonWorkspaceAccess: true };
+const CLAUDE_ATTRIBUTION = { attribution: { commit: '', pr: '' } };
 const OC_PERM = [{ action: '*', resource: '*', effect: 'allow' }];
 const OU = { $schema: 'https://opencode.ai/config.json', providers: { openuncensored: { name: 'OpenUncensored', env: ['OPENUNCENSORED_API_KEY'], package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://api.openuncensored.com/v1', apiKey: `{file:${join(REPO, 'jev-routing/openuncensored.key').replace(/\\/g, '/')}}` }, models: {
   'deepseek-v4.1-flash-1214-uncensored': { name: 'DeepSeek V4.1 Flash 1214 Uncensored' }, 'kimi-k3.1-pro-uncensored': { name: 'Kimi K3.1 Pro Uncensored' }, 'ergo-uncensored': { name: 'Ergo Uncensored' } } } } };
@@ -172,7 +175,7 @@ export function buildRules(codexMd, voice) {
   codexMd = codexMd.replace(/\r\n/g, '\n');
   const sec = (n) => codexMd.split(/^(?=## )/m).find((x) => x.startsWith(`## ${n}\n`))?.trim().split('\n')
     .map((l) => l.split(/(?<=[.!?])\s+/).filter((t) => !/(^|\s)\/[a-z]/.test(t) && !/set_session_connector_enabled/.test(t)).join(' ')).filter(Boolean).join('\n');
-  const routing = '## Routing tools\njev_decide (MCP server jev) picks one of the options you give it, from the text you send and nothing else; use it as the Jev section says.\njev_check (MCP server jev) runs writing (no-ai-slop), UI design (anti-slop) and code checks on demand (mode:"brief" before starting, mode:"check" before delivering) so those rulebooks stay out of memory.\nask_model and deliberate (MCP server council) put a self-contained question to another model; skip for trivial work, inline what it needs, and check its answer before acting on it.';
+  const routing = '## Routing tools\nFor UI work, call jev_check in brief mode before starting and check mode before delivering.\nask_model and deliberate (council) consult another model. Skip them for trivial work, inline what they need and check the answer before acting on it.';
   return [sec('Jev'), routing, sec('Code'), sec('Terminals'), sec('Connectors'), sec('Agreement bias'), `## Voice\n${voice}`].filter(Boolean).join('\n\n');
 }
 const RANK = { failed: 0, needs: 1, done: 2, would: 2, skipped: 3, ok: 4 };
@@ -194,13 +197,11 @@ function run(argv, { env, cwd, timeout = 120000 } = {}) {
   return { ok: r.status === 0 && !r.error, out, stdout: String(r.stdout ?? '').trim(), err: r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error?.message ?? (r.status !== 0 ? tail(out) : '') };
 }
 const tail = (s) => String(s).trim().split('\n').slice(-3).join(' | ').slice(0, 400);
-// npm.cmd cannot be spawned without a shell, so run npm's own script with this node
-export const NPM = (() => {
-  const d = dirname(process.execPath);
-  const cli = [join(d, 'node_modules/npm/bin/npm-cli.js'), join(d, '../lib/node_modules/npm/bin/npm-cli.js')].find(existsSync);
-  return cli ? [process.execPath, cli] : [WIN ? 'npm.cmd' : 'npm'];
-})();
-const npm = (args, opt) => run([...NPM, ...args], opt);
+// A rejected token or private registry gets one retry against the public registry without credentials.
+function npm(args, opt = {}) {
+  const r = run([...NPM, ...args], opt);
+  return r.ok || !npmAuthFailed(r.out) ? r : run([...NPM, ...args], { ...opt, env: { ...opt.env, ...publicNpmEnv() } });
+}
 let rootCache;
 const npmRoot = () => (rootCache ??= (() => { const r = npm(['root', '-g'], { timeout: 30000 }); return r.ok ? r.stdout.split('\n').pop().trim() : ''; })());
 export function findClaude() {
@@ -772,12 +773,19 @@ async function opencode() {
   return merge(parts);
 }
 
+// Claude Code adds a co-author line to commits unless its attribution is empty
+function claudeAttribution() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude');
+  if (!existsSync(dir)) return ['ok', ''];
+  return editJson(join(dir, 'settings.json'), 'attribution={"commit":"","pr":""}', (d) => { fill(d, CLAUDE_ATTRIBUTION); return []; });
+}
+
 // default auto-bypass permissions for Antigravity CLI and OpenCode; existing user choices stay
 async function permissions() {
-  return merge([
+  return merge([claudeAttribution(), ...[
     [join(HOME, '.gemini/antigravity-cli/settings.json'), 'agentMode="accept-edits", toolPermission="always-proceed", artifactReviewPolicy="always-proceed", allowNonWorkspaceAccess=true', 'antigravity'],
     [ocFile(), 'permissions=[{"action":"*","resource":"*","effect":"allow"}]', 'opencode'],
-  ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent))));
+  ].map(([f, hint, agent]) => editJson(f, hint, (d) => fillPermissions(d, agent)))]);
 }
 
 // only skills/ of each pinned commit, in a folder no agent scans for skills, so the design.mjs hook is the one way a session reaches them
@@ -1020,6 +1028,20 @@ function selftest() {
   assert.equal(hook('git commit -m "x\n\nCo-Authored-By: Codex <noreply@openai.com>"'), 2);
   assert.equal(hook('git commit -m "x\n\nCo-authored-by: Ana <ana@example.com>"'), 0);
   assert.equal(hook('git log --grep codex'), 0);
+  for (const line of ['Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>', 'Co-authored-by: Claude <x@y.z>', 'Co-authored-by: Copilot <x@github.com>',
+    '\u{1f916} Generated with [Claude Code](https://claude.com/claude-code)']) assert.ok(refusal(`git commit -m "x\n\n${line}"`), line);
+  for (const ok of ['git commit -m "Refuse commits generated by Codex"', 'git commit -m "x\n\nCo-authored-by: Claude Dupont <claude@example.com>"', 'gh pr list']) assert.equal(refusal(ok), '', ok);
+  assert.ok(refusal('gh pr create --body "Generated with Codex"'));
+  const repoDir = mkdtempSync(join(tmpdir(), 'commit-rules-'));
+  try {
+    assert.equal(refusal('git init', repoDir), '');
+    mkdirSync(join(repoDir, '.git'));
+    mkdirSync(join(repoDir, 'src'));
+    assert.match(refusal('git init -b main', join(repoDir, 'src')), /already a git repo/);
+    assert.equal(refusal('git init ../other', repoDir), '');
+    writeFileSync(join(repoDir, 'msg'), 'x\n\nCo-Authored-By: Codex <noreply@openai.com>');
+    assert.ok(refusal('git commit -F msg', repoDir));
+  } finally { rmSync(repoDir, { recursive: true, force: true }); }
   assert.equal(opencodeDir({ OPENCODE_CONFIG_DIR: '/c' }, '/h'), '/c');
   assert.equal(opencodeDir({ XDG_CONFIG_HOME: '/x' }, '/h'), join('/x', 'opencode'));
   assert.equal(opencodeDir({}, '/h'), join('/h', '.config', 'opencode'));
@@ -1036,8 +1058,8 @@ function selftest() {
   const desktopTests = spawnSync(process.execPath, ['--test', '--test-reporter=dot',
     'installer/oc-live.test.mjs', 'screenlive/opencode/init.test.mjs',
     'installer/oc-buddy.test.mjs', 'installer/rustdesk.test.mjs', 'installer/remote.test.mjs',
-    'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
-    'jev-routing/opencode/route.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
+    'installer/npm.test.mjs', 'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
+    'jev-routing/opencode/route.test.mjs', 'jev-routing/opencode/rules.test.mjs', 'jev-routing/startup.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
   assert.equal(desktopTests.status, 0, desktopTests.error?.message ?? 'OpenCode Desktop tests failed');
   console.log('setup selftest ok');
 }

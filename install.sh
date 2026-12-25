@@ -165,10 +165,10 @@ rust() {
 
 # a system Node (Fedora's, or the macOS .pkg) keeps global packages under root, so npm install -g in setup would fail
 npm_prefix() {
-  prefix=$(npm config get prefix)
+  prefix=$(npm config get prefix) || prefix=
   if [ ! -w "$prefix/lib/node_modules" ] && [ ! -w "$prefix/lib" ]; then
     say "npm global packages go to ~/.local"
-    npm config set prefix "$HOME/.local"
+    npm config set prefix "$HOME/.local" || export npm_config_prefix="$HOME/.local"
     case "${SHELL:-}" in */zsh) rc=$HOME/.zshrc ;; *) rc=$HOME/.bashrc ;; esac
     grep -qs '\.local/bin' "$rc" || remember 'export PATH="$HOME/.local/bin:$PATH"' "$rc"
   fi

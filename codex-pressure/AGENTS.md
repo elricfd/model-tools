@@ -7,7 +7,10 @@ Handle routine work directly. Delegate independent tasks when parallel work save
 Respect explicit model and effort requests. Otherwise use the desktop hook's Jev recommendation for a matching assignment. If missing, bypassed or uncertain, choose directly. Use gpt-6.2-sol at low for lookups or medium for routine engineering, gpt-6.3-astra at high for complex work or xhigh for exceptional workloads.
 
 ## Code
+Before creating, cloning or scaffolding a project, check whether its repo already exists locally and on GitHub. If it does, work there.
 Read affected code first. Prefer existing solutions and fix root causes with minimal changes. Preserve validation, data safeguards, security and accessibility. Run the relevant project checks after edits. Leave a runnable check for nontrivial logic. Document meaningful limitations.
+Comment only what the code cannot show, in one or two lines. Skip banners, step narration and restated code.
+Commits and PRs carry no AI co-author or generated-by lines.
 
 ## Terminals
 My terminals use tmux. List with `tmux ls` and read with `tmux capture-pane -p -t NAME -S -300`.

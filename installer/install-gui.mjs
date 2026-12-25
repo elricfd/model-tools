@@ -19,7 +19,9 @@ import { liveStatus } from './oc-live.mjs';
 import { buddyStatus } from './oc-buddy.mjs';
 import { findRustDesk, rustDeskPrivate } from './rustdesk.mjs';
 import { remoteAction, remoteStatus } from './remote.mjs';
-import { NPM, STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, disallowRoot, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
+import { NPM, npmAuthFailed, publicNpmEnv } from './npm.mjs';
+import { openNativeWindow } from './window.mjs';
+import { STEPS, EXTRAS, claudeAuth, configuredOpenCodeApiProviders, disallowRoot, findClaude, findCodex, opencodeDir, parseClaudeAuth, which } from '../setup.mjs';
 
 const REPO = resolve(import.meta.dirname, '..');
 const HOME = homedir();
@@ -464,8 +466,7 @@ export function appWindowArgv(url, profile, plat = process.platform, env = proce
   return [bin, [`--app=${url}`, `--user-data-dir=${profile}`, '--window-size=840,620', '--no-first-run', '--no-default-browser-check', '--disable-background-mode']];
 }
 
-// shortcut: without a chromium-family browser (stock macOS has only Safari, stock Fedora only Firefox) the page opens as a browser tab
-// skipped: native macOS webview window, add when a Mac without Chrome, Edge or Brave needs it
+// Used only when the system web view cannot open.
 function openAppWindow(url) {
   const argv = appWindowArgv(`${url}&app=1`, join(tmpdir(), 'model-tools-installer-window'));
   if (!argv) return null;
@@ -688,7 +689,12 @@ function createJobManager(ctx, broadcast) {
           let bin = findClaude();
           if (!bin) {
             pushLog('Installing the Claude Code CLI…');
-            const install = await spawnStep([...NPM, 'install', '-g', '@anthropic-ai/claude-code']);
+            const argv = [...NPM, 'install', '-g', '@anthropic-ai/claude-code'];
+            let install = await spawnStep(argv);
+            if (!install.ok && !current.cancelled && npmAuthFailed(current.log.join('\n'))) {
+              pushLog('npm rejected its saved sign-in. Retrying the public registry without it.');
+              install = await spawnStep(argv, { env: publicNpmEnv() });
+            }
             if (!install.ok) return false;
             bin = findClaude();
           }
@@ -762,7 +768,8 @@ function readJson(req) {
   });
 }
 
-export const appClass = (v) => v === '1' ? 'app' : '';
+// win: the page draws the title bar, because the Windows host has none
+export const appClass = (v) => new Map([['1', 'app'], ['native', 'app native'], ['win', 'app native frameless']]).get(v) ?? '';
 
 function renderHtml(csrfToken, cls = '', desktopOnly = false) {
   return `<!doctype html>
@@ -830,6 +837,13 @@ function renderHtml(csrfToken, cls = '', desktopOnly = false) {
   /* app window: the installer is the whole window, no frame or margin around it */
   .app .shell-wrap { display: block; padding: 0; }
   .app .window { max-width: none; min-height: 100dvh; border: 0; border-radius: 0; display: flex; flex-direction: column; }
+  .window-controls { display: none; }
+  .frameless .topbar { position: sticky; top: 0; z-index: 1; padding: 0 0 0 16px; min-height: 44px; flex-wrap: nowrap; app-region: drag; user-select: none; }
+  .frameless .topbar button { app-region: no-drag; }
+  .frameless .window-controls { display: flex; align-self: stretch; margin-left: 8px; }
+  .window-controls button { width: 46px; min-height: 44px; padding: 0; justify-content: center; border: 0; border-radius: 0; background: transparent; }
+  .window-controls button:focus-visible { outline-offset: -3px; }
+  .window-controls svg { width: 10px; height: 10px; fill: none; stroke: currentColor; }
   .app #app-body { flex: 1; display: flex; flex-direction: column; }
   .app #app-body > * { flex: 1; }
   .rail { background: var(--rail); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
@@ -951,7 +965,11 @@ function renderHtml(csrfToken, cls = '', desktopOnly = false) {
         <button id="mode-desktop" class="ghost" type="button" hidden>OpenCode settings</button>
         <button id="btn-open-desktop" class="ghost" type="button" hidden>Launch OpenCode</button>
         <button id="btn-quit" class="ghost" type="button">Done</button>
-
+        <div class="window-controls">
+          <button type="button" data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10"/></svg></button>
+          <button type="button" data-window="maximize" aria-label="Maximize or restore"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M.5.5h9v9h-9z"/></svg></button>
+          <button type="button" data-window="close" aria-label="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+        </div>
       </div>
     </header>
     <div id="app-body">
@@ -1653,6 +1671,8 @@ async function changeRemote(button) {
 }
 
 document.addEventListener('click', (e) => {
+  const control = e.target.closest('button[data-window]');
+  if (control) { window.chrome?.webview?.postMessage(control.dataset.window); return; }
   const remote = e.target.closest('button[data-remote]');
   if (remote) { changeRemote(remote).catch(err => toast(err.message)); return; }
   if (e.target.closest('#open-agy')) {
@@ -1663,7 +1683,7 @@ document.addEventListener('click', (e) => {
     api('/api/open-rustdesk', {}).catch(err => toast(err.message));
     return;
   }
-  // the app window has its own empty profile, so sign-in pages go to the default browser, where the person is signed in
+  // the installer window has its own empty profile, so sign-in pages go to the default browser, where the person is signed in
   const ext = e.target.closest('a[target="_blank"]');
   if (ext) { e.preventDefault(); api('/api/open-url', { url: ext.href }).catch((err) => toast(err.message)); return; }
   if (e.target.closest('button[data-desktop]')) return $('mode-desktop').click();
@@ -1916,7 +1936,10 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
     }
   });
 
+  let closed;
+  const stopped = new Promise((done) => { closed = done; });
   const close = () => new Promise((done) => {
+    closed();
     jobs.killAll();
     for (const res of sseClients) try { res.end(); } catch {}
     sseClients.clear();
@@ -1936,6 +1959,7 @@ export function createInstallerServer({ repo = REPO, home = HOME, envLookup = fr
       return { port, url: `http://127.0.0.1:${port}/?t=${bootToken}` };
     },
     close,
+    stopped,
   };
 }
 
@@ -2063,7 +2087,9 @@ async function selftest() {
       const cookie = setCookie.split(';')[0];
 
       assert.equal(appClass('1'), 'app');
+      assert.equal(appClass('win'), 'app native frameless');
       assert.equal(appClass('x"><script>'), '');
+      assert.equal(appClass('constructor'), '');
       assert.ok((await (await fetch(`${base}/?app=1`, { headers: { Cookie: cookie } })).text()).includes('<html lang="en" class="app">'));
 
       // HTML page contains CSRF token
@@ -2237,16 +2263,27 @@ if (direct) {
     const stop = () => srv.close().then(() => process.exit(0));
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    const tries = [openAppWindow];
+    const native = () => openNativeWindow(`${url}&app=${WIN ? 'win' : 'native'}`);
+    const tries = [native, openAppWindow];
     const openWindow = async () => {
-      while (tries.length) { const win = tries.shift()(url); if (win) return watch(win); }
+      while (tries.length) {
+        const open = tries.shift();
+        const win = await Promise.resolve(open(url)).catch((e) => { console.error(`Installer window: ${e.message}`); });
+        if (win) return watch(win, open === native);
+      }
       openBrowser(url);
     };
-    const watch = (win) => {
+    const watch = (win, isNative) => {
       const opened = Date.now();
+      let quitting = false;
+      if (isNative) srv.stopped.then(() => { quitting = true; win.kill(); });
+      const retry = () => { win.removeAllListeners('exit'); openWindow(); };
+      if (isNative) win.once('error', retry);
       win.on('exit', (code) => {
+        if (quitting) return;
+        if (isNative && code !== 0) return retry();
         // a quick exit is a failed start (try the next way) or a launch handed to a window already open with this profile
-        if (Date.now() - opened < 5000) return code ? openWindow() : undefined;
+        if (!isNative && Date.now() - opened < 5000) return code ? openWindow() : undefined;
         if (!srv.busy()) return stop();
         console.log('Window closed; stopping once the running step ends.');
         const wait = setInterval(() => { if (!srv.busy()) { clearInterval(wait); stop(); } }, 2000);

@@ -27,7 +27,7 @@ In local Codex chats, the prompt hook sends Jev up to 6,000 characters after mas
 
 The submit hook skips both tier and design requests when Codex explicitly reports a null transcript path. This also affects deliberate `codex exec --ephemeral` use. Set `JEV_ROUTE_EPHEMERAL=1` for that invocation to opt in. The installer does this for its temporary test session. Hosts that omit the field still get the normal checks.
 
-The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, a missing recommendation or confidence below 0.6, the main agent chooses directly. A follow-up with new instructions, such as “continue with the security review”, still goes through classification.
+The app selects the current turn's model and effort before the hook runs. The hook gives Codex a recommendation for fresh agents doing the same work. For a different assignment, or when Jev is unavailable or below 0.6 confidence, the hook adds no tier text and the main agent chooses directly. A follow-up with new instructions, such as “continue with the security review”, still goes through classification.
 
 Run `node setup.mjs --only lint-check` to verify the installed hooks with a sample Codex prompt and patch. In `~/.local/state/jev/routing.jsonl`, a tier event with `via: "prompt"` records the recommendation and the active model separately.
 
@@ -39,7 +39,9 @@ Use `jev "task"` to set the model and effort before starting an interactive Code
 
 ## Context trial
 
-Saved Desktop and Jev ACP sessions compare Jev's normal decision with a second decision on selected short follow-ups. The comparison cannot change the live model, effort, design guidance or forwarded prompt. The threshold stays at 0.6. Standalone CLI tasks do not participate. Set `JEV_CONTEXT=off` in the launcher environment and restart the host to disable the trial.
+This trial is off by default because it adds a request without changing the route. Set `JEV_CONTEXT=on` in the launcher environment and restart the host to enable it.
+
+When enabled, saved Desktop and Jev ACP sessions compare Jev's normal decision with a second decision on selected short follow-ups. The comparison cannot change the live model, effort, design guidance or forwarded prompt. The threshold stays at 0.6. Standalone CLI tasks do not participate.
 
 - The local matcher looks for references such as “same issue”, “apply that”, or “second option” in messages up to 300 characters. It runs independently of confidence so it can catch confident disagreements. A topic reset, unavailable baseline or missing description skips the comparison.
 - The matcher extracts an action and up to four topics from a fixed vocabulary. It recognizes explicitly numbered alternatives 1–4 in the first 8,000 characters of the previous assistant reply when the host provides it. It skips an unresolved option. It never reads transcripts.
@@ -51,6 +53,10 @@ Inspect `contextTrial` in `node jev-routing/usage.mjs --routing --days 7`. Each 
 ## Verification and measurement
 
 The prompt hook and Jev ACP wrapper share a short list of exact replies that need no classification. The CLI treats each task as independent. In Sheprd, the prompt hook can still check for design work after ACP selects a tier.
+
+Local checks in [style.mjs](style.mjs) run on each edit without a request. They flag banner and step comments, edits that are mostly comments, em dashes and some canned phrases in prose files. Each rule shows once per file and session in Codex and OpenCode.
+
+The [commit guard](../codex-pressure/hooks/no-coauthor.mjs) refuses AI co-author and generated-by lines in commits and PRs, and a bare `git init` inside an existing repo. Codex runs it as a hook and OpenCode through the Jev plugin. For Claude Code, setup empties the `attribution` setting if you have not set one. Antigravity gets the written rules only.
 
 The stop hook records edits, including multi-file patches. It checks JavaScript modules (`.mjs` and `.cjs`) for syntax and runs their supported self-tests within the session folder. In this model-tools checkout it also runs these checks when the corresponding files change.
 

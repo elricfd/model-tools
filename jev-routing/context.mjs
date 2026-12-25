@@ -1,4 +1,4 @@
-// Session-local shadow trial. Only vocabulary indices survive a turn.
+// Session-local shadow trial, off unless JEV_CONTEXT=on. Only vocabulary indices survive a turn.
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { bypassJev, isFollowup, promptId, QUESTION, TIERS } from './codex-bin.mjs';
@@ -60,7 +60,7 @@ function cache(via, session, update) {
   const dir = join(dirname(process.env.JEV_ROUTING_LOG || ROUTING_LOG), 'context-v1');
   const file = join(dir, promptId(JSON.stringify([via, session])));
   try {
-    if (process.env.JEV_CONTEXT === 'off') { rmSync(file, { force: true }); return; }
+    if (process.env.JEV_CONTEXT !== 'on') { rmSync(file, { force: true }); return; }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const now = Date.now();
     for (const name of readdirSync(dir)) {
@@ -87,7 +87,7 @@ function cache(via, session, update) {
 
 // Keep distinct alternatives only if explicitly numbered and individually understood.
 export function rememberOptions(via, session, message) {
-  if (!message || typeof message !== 'string' || process.env.JEV_CONTEXT === 'off') return;
+  if (!message || typeof message !== 'string' || process.env.JEV_CONTEXT !== 'on') return;
   const options = {};
   for (const [, n, line] of message.slice(0, 8000).toLowerCase().matchAll(/^\s*(?:\*\*)?(?:option )?([1-4])[.): -]+(.+)$/gm)) {
     if (Object.hasOwn(options, n)) return;

@@ -13,6 +13,7 @@ import { redact } from './redact.mjs';
 import { apiKey, systemone } from './typesafe.mjs';
 import { emitRoute, ROUTING_LOG } from './usage.mjs';
 import { CODE_BRIEF, DESIGN_MODULES, DESIGN_SELECT, WRITING_BRIEF } from './slop-briefs.mjs';
+import { addedLines, styleProblems } from './style.mjs';
 
 const MIN_ADDED = 15;
 const MIN_ADDED_WRITING = 8;
@@ -78,13 +79,6 @@ export function domainsFor(path, after = '') {
   return EMBEDDED_UI.test(String(after ?? '')) ? ['code', 'design'] : ['code'];
 }
 
-const lines = (s) => String(s ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
-function addedLines(before, after) {
-  const left = new Map();
-  for (const l of lines(before)) left.set(l, (left.get(l) ?? 0) + 1);
-  return lines(after).filter((l) => { const n = left.get(l); if (n) { left.set(l, n - 1); return false; } return true; });
-}
-// non-blank lines in after that before does not have, counted as a multiset so moved lines are not new
 export const added = (before, after) => addedLines(before, after).length;
 // prose paragraphs often sit on one markdown line, so word count catches rewrites under the line floor
 export const addedWords = (before, after) => addedLines(before, after).join(' ').split(/\s+/).filter(Boolean).length;
@@ -297,7 +291,7 @@ export async function jevCheck(args = {}, key = apiKey()) {
   const rs = loadRules(domains);
   const c = { file, before: '', after: text, domains, context: args?.context, ...(domains.includes('code') && file ? { packages: packages(dirname(file)) } : {}) };
   const out = await lint(c, rs, key);
-  const flags = out.flags.map((f) => ({ ...(f.tier ? { tier: f.tier } : {}), ...(domains.length > 1 ? { domain: f.domain } : {}), rule: f.rule, ...(f.fix ? { fix: f.fix } : {}), p: +f.p.toFixed(2) }));
+  const flags = out.flags.map((f) => ({ ...(f.tier ? { tier: f.tier } : {}), ...(domains.length > 1 ? { domain: f.domain } : {}), ...(f.fix ? { fix: f.fix } : { rule: f.rule }), p: +f.p.toFixed(2) }));
   const contrastFail = contrast ? contrast.some((x) => x.error || x.normal === 'FAIL') : false;
   emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'mcp', mode: 'check', domain: domainLabel, ...(file ? { file: redact(file) } : {}), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: flags.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
   return {
@@ -328,9 +322,9 @@ export function unseen(session, file, flags, path = SEEN, now = Date.now()) {
 }
 
 export const message = (file, flags) => [
-  `Semantic lint (Jev) flagged the change to ${file}:`,
-  ...flags.map((f) => `- ${f.tier ? `[${f.tier}] ` : ''}${f.rule} (p=${f.p.toFixed(2)})${f.fix ? `\n  Fix: ${f.fix}` : ''}`),
-  'Fix each flag that holds. Jev sees only this change, so where a flag is wrong for the surrounding context, leave it and say why in one line.',
+  `Lint for ${file}:`,
+  ...flags.map((f) => `- ${f.tier ? `[${f.tier}] ` : ''}${f.fix || f.rule}`),
+  'Fix what holds. The check sees only this change, so if one is wrong in context, leave it and say why in one line.',
 ].join('\n');
 
 const flagKey = (f) => (f.domain && f.domain !== 'code' ? `${f.domain}:${f.idx}` : f.idx);
@@ -522,7 +516,16 @@ async function selftest() {
       if (savedLog === undefined) delete process.env.JEV_ROUTING_LOG; else process.env.JEV_ROUTING_LOG = savedLog;
     }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
-  assert.match(message('a.js', [{ tier: 'HARD', rule: 'q?', fix: 'do x', p: 0.912 }]), /- \[HARD\] q\? \(p=0\.91\)\n  Fix: do x/);
+  assert.match(message('a.js', [{ tier: 'HARD', rule: 'q?', fix: 'do x', p: 0.912 }, { rule: 'r?', fix: '' }]), /- \[HARD\] do x\n- r\?\n/);
+  assert.ok(['code', 'writing', 'design'].every((d) => loadRules(d).every((r) => r.fix)));
+  const style = (file, after, before = '') => styleProblems(file, before, after).map((x) => x.rule);
+  assert.deepEqual(style('a.mjs', '// set x\nconst x = 1;\n// set y\nconst y = 1;\n// add\nadd(x);\n// log\nlog(y);\n// done\nend();'), ['local:comments']);
+  assert.deepEqual(style('a.py', '#!/usr/bin/env python3\n# noqa\nx = 1\n# ===== main ====='), ['local:banner']);
+  assert.deepEqual(style('a.mjs', '// Step 2: save\nsave();'), ['local:banner']);
+  assert.deepEqual(style('a.mjs', '// ---- old ----\nb();', '// ---- old ----'), []);
+  assert.deepEqual(style('a.rs', '#[derive(Debug)]\n/// docs\nstruct A;'), []);
+  assert.deepEqual(style('a.md', 'One \u2014 two.\nIt\'s not just fast, it\'s easy.'), ['local:dash', 'local:canned']);
+  assert.deepEqual(style('a.md', 'Avoid "a \u2014 b" and `delve`.\nold \u2014 line', 'old \u2014 line'), []);
   console.log('lint selftest ok');
 }
 
@@ -559,15 +562,22 @@ export function changes(input) {
   });
 }
 
+function show(file, flags) {
+  if (!flags.length) return;
+  process.stderr.write(message(redact(file), flags) + '\n');
+  process.exitCode = 2;
+}
+
 async function checkEdit(input, c) {
-  if (!shouldLint(c)) return;
+  const local = unseen(input.session_id, redact(c.path), styleProblems(c.path, c.before, c.after));
+  if (!shouldLint(c)) return show(c.file, local);
   if (c.domains.includes('code')) c.packages = packages(dirname(c.path));
   const rs = loadRules(c.domains);
   const t0 = Date.now();
   const out = await lint(c, rs);
   const shown = unseen(input.session_id, redact(c.path), out.flags);
   emitRoute({ id: randomBytes(4).toString('hex'), kind: 'lint', source: 'hook', domain: c.domains.join('+'), phase: 'done', file: redact(c.file), added: added(c.before, c.after), status: out.status, flags: out.flags.map((f) => [flagKey(f), +f.p.toFixed(2)]), shown: shown.length, ...(out.reason ? { reason: out.reason.slice(0, 120) } : {}), ms: Date.now() - t0 });
-  if (shown.length) { process.stderr.write(message(redact(c.file), shown) + '\n'); process.exitCode = 2; }
+  show(c.file, [...local, ...shown]);
 }
 
 async function hook() {

@@ -38,6 +38,14 @@ jobs:
           for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs update.mjs; do
             echo "== $f"; node "$f" --selftest
           done
+      - name: Installer window
+        if: runner.os != 'Linux'
+        run: node installer/window.mjs --smoke
+      - name: Installer window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb dbus-x11 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 xvfb-run -a dbus-run-session node installer/window.mjs --smoke
       - name: Dry run
         run: node setup.mjs --dry-run
       - name: Setup (needs-you items do not fail the job)

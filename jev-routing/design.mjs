@@ -51,14 +51,11 @@ export function files(picked, dir = SKILLS_DIR) {
 }
 
 export const note = (picked, fs) => [
-  `Jev read this request as design work (${picked.map((x) => `${x.name} ${x.p.toFixed(2)}`).join(', ')}).`,
-  'anti-slop: unless a design brief that covers this task is already in this conversation, call `jev_check` (mcp server jev) with mode "brief", domain "design" and the task as context before planning or editing, and work by the brief it returns.',
+  `Design work (${picked.map((x) => x.name).join(', ')}). Unless a brief for this task is already here, call jev_check with mode "brief", domain "design" and the task as context, then follow it. Skip this if the task has no interface.`,
   ...(fs.length ? [
-    'taste: unless these files are already in this conversation, read them too. Where they and the brief disagree, the brief holds.',
+    'Also read these once. The brief wins where they disagree. `<skill>` means the folder holding SKILL.md. Bundle fonts and scripts instead of loading them from a CDN.',
     ...fs.map((f) => `- ${f}`),
-    '`<skill>` in their text is the folder that holds the SKILL.md. Their templates link Google Fonts and load scripts from jsDelivr: ship the fonts and scripts with the page instead, so a visitor contacts no third party.',
   ] : []),
-  `Jev saw only this one message. If the task turns out to have no interface or user-facing text, skip the brief${fs.length ? ' and leave the files unread' : ''}.`,
 ].join('\n');
 
 // hook payload -> what the hook prints (empty for nothing to add)
@@ -96,8 +93,8 @@ export async function answer(input, dir = SKILLS_DIR, key) {
       ambiguity: candidates.length === 2 ? candidates.join('/') : undefined, tier, model: MODELS[tier],
       ms: Date.now() - t0, effort: tier, activeModel: input.model, turnId: input.turn_id });
     await compare('prompt', summary, prompt, baseline, key);
-    if (tier) notes.push(`Jev recommends model ${MODELS[tier]} and reasoning_effort ${tier} for this request. Use this pair if assigning the same work to a fresh agent. The active turn is unchanged.`);
-    else notes.push(`Jev tier selection returned ${status}. Keep the current model. If delegating, choose the model and effort directly.`);
+    // AGENTS.md already covers a missing recommendation, so an unsure answer adds no text
+    if (tier) notes.push(`If delegating this request, use model ${MODELS[tier]} with reasoning_effort ${tier}.`);
   }
   if (picked.length) notes.push(note(picked, fs));
   return notes.length ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: notes.join('\n') } }) : '';
@@ -105,7 +102,7 @@ export async function answer(input, dir = SKILLS_DIR, key) {
 
 async function selftest() {
   delete process.env.JEV_ACP_ROUTING;
-  delete process.env.JEV_CONTEXT;
+  process.env.JEV_CONTEXT = 'on';
   delete process.env.JEV_ROUTED_PROMPT;
   const rq = request('x'.repeat(CAP + 5));
   assert.equal(rq.state.request.length, CAP);
@@ -125,10 +122,9 @@ async function selftest() {
     assert.deepEqual(files(three, dir), [join(dir, copy).replace(/\\/g, '/')]);
     assert.deepEqual(files([{ name: 'ui', p: 0.9 }], dir), []);
     const plain = note([{ name: 'ui', p: 0.9 }, { name: 'people', p: 0.8 }], []);
-    assert.match(plain, /\(ui 0\.90, people 0\.80\)/);
-    assert.match(plain, /`jev_check` \(mcp server jev\) with mode "brief", domain "design"/);
-    assert.doesNotMatch(plain, /taste:|files unread/);
-    assert.match(note(three, files(three, dir)), /taste: .*\n- .*taste-copywriting\/SKILL\.md\n.*no third party.*\n.*files unread/);
+    assert.match(plain, /\(ui, people\).*jev_check with mode "brief", domain "design"/);
+    assert.doesNotMatch(plain, /SKILL\.md/);
+    assert.match(note(three, files(three, dir)), /CDN\.\n- .*taste-copywriting\/SKILL\.md$/);
     let calls = 0;
     globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ answers: { ui: { noul: 0.93 }, site: { noul: 0.95 }, copy: { noul: 0.1 } } })); };
     const out = JSON.parse(await answer({ prompt: 'build a landing page' }, dir, 'k'));
@@ -163,7 +159,7 @@ async function selftest() {
       return Response.json({ answers: { tier, ui: { noul: 0.9 } } });
     };
     const context = JSON.parse(await answer(input, dir, 'k')).hookSpecificOutput.additionalContext;
-    assert.match(context, /gpt-6\.2-sol and reasoning_effort low/);
+    assert.match(context, /gpt-6\.2-sol with reasoning_effort low/);
     assert.match(context, /jev_check/);
     assert.deepEqual(sent.questions.tier, { type: 'choice', instructions: QUESTION, criteria: TIERS });
     assert.doesNotMatch(JSON.stringify(sent), /canary/);
@@ -179,16 +175,14 @@ async function selftest() {
     assert.equal(info.ambiguity, 'low/medium');
     assert.equal(info.tier, undefined);
     assert.doesNotMatch(JSON.stringify(info), /private|canary|search files/);
-    assert.match(unsure, /low_confidence/);
-    assert.doesNotMatch(unsure, /reasoning_effort/);
+    assert.match(unsure, /jev_check/);
+    assert.doesNotMatch(unsure, /reasoning_effort|low_confidence/);
     const routed = process.env.JEV_ROUTED_PROMPT;
     try {
       process.env.JEV_ACP_ROUTING = '1';
       await answer(input, dir, 'k');
       assert.ok(!sent.questions.tier && sent.questions.ui);
       delete process.env.JEV_ACP_ROUTING;
-  delete process.env.JEV_CONTEXT;
-  delete process.env.JEV_ROUTED_PROMPT;
       process.env.JEV_ROUTED_PROMPT = promptId(input.prompt);
       await answer(input, dir, 'k');
       assert.ok(!sent.questions.tier && sent.questions.ui);
@@ -200,7 +194,7 @@ async function selftest() {
     globalThis.fetch = async () => new Response(JSON.stringify({ answers: { ui: { noul: 0.2 } } }));
     assert.equal(await answer({ prompt: 'fix the sql migration' }, dir, 'k'), '');
     globalThis.fetch = async () => { throw new Error('offline'); };
-    assert.match(await answer(input, dir, 'k'), /unavailable/);
+    assert.equal(await answer(input, dir, 'k'), '');
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, 'k'), '');
     assert.equal(await answer({ prompt: 'build a landing page' }, dir, ''), '');
     // Saved prompts share only fixed vocabulary across hook invocations.
@@ -244,9 +238,9 @@ async function selftest() {
     } finally { Date.now = clock; }
     assert.equal(received.length, 12);
     await saved('Fix the pagination bug');
-    process.env.JEV_CONTEXT = 'off';
-    await saved('Same issue again');
     delete process.env.JEV_CONTEXT;
+    await saved('Same issue again');
+    process.env.JEV_CONTEXT = 'on';
     assert.equal(received.length, 14);
     await saved('Fix the pagination bug');
     globalThis.fetch = async (_, init) => {

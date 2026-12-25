@@ -116,7 +116,7 @@ function bridge(toAgent, toClient, pick = classify) {
           if (update.state === 'running') running.add(sessionId);
           if (update.state === 'idle' && running.has(sessionId)) finish(sessionId, update.stopReason);
         }
-        if (process.env.JEV_CONTEXT !== 'off' && update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' &&
+        if (process.env.JEV_CONTEXT === 'on' && update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' &&
             typeof update.content.text === 'string' && running.has(sessionId)) {
           replies.set(sessionId, ((replies.get(sessionId) ?? '') + update.content.text).slice(0, 8000));
         }
@@ -214,7 +214,8 @@ function installed(home) {
 }
 
 async function install(home, remove, run = execFileSync) {
-  const { NPM, shq } = await import('../setup.mjs');
+  const { shq } = await import('../setup.mjs');
+  const { NPM, npmAuthFailed, publicNpmEnv } = await import('../installer/npm.mjs');
   const cmd = (path) => '"' + path.replaceAll('%', '%%') + '"';
   const launcher = process.platform === 'win32'
     ? `@setlocal DisableDelayedExpansion\r\n@${cmd(process.execPath)} ${cmd(import.meta.filename)}\r\n`
@@ -229,9 +230,15 @@ async function install(home, remove, run = execFileSync) {
   if (!prepared) {
     const dir = prefix(home);
     mkdirSync(dir, { recursive: true });
-    run(NPM[0], [...NPM.slice(1), 'install', '--prefix', dir, '--global=false', '--save-exact',
+    const args = [...NPM.slice(1), 'install', '--prefix', dir, '--global=false', '--save-exact',
       '--include=optional', '--ignore-scripts',
-      '--no-fund', '--no-audit', `${pkg}@${version}`], { cwd: dir, stdio: 'inherit', windowsHide: true });
+      '--no-fund', '--no-audit', `${pkg}@${version}`];
+    const options = { cwd: dir, stdio: ['inherit', 'inherit', 'pipe'], windowsHide: true };
+    try { run(NPM[0], args, options); }
+    catch (e) {
+      if (!npmAuthFailed(e.stderr)) throw e;
+      run(NPM[0], args, { ...options, env: { ...process.env, ...publicNpmEnv() } });
+    }
     if (!installed(home)) throw new Error(`Missing ${pkg}@${version} after installation`);
   }
   mkdirSync(dirname(file), { recursive: true });
@@ -253,7 +260,7 @@ if (process.argv[1] === import.meta.filename) {
 }
 
 async function selftest() {
-  delete process.env.JEV_CONTEXT;
+  process.env.JEV_CONTEXT = 'on';
   const calls = [];
   assert.equal(runChat('test dir', 't2', (exe, args, options) => {
     calls.push({ exe, args, options });
