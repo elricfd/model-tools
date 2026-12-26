@@ -11,3 +11,5 @@ description = "A floating pig that searches for you and shows what your sessions
 name = "visible"
 [[stores]]
 name = "position"
+[[stores]]
+name = "lively"

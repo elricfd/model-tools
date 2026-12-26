@@ -1,5 +1,6 @@
 const ui = require("@opencode/ui")
 const sheet = require("./frames")
+const pixels = require("./pixels")
 
 // Timings and rows match codeg's src/lib/pet/animation.ts.
 const ANIM = {
@@ -11,21 +12,32 @@ const ANIM = {
   failed: [5, [140, 140, 140, 140, 140, 140, 140, 240]],
   waiting: [6, [150, 150, 150, 150, 150, 260]],
   running: [7, [120, 120, 120, 120, 120, 220]],
-  review: [8, [150, 150, 150, 150, 150, 280]]
+  review: [8, [150, 150, 150, 150, 150, 280]],
+  petted: [0, [170, 170, 170, 170, 170, 170]],
+  lying: [9, [600, 600, 600, 600, 600, 600]],
+  cuddled: [9, [170, 170, 170, 170, 170, 170]]
 }
+// Minutes of quiet before he lies down.
+const NAP = 3
 const SCALE = 5, PET_W = sheet.w * SCALE, PET_H = sheet.h * SCALE, CAPTION = 24
+// The count sits beside his head, clear of the art, on 2-point pixels.
+const TAG = 2, WIN_W = PET_W + 14
 const PANEL_W = 360, PANEL_H = 480
 // Floating windows can follow a different light or dark scheme than the app, so the panel sets its own colors.
 const BLACK = ui.hex("#000000"), WHITE = ui.hex("#FFFFFF"), BODY = ui.hex("#C4C4C4"), QUIET = ui.hex("#949494")
 const LINE = ui.hex("#333333"), HOVER = ui.hex("#262626")
 const colors = sheet.colors.map(c => ui.hex(c))
-const shapes = sheet.frames.map(row => row.map(runs =>
+const shapes = [...sheet.frames, pixels.lying(sheet)].map(row => row.map(runs =>
   runs.map(([x, y, w, c]) => ({ kind: "rect", rect: [x, y, w, 1], fill: colors[c] }))))
+const extra = runs => runs.map(([x, y, w, c]) => ({ kind: "rect", rect: [x, y, w, 1], fill: c ? WHITE : BLACK }))
 
 module.exports = require("@opencode/plugin").defineWindow(ctx => {
   const { Server, Sessions, Store, Windows, Tabs, System, Notifications, App, Toast } = ctx.services
   const visible = Store.Value("visible", true)
   const position = Store.Value("position", null)
+  // Windows' animation switch also stops the pig. The panel offers an override.
+  const lively = Store.Value("lively", false)
+  const still = () => App.ReducedMotion() && !lively.Get()
   // Every app window runs this file, so one of them has to own the pet.
   const owner = Store.Memory("owner", { id: "", at: 0 })
   const me = System.RandomId()
@@ -34,6 +46,8 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   let state = null, error = "", known = null
   let anim = "idle", frame = 0, shot = null, laps = 0, frameTimer = 0
   let drag = null, stopped = false
+  const stroke = pixels.petting()
+  let told = false, stirred = Date.now()
 
   const mine = () => owner.Get().id === me
   const isPet = s => s.title.startsWith("Pet: ")
@@ -50,15 +64,29 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     return "idle"
   }
 
+  // He lies down when told to, while resting, or after a quiet spell. Anything he reacts to gets him up.
+  function pose() {
+    const now = mood()
+    if (now !== "idle" && now !== "waiting") stirred = Date.now()
+    if (told) return "lying"
+    if (now === "failed" || now === "search" || now === "running") return now
+    return state?.paused || Date.now() - stirred > NAP * 60000 ? "lying" : now
+  }
+
+  function rouse() {
+    told = false
+    stirred = Date.now()
+  }
+
   function play() {
     if (stopped) return
     clearTimeout(frameTimer)
-    const want = shot ? shot.name : mood()
+    const want = shot ? shot.name : pose()
     // Searching trots both ways, two laps each.
     const name = want === "search" ? (laps % 4 < 2 ? "right" : "left") : want
     if (name !== anim) { anim = name; frame = 0 }
     changed.Fire()
-    if (App.ReducedMotion()) { frame = 0; shot = null; frameTimer = setTimeout(play, 1000); return }
+    if (still()) { frame = 0; shot = null; frameTimer = setTimeout(play, 1000); return }
     frameTimer = setTimeout(() => {
       frame++
       if (frame >= ANIM[anim][1].length) {
@@ -77,12 +105,31 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     play()
   }
 
+  function onStroke(e) {
+    if (drag || !stroke(e.x, Date.now())) return
+    // Petting doesn't make him get up.
+    const name = anim === "lying" || anim === "cuddled" ? "cuddled" : "petted"
+    if (shot?.name === name) shot.loops = 2
+    else react(name, 2)
+  }
+
+  function onLie() {
+    if (anim === "lying" || anim === "cuddled") {
+      rouse()
+      return react("jumping", 1)
+    }
+    told = true
+    shot = null
+    play()
+  }
+
   function accept(next) {
     const fresh = known ? next.findings.filter(f => !known.has(f.id)) : []
     known = new Set(next.findings.map(f => f.id))
     state = next
     error = ""
     if (fresh.length && mine()) {
+      rouse()
       react("review", 3)
       for (const f of fresh.filter(f => f.attention)) Notifications.Notify({ id: f.id, title: f.title, body: f.detail })
     }
@@ -116,7 +163,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const near = (d, p) => p.x > d.x - PET_W / 2 && p.x < d.x + d.w - PET_W / 2 && p.y >= d.y && p.y < d.y + d.h - PET_H / 2
     if (saved && all.some(d => near(d, saved))) return saved
     const d = all.find(d => d.primary) || all[0]
-    return d ? { x: d.x + d.w - PET_W - 24, y: d.y + d.h - PET_H - CAPTION - 8 } : { x: 80, y: 80 }
+    return d ? { x: d.x + d.w - WIN_W - 24, y: d.y + d.h - PET_H - CAPTION - 8 } : { x: 80, y: 80 }
   }
 
   function togglePanel() {
@@ -124,17 +171,17 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const at = place(), mid = at.x + PET_W / 2
     const d = displays().find(d => mid >= d.x && mid < d.x + d.w && at.y >= d.y && at.y < d.y + d.h)
     const left = at.x - PANEL_W - 8
-    const x = !d || left >= d.x ? left : at.x + PET_W + 8
+    const x = !d || left >= d.x ? left : at.x + WIN_W + 8
     const y = d ? Math.max(d.y + 8, Math.min(at.y + PET_H - PANEL_H, d.y + d.h - PANEL_H - 8)) : at.y
     Windows.Open("panel", { x, y })
   }
 
   // Keep the whole pig on the display it is closest to.
   function fit(p) {
-    const gap = d => Math.max(d.x - p.x, 0, p.x + PET_W - d.x - d.w) + Math.max(d.y - p.y, 0, p.y + PET_H - d.y - d.h)
+    const gap = d => Math.max(d.x - p.x, 0, p.x + WIN_W - d.x - d.w) + Math.max(d.y - p.y, 0, p.y + PET_H - d.y - d.h)
     const d = displays().sort((a, b) => gap(a) - gap(b))[0]
     if (!d) return p
-    return { x: Math.max(d.x, Math.min(p.x, d.x + d.w - PET_W)), y: Math.max(d.y, Math.min(p.y, d.y + d.h - PET_H)) }
+    return { x: Math.max(d.x, Math.min(p.x, d.x + d.w - WIN_W)), y: Math.max(d.y, Math.min(p.y, d.y + d.h - PET_H)) }
   }
 
   // dx and dy are relative to the window, and Open() moves it about 10 ms late, so events can still
@@ -157,6 +204,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     else if (drag && e.phase === "move") {
       if (!drag.moved && Math.abs(e.dx) + Math.abs(e.dy) < 8) return
       drag.moved = true
+      rouse()
       if (!follow(e)) return
       const name = e.dx > 0 ? "right" : e.dx < 0 ? "left" : null
       if (name && shot?.name !== name) react(name, 1)
@@ -165,6 +213,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       const { moved, at } = drag
       drag = null
       if (moved) return position.Set(at)
+      rouse()
       react("jumping", 1)
       togglePanel()
     }
@@ -233,6 +282,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
           ui.text("Pig", { weight: "semibold", color: WHITE }),
           ui.text(status, { size: 12, color: QUIET, truncate: true, help: status })
         ]),
+        App.ReducedMotion() && small(lively.Get() ? "Hold still" : "Animate", () => { lively.Set(!lively.Get()); play() }),
         !!state && small(state.paused ? "Wake" : "Rest", () => act({ action: state.paused ? "resume" : "pause" })),
         ui.iconButton({ icon: "close", label: "Close", size: "small", variant: "ghost", color: WHITE, onPress: () => Windows.Close("panel") })
       ]),
@@ -251,21 +301,27 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   }
 
   ctx.AddWindow({
-    id: "pet", title: "Pig", width: PET_W, height: PET_H + CAPTION,
+    id: "pet", title: "Pig", width: WIN_W, height: PET_H + CAPTION,
     resizable: false, alwaysOnTop: true, frameless: true, transparent: true,
     render(view) {
-      const count = urgent().length, now = active()
+      const count = urgent().length, now = active(), tag = count > 0 && pixels.badge(count)
       const label = error ? "Pig, offline" : now ? `Pig, looking into ${now.title}` : count ? `Pig, ${count} need attention` : "Pig"
-      return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: PET_W, h: PET_H + CAPTION }, [
+      return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: WIN_W, h: PET_H + CAPTION }, [
         ui.box({
           key: "body", pin: { left: 0, top: 0 }, w: PET_W, h: PET_H, cursor: drag?.moved ? "grabbing" : "pointer",
-          role: "button", label, onDrag: view.Handler(onDrag),
-          onHover: view.Handler(e => { if (e.entered && !drag && !shot) react("waving", 1) })
-        }, [ui.canvas({ w: PET_W, h: PET_H, viewBox: [sheet.w, sheet.h], crisp: true, shapes: shapes[ANIM[anim][0]][frame] })]),
-        count > 0 && ui.box({
-          key: "badge", pin: { right: 2, top: 28 }, h: 20, minW: 20, px: 5, center: true,
-          fill: BLACK, border: WHITE, radius: 10, label: `${count} need attention`
-        }, [ui.text(String(count), { size: 11, weight: "semibold", color: WHITE })]),
+          role: "button", label, onDrag: view.Handler(onDrag)
+        }, [ui.canvas({
+          w: PET_W, h: PET_H, viewBox: [sheet.w, sheet.h], crisp: true, onPointerMove: view.Handler(onStroke),
+          onPointerDown: view.Handler(e => { if (e.button === "right") onLie() }),
+          shapes: [
+            ...shapes[ANIM[anim][0]][frame],
+            ...(anim === "lying" ? extra(pixels.snore(frame)) : []),
+            ...(anim === "petted" || anim === "cuddled" ? extra(pixels.hearts(frame)) : [])
+          ]
+        })]),
+        tag && ui.canvas({
+          key: "badge", pin: { left: PET_W - 10, top: 44 }, w: tag.w * TAG, h: tag.h * TAG, viewBox: [tag.w, tag.h], crisp: true, shapes: extra(tag.runs)
+        }),
         !!now && ui.row({ pin: { left: 0, right: 0, bottom: 0 }, justify: "center" }, [
           ui.box({ fill: BLACK, radius: 8, px: 7, py: 3, maxW: PET_W }, [ui.text(now.title, { size: 10, color: WHITE, truncate: true })])
         ])
@@ -290,6 +346,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
 
   const show = on => { visible.Set(on); hold() }
   ctx.AddCommand({ id: "toggle", title: "Show or hide the pig", slash: { name: "pig" }, run: () => show(!visible.Get()) })
+  ctx.AddCommand({ id: "lie", title: "Tell the pig to lie down or get up", slash: { name: "pig-lie" }, run: onLie })
   ctx.AddCommand({ id: "panel", title: "Show what the pig is looking for", slash: { name: "pig-duties" }, run: () => { show(true); if (!Windows.IsOpen("panel")) togglePanel() } })
 
   const leaseTimer = setInterval(hold, 3000)
