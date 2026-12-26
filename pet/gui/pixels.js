@@ -1,9 +1,4 @@
 // Extras in the pig's style, as [x, y, width, color] runs. Color 0 is black and 1 is white.
-const DIGITS = {
-  0: "###,#.#,#.#,#.#,###", 1: ".#.,##.,.#.,.#.,###", 2: "###,..#,###,#..,###", 3: "###,..#,###,..#,###",
-  4: "#.#,#.#,###,..#,..#", 5: "###,#..,###,..#,###", 6: "###,#..,###,#.#,###", 7: "###,..#,..#,.#.,.#.",
-  8: "###,#.#,###,#.#,###", 9: "###,#.#,###,..#,###", "+": "...,.#.,###,.#.,..."
-}
 const HEART = [" ## ## ", "#oo#oo#", "#ooooo#", " #ooo# ", "  #o#  ", "   #   "]
 const SMALL = [" # # ", "#o#o#", "#ooo#", " #o# ", "  #  "]
 const SNORE = ["######", "#oooo#", "###o# ", " #o###", "#oooo#", "######"]
@@ -14,14 +9,6 @@ function draw(rows, left, top) {
     for (const m of row.matchAll(/#+|o+/g)) runs.push([left + m.index, top + y, m[0].length, m[0][0] === "#" ? 0 : 1])
   })
   return runs
-}
-
-// A white tag with a black edge, like the pig's speech bubble. It has its own grid so it can use smaller pixels.
-function badge(count) {
-  const glyphs = (count > 9 ? "9+" : String(count)).split("").map(c => DIGITS[c].split(","))
-  const inner = glyphs.length * 4 + 1, blank = "#" + "o".repeat(inner) + "#", edge = " " + "#".repeat(inner) + " "
-  const lines = [0, 1, 2, 3, 4].map(y => "#o" + glyphs.map(g => g[y].replace(/\./g, "o")).join("o") + "o#")
-  return { w: inner + 2, h: 9, runs: draw([edge, blank, ...lines, blank, edge], 0, 0) }
 }
 
 // Two hearts rise in turn over six frames.
@@ -57,4 +44,4 @@ function petting() {
   }
 }
 
-module.exports = { badge, hearts, lying, petting, snore }
+module.exports = { hearts, lying, petting, snore }

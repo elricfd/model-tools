@@ -67,19 +67,15 @@ test('compiled frames cover every animation and fit the canvas limit', () => {
   }
 });
 
-test('the badge, hearts and petting stay on the grid and need real strokes', () => {
+test('hearts and petting stay on the grid and need real strokes', () => {
   const module = {};
   runInNewContext(readFileSync(new URL('gui/pixels.js', import.meta.url), 'utf8'), { module });
-  const { badge, hearts, lying, petting, snore } = module.exports;
+  const { hearts, lying, petting, snore } = module.exports;
   const art = {};
   runInNewContext(readFileSync(new URL('gui/frames.js', import.meta.url), 'utf8'), { module: art });
   const poses = lying(art.exports);
   assert.equal(poses.length, 6);
   for (const [x, y, n] of poses.flat()) assert.ok(x >= 0 && x + n <= 24 && y > 12 && y < 26);
-  for (const count of [1, 9, 42]) {
-    const { w, h, runs } = badge(count);
-    for (const [x, y, n] of runs) assert.ok(x >= 0 && x + n <= w && y >= 0 && y < h);
-  }
   for (const runs of [...[0, 1, 2, 3, 4, 5].flatMap(i => [hearts(i), snore(i)])]) {
     for (const [x, y, n] of runs) assert.ok(x >= 0 && x + n <= 24 && y >= 0 && y < 15);
   }

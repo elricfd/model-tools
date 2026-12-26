@@ -20,8 +20,6 @@ const ANIM = {
 // Minutes of quiet before he lies down.
 const NAP = 3
 const SCALE = 5, PET_W = sheet.w * SCALE, PET_H = sheet.h * SCALE, CAPTION = 24
-// The count sits beside his head, clear of the art, on 2-point pixels.
-const TAG = 2, WIN_W = PET_W + 14
 const PANEL_W = 360, PANEL_H = 480
 // Floating windows can follow a different light or dark scheme than the app, so the panel sets its own colors.
 const BLACK = ui.hex("#000000"), WHITE = ui.hex("#FFFFFF"), BODY = ui.hex("#C4C4C4"), QUIET = ui.hex("#949494")
@@ -163,7 +161,7 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const near = (d, p) => p.x > d.x - PET_W / 2 && p.x < d.x + d.w - PET_W / 2 && p.y >= d.y && p.y < d.y + d.h - PET_H / 2
     if (saved && all.some(d => near(d, saved))) return saved
     const d = all.find(d => d.primary) || all[0]
-    return d ? { x: d.x + d.w - WIN_W - 24, y: d.y + d.h - PET_H - CAPTION - 8 } : { x: 80, y: 80 }
+    return d ? { x: d.x + d.w - PET_W - 24, y: d.y + d.h - PET_H - CAPTION - 8 } : { x: 80, y: 80 }
   }
 
   function togglePanel() {
@@ -171,17 +169,17 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     const at = place(), mid = at.x + PET_W / 2
     const d = displays().find(d => mid >= d.x && mid < d.x + d.w && at.y >= d.y && at.y < d.y + d.h)
     const left = at.x - PANEL_W - 8
-    const x = !d || left >= d.x ? left : at.x + WIN_W + 8
+    const x = !d || left >= d.x ? left : at.x + PET_W + 8
     const y = d ? Math.max(d.y + 8, Math.min(at.y + PET_H - PANEL_H, d.y + d.h - PANEL_H - 8)) : at.y
     Windows.Open("panel", { x, y })
   }
 
   // Keep the whole pig on the display it is closest to.
   function fit(p) {
-    const gap = d => Math.max(d.x - p.x, 0, p.x + WIN_W - d.x - d.w) + Math.max(d.y - p.y, 0, p.y + PET_H - d.y - d.h)
+    const gap = d => Math.max(d.x - p.x, 0, p.x + PET_W - d.x - d.w) + Math.max(d.y - p.y, 0, p.y + PET_H - d.y - d.h)
     const d = displays().sort((a, b) => gap(a) - gap(b))[0]
     if (!d) return p
-    return { x: Math.max(d.x, Math.min(p.x, d.x + d.w - WIN_W)), y: Math.max(d.y, Math.min(p.y, d.y + d.h - PET_H)) }
+    return { x: Math.max(d.x, Math.min(p.x, d.x + d.w - PET_W)), y: Math.max(d.y, Math.min(p.y, d.y + d.h - PET_H)) }
   }
 
   // dx and dy are relative to the window, and Open() moves it about 10 ms late, so events can still
@@ -321,12 +319,12 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
   }
 
   ctx.AddWindow({
-    id: "pet", title: "Pig", width: WIN_W, height: PET_H + CAPTION,
+    id: "pet", title: "Pig", width: PET_W, height: PET_H + CAPTION,
     resizable: false, alwaysOnTop: true, frameless: true, transparent: true,
     render(view) {
-      const count = urgent().length, now = active(), tag = count > 0 && pixels.badge(count)
-      const label = error ? "Pig, offline" : now ? `Pig, looking into ${now.title}` : count ? `Pig, ${count} need attention` : "Pig"
-      return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: WIN_W, h: PET_H + CAPTION }, [
+      const alert = urgent().length > 0, now = active()
+      const label = error ? "Pig, offline" : now ? `Pig, looking into ${now.title}` : alert ? "Pig, something needs attention" : "Pig"
+      return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: PET_W, h: PET_H + CAPTION }, [
         ui.box({
           key: "body", pin: { left: 0, top: 0 }, w: PET_W, h: PET_H, cursor: drag?.moved ? "grabbing" : "pointer",
           role: "button", label
@@ -339,11 +337,11 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
             ...(anim === "petted" || anim === "cuddled" ? extra(pixels.hearts(frame)) : [])
           ]
         })]),
-        tag && ui.canvas({
-          key: "badge", pin: { left: PET_W - 10, top: 44 }, w: tag.w * TAG, h: tag.h * TAG, viewBox: [tag.w, tag.h], crisp: true, shapes: extra(tag.runs)
-        }),
         !!now && ui.row({ pin: { left: 0, right: 0, bottom: 0 }, justify: "center" }, [
-          ui.box({ fill: BLACK, radius: 8, px: 7, py: 3, maxW: PET_W }, [ui.text(now.title, { size: 10, color: WHITE, truncate: true })])
+          ui.box({
+            key: "caption", role: "button", label: `Looking into ${now.title}. Show duties`, cursor: "pointer", hover: HOVER,
+            fill: BLACK, radius: 8, px: 7, py: 3, maxW: PET_W, onPress: view.Handler(togglePanel)
+          }, [ui.text(now.title, { size: 10, color: WHITE, truncate: true })])
         ])
       ]))
     }
