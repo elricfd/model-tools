@@ -129,20 +129,42 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     Windows.Open("panel", { x, y })
   }
 
+  // Keep the whole pig on the display it is closest to.
+  function fit(p) {
+    const gap = d => Math.max(d.x - p.x, 0, p.x + PET_W - d.x - d.w) + Math.max(d.y - p.y, 0, p.y + PET_H - d.y - d.h)
+    const d = displays().sort((a, b) => gap(a) - gap(b))[0]
+    if (!d) return p
+    return { x: Math.max(d.x, Math.min(p.x, d.x + d.w - PET_W)), y: Math.max(d.y, Math.min(p.y, d.y + d.h - PET_H)) }
+  }
+
+  // dx and dy are relative to the window, and Open() moves it about 10 ms late, so events can still
+  // carry an offset that was already handled. Adding each in full throws the pig off the screen.
+  // Closing 40% of the gap every 8 ms stays stable for moves that land up to 24 ms late.
+  function follow(e) {
+    const now = Date.now(), wait = now - drag.last
+    if (wait < 8) return false
+    const part = e.phase === "up" && wait > 30 ? 1 : 0.4
+    const at = fit({ x: drag.at.x + (e.dx || 0) * part, y: drag.at.y + (e.dy || 0) * part })
+    if (Math.abs(at.x - drag.at.x) + Math.abs(at.y - drag.at.y) < 0.3) return false
+    drag.last = now
+    drag.at = at
+    Windows.Open("pet", at)
+    return true
+  }
+
   function onDrag(e) {
-    if (e.phase === "down") drag = { at: place(), moved: false, x: 0 }
+    if (e.phase === "down") drag = { at: place(), moved: false, last: 0 }
     else if (drag && e.phase === "move") {
-      if (!drag.moved && Math.abs(e.dx) + Math.abs(e.dy) < 4) return
+      if (!drag.moved && Math.abs(e.dx) + Math.abs(e.dy) < 8) return
       drag.moved = true
-      drag.at = { x: drag.at.x + e.dx, y: drag.at.y + e.dy }
-      position.Set(drag.at)
-      Windows.Open("pet", drag.at)
+      if (!follow(e)) return
       const name = e.dx > 0 ? "right" : e.dx < 0 ? "left" : null
       if (name && shot?.name !== name) react(name, 1)
     } else if (drag) {
-      const moved = drag.moved
+      if (drag.moved) follow(e)
+      const { moved, at } = drag
       drag = null
-      if (moved) return
+      if (moved) return position.Set(at)
       react("jumping", 1)
       togglePanel()
     }
