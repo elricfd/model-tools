@@ -1028,7 +1028,7 @@ const COMPONENTS = {
   jev: ['Jev', 'Model selection per prompt'],
   'computer-use': ['Desktop control', 'App actions with approval'],
   'oc-live': ['ScreenLive', 'Screen sharing with Gemini Live'],
-  'oc-buddy': ['OpenCode Buddy', 'Animated pet in OpenCode'],
+  'oc-buddy': ['OpenCode pet', 'Floating pig that searches the web for you'],
   rustdesk: ['RustDesk', 'Remote desktop, off by default'],
   screenpipe: ['Screenpipe', 'Searchable screen history, recording off'],
   env: ['Key files', 'Local API key storage'],
@@ -1290,7 +1290,7 @@ function renderDesktop() {
       button('data-sync="oc-live"', d.live ? 'Sync' : 'Install'))
     + row('OpenCode remote', phone, phoneActions)
     + row('RustDesk', host, hostActions)
-    + row('OpenCode Buddy', d.buddy ? 'Installed' : 'Not installed', d.buddy ? '' : button('data-sync="oc-buddy"', 'Install Buddy'))
+    + row('OpenCode pet', d.buddy ? 'Installed' : 'Not installed', d.buddy ? '' : button('data-sync="oc-buddy"', 'Install pet'))
     + '</div>';
   if (!haveKey) h += '<div class="field-group">' + renderKeyField(keyInfo('TYPESAFE_API_KEY')) + '<div class="row">' + button('id="btn-save-jev"', 'Save key') + '</div></div>';
   h += renderAuthJob(state.job, '');
@@ -1394,7 +1394,7 @@ function renderGuided() {
         ['OpenCode API providers', a.opencode.providers.join(', ') || 'No keys synced', a.opencode.ready],
         ['TypeSafe', keyInfo('TYPESAFE_API_KEY').set ? 'Key set' : 'Not set', keyInfo('TYPESAFE_API_KEY').set],
         ['Desktop control', component('computer-use')[0], true],
-        ['Included', 'ScreenLive, OpenCode Buddy, RustDesk', true],
+        ['Included', 'ScreenLive, OpenCode pet, RustDesk', true],
       ];
       body = '<div class="review-list">' + rows.map(([k, v, ok]) =>
         '<div class="review-row"><span class="review-k">' + esc(k) + '</span><span class="review-v' + (ok ? ' ready' : '') + '">' + esc(v) + '</span></div>'

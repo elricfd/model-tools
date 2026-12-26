@@ -1056,7 +1056,7 @@ function selftest() {
   }
   const desktopTests = spawnSync(process.execPath, ['--test', '--test-reporter=dot',
     'installer/oc-live.test.mjs', 'screenlive/opencode/init.test.mjs',
-    'installer/oc-buddy.test.mjs', 'installer/rustdesk.test.mjs', 'installer/remote.test.mjs',
+    'installer/oc-buddy.test.mjs', 'pet/engine.test.mjs', 'installer/rustdesk.test.mjs', 'installer/remote.test.mjs',
     'installer/npm.test.mjs', 'installer/desktop.test.mjs', 'installer/desktop-windows.test.mjs', 'installer/desktop-linux.test.mjs',
     'jev-routing/opencode/route.test.mjs', 'jev-routing/opencode/rules.test.mjs', 'jev-routing/startup.test.mjs'], { cwd: REPO, stdio: 'inherit', timeout: 60000 });
   assert.equal(desktopTests.status, 0, desktopTests.error?.message ?? 'OpenCode Desktop tests failed');

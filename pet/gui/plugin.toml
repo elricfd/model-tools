@@ -1,0 +1,13 @@
+id = "pet"
+name = "Pet"
+version = "1.0.0"
+contract = "1.22"
+entry = "init.js"
+os = ["macos", "linux", "windows"]
+capabilities = ["windows", "server-rpc"]
+description = "A floating pig that searches for you and shows what your sessions need."
+
+[[stores]]
+name = "visible"
+[[stores]]
+name = "position"
