@@ -35,7 +35,7 @@ jobs:
         run: '[void][scriptblock]::Create((Get-Content -Raw install.ps1))'
       - name: Self-tests
         run: |
-          for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs codex-pressure/pressure-test/pt.mjs setup.mjs update.mjs; do
+          for f in jev-routing/jev.mjs jev-routing/lint.mjs jev-routing/design.mjs jev-routing/agent-guard.mjs jev-routing/gate.mjs jev-routing/council.mjs jev-routing/usage.mjs jev-routing/doctor.mjs jev-routing/providers.mjs welib-mcp-server/alphaxiv-mcp.mjs codex-pressure/pressure-test/pt.mjs setup.mjs update.mjs; do
             echo "== $f"; node "$f" --selftest
           done
       - name: Installer window

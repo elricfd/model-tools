@@ -106,6 +106,7 @@ export const same = (a, b) => norm(a) === norm(b);
 // ok = leave alone; add; replace = stale (re-register); hands-off = env we did not put there (may be keys), names only.
 export function mcpDecision(entry, want) {
   if (!entry) return { act: 'add' };
+  if (want.url) return { act: 'ok' }; // remote: any existing entry stays
   const extra = [...Object.keys(entry.env ?? {}).filter((k) => !(k in want.env)), ...(entry.env_vars ?? [])];
   if (extra.length) return { act: 'hands-off', vars: extra };
   const cmd = String(entry.command ?? '');
@@ -337,6 +338,8 @@ const routeWants = () => {
   return [{ name: 'jev', kind: 'node', args: [J('decider.mjs'), 'jev'], env: {} }, { name: 'council', kind: 'node', args: [J('council.mjs')], env: {} }];
 };
 
+const alphaxivWant = () => ({ name: 'alphaxiv', kind: 'node', args: [join(REPO, 'welib-mcp-server', 'alphaxiv-mcp.mjs')], env: {} });
+
 async function mcp() {
   const bin = findCodex();
   if (!bin) return ['skipped', 'codex is not installed'];
@@ -346,6 +349,8 @@ async function mcp() {
   const spEnv = { SCREENPIPE_DISABLE_TELEMETRY: '1', SCREENPIPE_MCP_SENTRY_DISABLED: '1' };
   const list = [
     ...routeWants(),
+    { name: 'pubmed', url: PUBMED },
+    alphaxivWant(),
     { name: 'welib', kind: 'any', args: [script], env: {}, cmd: venvPy(), ready: existsSync(venvPy()) },
     { name: 'screenpipe', kind: 'node', args: [sp], env: spEnv, ready: !!sp && existsSync(sp) },
   ];
@@ -355,8 +360,10 @@ async function mcp() {
     if (w.ready === false) return ['skipped', `${w.name}: its program is not installed yet (run the ${w.name === 'welib' ? 'welib' : 'screenpipe'} step)`];
     if (d.act === 'hands-off') return ['needs', `${w.name}: has env ${d.vars.join(', ')} that setup did not put there; left alone. Edit it yourself: codex mcp remove ${w.name}`];
     if (DRY) return ['would', `${d.act === 'add' ? 'register' : 're-register stale'} ${w.name}`];
-    const envArgs = Object.entries(w.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]);
-    const r = run([bin, 'mcp', 'add', w.name, ...envArgs, '--', w.cmd ?? node, ...w.args], { timeout: 60000 });
+    const argv = w.url
+      ? [bin, 'mcp', 'add', w.name, '--url', w.url]
+      : [bin, 'mcp', 'add', w.name, ...Object.entries(w.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]), '--', w.cmd ?? node, ...w.args];
+    const r = run(argv, { timeout: 60000 });
     return r.ok ? ['done', `${d.act === 'add' ? 'registered' : 're-registered'} ${w.name}`] : ['failed', `${w.name}: ${r.err}`];
   }));
 }
@@ -563,11 +570,11 @@ async function rules(openCodeOnly = false) {
   return merge(rs);
 }
 
-// jev, council, pubmed and welib (when venv ready) for Antigravity and OpenCode, in their own config files
+// jev, council, pubmed, alphaxiv and welib (when venv ready) for Antigravity and OpenCode, in their own config files
 async function agentMcp() {
   const py = venvPy(), welibScript = join(REPO, 'welib-mcp-server', 'welib_server.py');
-  const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }, ...(existsSync(py) ? [{ name: 'welib', kind: 'any', cmd: py, args: [welibScript], env: {} }] : [])];
-  const hint = 'the jev, council, welib and pubmed (' + PUBMED + ') servers under';
+  const wants = [...routeWants(), { name: 'pubmed', url: PUBMED }, alphaxivWant(), ...(existsSync(py) ? [{ name: 'welib', kind: 'any', cmd: py, args: [welibScript], env: {} }] : [])];
+  const hint = 'the jev, council, alphaxiv, welib and pubmed (' + PUBMED + ') servers under';
   // gmail goes to Antigravity only, signed in through the user's own Google Cloud OAuth client (README); the secret is never printed
   const [clientId, clientSecret] = ['GMAIL_OAUTH_CLIENT_ID', 'GMAIL_OAUTH_CLIENT_SECRET'].map((n) => process.env[n] || fileKey(n));
   const gmail = clientId && clientSecret ? [{ name: 'gmail', url: GMAIL, extra: { oauth: { clientId, clientSecret } } }] : [];
@@ -886,6 +893,8 @@ function selftest() {
   assert.equal(mcpDecision({ command: 'node', args: ['/s.js'], env: { A: '0' } }, sw).act, 'replace');
   assert.equal(mcpDecision({ command: 'node', args: ['/s.js'] }, sw).act, 'replace');
   assert.equal(mcpDecision({ command: 'py', args: ['/x.py'] }, { kind: 'any', args: ['/x.py'], env: {} }).act, 'ok');
+  assert.equal(mcpDecision(undefined, { name: 'pubmed', url: PUBMED }).act, 'add');
+  assert.equal(mcpDecision({ type: 'streamable_http', url: 'https://mine.example/mcp' }, { name: 'pubmed', url: PUBMED }).act, 'ok');
   assert.ok(newer('2.1.300', '2.1.296') && !newer('2.1.296', '2.1.296') && newer('3.0.0', '2.9.9') && !newer('1.0.0', '1.0.1'));
   assert.deepEqual(merge([['ok', ''], ['needs', 'x'], ['done', 'y']]), ['needs', 'x\ny']);
   const claudeStatus = parseClaudeAuth('{"loggedIn":true,"authMethod":"claude.ai","email":"hidden"}', true);

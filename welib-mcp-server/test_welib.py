@@ -27,7 +27,14 @@ def no_network(*a, **k):
 
 requests.Session.send = no_network
 
-ADDRS = {'localhost': '127.0.0.1', 'mirror.example': '93.184.216.34', 'welib.gl': '93.184.216.34', 'cdn.example': '93.184.216.34'}
+ADDRS = {
+    'localhost': '127.0.0.1',
+    'mirror.example': '93.184.216.34',
+    'welib.gl': '93.184.216.34',
+    'cdn.example': '93.184.216.34',
+    'sci.bban.top': '93.184.216.34',
+    'sci-hub.ee': '93.184.216.34',
+}
 
 
 def fake_getaddrinfo(host, port, *a, **k):
@@ -79,6 +86,7 @@ def raises(fn, *a):
 
 
 PDF = 'https://cdn.example/p.pdf'
+SCIHUB_PDF = 'https://sci.bban.top/pdf/10.1234/abc.pdf?t=1'
 SCIDB_HTML = (
     b'<html><body>'
     b'<a href="/search?q=10.1234/abc.pdf">search</a>'
@@ -92,6 +100,7 @@ IFRAME_HTML = (
     b'<iframe src="/pdfjs/web/viewer.html?file=https%3A%2F%2Fcdn.example%2Fp.pdf"></iframe>'
     b'</body></html>'
 )
+SCIHUB_HTML = b'<html><body><iframe src="https://sci.bban.top/pdf/10.1234/abc.pdf?t=1#view=FitH"></iframe></body></html>'
 
 # DOI validation
 for d in ('10.1038/nature09492', 'doi:10.1038/nature09492', 'https://doi.org/10.1038/nature09492',
@@ -100,7 +109,7 @@ for d in ('10.1038/nature09492', 'doi:10.1038/nature09492', 'https://doi.org/10.
 for bad in ('http://127.0.0.1:11434/x.pdf', '12345678'):
     assert ws.search_paper_by_doi(bad) == {'doi': bad, 'status': 'invalid_doi'}, bad
 
-# HTML link extraction skips /search? and handles direct link + pdf.js iframe
+# HTML link extraction for WeLib and Sci-Hub
 assert ws._extract_scidb_links(SCIDB_HTML, 'https://welib.gl') == {
     'record_url': 'https://welib.gl/md5/deadbeef',
     'pdf_url': 'https://cdn.example/p.pdf',
@@ -113,6 +122,9 @@ assert ws._extract_scidb_links(b'<html><body>empty</body></html>', 'https://weli
     'record_url': None,
     'pdf_url': None,
 }
+assert ws._extract_scihub_pdf(SCIHUB_HTML, 'https://sci-hub.ee') == SCIHUB_PDF
+assert ws._extract_scihub_pdf(b'<embed src="//sci-hub.ee/a.pdf#navpanes=0"/>', 'https://sci-hub.ee') == 'https://sci-hub.ee/a.pdf'
+assert ws._extract_scihub_pdf(b'<button onclick="location.href=\'/dl/c.pdf?download=true\'">save</button>', 'https://sci-hub.ee') == 'https://sci-hub.ee/dl/c.pdf?download=true'
 
 # validate_pdf_url
 for bad in ('http://mirror.example/x.pdf', 'https://localhost/x.pdf', 'https://127.0.0.1/x.pdf',
@@ -120,11 +132,15 @@ for bad in ('http://mirror.example/x.pdf', 'https://localhost/x.pdf', 'https://1
     assert raises(ws.validate_pdf_url, bad), bad
 assert ws.validate_pdf_url(PDF) == PDF
 
-# WELIB_BASE_URL must be https
+# WELIB_BASE_URL must be https; SCIHUB_MIRRORS=off disables Sci-Hub
 os.environ['WELIB_BASE_URL'] = 'http://welib.gl'
 assert raises(ws._base_url)
 os.environ.pop('WELIB_BASE_URL', None)
 assert ws._base_url() == 'https://welib.gl'
+os.environ['SCIHUB_MIRRORS'] = 'off'
+assert ws._scihub_mirrors() == []
+os.environ['SCIHUB_MIRRORS'] = 'sci-hub.ee'
+assert ws._scihub_mirrors() == ['sci-hub.ee']
 
 # downloads
 with tempfile.TemporaryDirectory() as tmp:
@@ -190,7 +206,7 @@ for n, rows in ((999, 10), (0, 1), (-5, 1), (3, 3)):
     ws.search_papers_by_keyword(text, n)
     assert calls[0][1]['params'] == {'query': text, 'rows': rows} and calls[0][1]['timeout'] == 15
 
-# keyword search hits /scidb/<doi> once per candidate and reuses Crossref metadata
+# keyword search hits /scidb/<doi> once per candidate (no Sci-Hub needed when WeLib has pdf_url)
 item = {'DOI': '10.1234/abc', 'title': ['T'], 'author': [{'family': 'Doe', 'given': 'J'}, {'family': 'Roe'}],
         'issued': {'date-parts': [[2020, 1]]}}
 calls = serve(crossref([item]), resp(body=SCIDB_HTML, ctype='text/html'))
@@ -206,6 +222,24 @@ assert ws.search_papers_by_keyword('k', 5) == [{
     'year': '2020',
 }]
 assert len(calls) == 2 and calls[1][0] == 'https://welib.gl/scidb/10.1234/abc'
+
+# Sci-Hub fallback fires when WeLib misses (/search redirect) or hits captcha
+calls = serve(resp(302, location='/search?index=journals&q=10.1234/abc'), resp(body=SCIHUB_HTML, ctype='text/html'))
+r = ws.search_paper_by_doi('10.1234/abc', {'title': 'T'})
+assert r == {'doi': '10.1234/abc', 'pdf_url': SCIHUB_PDF, 'status': 'success', 'source': 'sci-hub', 'title': 'T'}
+assert calls[1][0] == 'https://sci-hub.ee/10.1234/abc'
+
+calls = serve(resp(302, location='/verify_captcha'), resp(body=SCIHUB_HTML, ctype='text/html'))
+r = ws.search_paper_by_doi('10.1234/abc', {'title': 'T'})
+assert r['source'] == 'sci-hub' and r['pdf_url'] == SCIHUB_PDF
+
+# If WeLib has only record_url and Sci-Hub has direct pdf_url, keep both; if Sci-Hub misses, keep WeLib record_url
+serve(resp(body=b'<a href="/md5/deadbeef">r</a>', ctype='text/html'), resp(body=SCIHUB_HTML, ctype='text/html'))
+r = ws.search_paper_by_doi('10.1234/abc', {'title': 'T'})
+assert r['source'] == 'sci-hub' and r['pdf_url'] == SCIHUB_PDF and r['record_url'] == 'https://welib.gl/md5/deadbeef'
+serve(resp(body=b'<a href="/md5/deadbeef">r</a>', ctype='text/html'), resp(404))
+r = ws.search_paper_by_doi('10.1234/abc', {'title': 'T'})
+assert r['source'] == 'welib' and r['record_url'] == 'https://welib.gl/md5/deadbeef' and 'pdf_url' not in r
 
 # DOI search fetches Crossref metadata; failure leaves empty fields
 calls = serve(resp(body=SCIDB_HTML, ctype='text/html'), resp(body=json.dumps({'message': item}).encode(), ctype='application/json'))
@@ -224,19 +258,19 @@ assert ws.search_paper_by_doi('10.1234/abc') == {
     'year': '',
 }
 
-# captcha redirect, unsafe PDF URL, TLS error, missing page, nothing on stdout
+# captcha (both fail), unsafe PDF URL, TLS error, missing page, nothing on stdout
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
-    serve(resp(302, location='/verify_captcha'))
+    serve(resp(302, location='/verify_captcha'), resp(404))
     assert ws.search_paper_by_doi('10.1234/abc')['status'] == 'captcha_required'
-    serve(resp(body=b'<a href="https://127.0.0.1/x.pdf">bad</a>', ctype='text/html'))
+    serve(resp(body=b'<a href="https://127.0.0.1/x.pdf">bad</a>', ctype='text/html'), resp(404))
     assert ws.search_paper_by_doi('10.1234/abc')['status'].startswith('rejected_pdf_url')
-    serve(resp(body=b'<a href="/md5/deadbeef">r</a><a href="https://127.0.0.1/x.pdf">bad</a>', ctype='text/html'))
+    serve(resp(body=b'<a href="/md5/deadbeef">r</a><a href="https://127.0.0.1/x.pdf">bad</a>', ctype='text/html'), resp(404))
     r = ws.search_paper_by_doi('10.1234/abc', {'title': 'T'})
     assert r['status'] == 'success' and r['record_url'] == 'https://welib.gl/md5/deadbeef' and 'pdf_url' not in r
-    serve(requests.exceptions.SSLError('bad cert'))
+    serve(requests.exceptions.SSLError('bad cert'), resp(404))
     assert 'WELIB_INSECURE_TLS=1' in ws.search_paper_by_doi('10.1234/abc')['status']
-    serve(resp(404))
+    serve(resp(404), resp(404))
     assert ws.search_paper_by_doi('10.1234/abc')['status'] == 'not_found'
     serve(requests.exceptions.ConnectionError('down'))
     assert ws.search_paper_by_title('t')['status'] == 'not_found'
@@ -244,18 +278,29 @@ with contextlib.redirect_stdout(out):
     assert ws.search_papers_by_keyword('k') == []
 assert out.getvalue() == '', out.getvalue()
 
-# open access always checked first; WeLib never contacted if OA found or check fails
+# open access always checked first (arXiv DOI, OpenAlex, Europe PMC); WeLib/Sci-Hub never contacted if OA found or check fails
 ws.open_copy = lambda doi: {'pdf_url': 'https://free.example/a.pdf'}
 calls = serve(crossref([item]), crossref([item]))
 found = [ws.search_paper_by_doi('10.1234/abc', {'title': 'T'}), ws.search_paper_by_title('t'), *ws.search_papers_by_keyword('k')]
-assert [f['source'] for f in found] == ['open access'] * 3 and not any('welib' in u for u, _ in calls)
+assert [f['source'] for f in found] == ['open access'] * 3 and not any('welib' in u or 'sci-hub' in u for u, _ in calls)
 calls = serve(requests.exceptions.ConnectionError('down'))
 ws.open_copy = real_open_copy
 assert ws.search_paper_by_doi('10.1234/abc')['status'].startswith('open_access_check_failed') and len(calls) == 1
+assert ws.open_copy('10.48550/arXiv.1706.03762') == {
+    'pdf_url': 'https://arxiv.org/pdf/1706.03762.pdf',
+    'page_url': 'https://arxiv.org/abs/1706.03762',
+}
 serve(resp(body=SCIDB_HTML, ctype='text/html'))
 assert ws.search_paper_by_doi('10.1234/abc', {'title': 'T'}, open_copy_failed=True)['source'] == 'welib'
-serve(resp(404))
+serve(resp(404), resp(body=json.dumps({'resultList': {'result': []}}).encode(), ctype='application/json'))
 assert real_open_copy('10.1234/abc') == {}
+# OpenAlex miss falls back to Europe PMC open access
+serve(resp(404), resp(body=json.dumps({'resultList': {'result': [{
+    'isOpenAccess': 'Y',
+    'pmcid': 'PMC1817752',
+    'fullTextUrlList': {'fullTextUrl': [{'availabilityCode': 'OA', 'documentStyle': 'pdf', 'url': 'https://europepmc.org/articles/PMC1817752?pdf=render'}]},
+}]}}).encode(), ctype='application/json'))
+assert real_open_copy('10.1234/abc') == {'pmcid': 'PMC1817752', 'page_url': 'https://pmc.ncbi.nlm.nih.gov/articles/PMC1817752/'}
 serve(resp(body=json.dumps({
     'best_oa_location': {'pdf_url': None, 'landing_page_url': 'https://landing.example/1'},
     'locations': [{'is_oa': False, 'pdf_url': 'https://closed.example/x.pdf'},
@@ -267,7 +312,7 @@ calls = serve(crossref([item]), resp(body=SCIDB_HTML, ctype='text/html'))
 assert ws.search_paper_by_title('t', open_copy_failed=True)['source'] == 'welib'
 ws.open_copy = real_open_copy
 calls = serve(crossref([item]))
-assert asyncio.run(welib_server.get_paper_metadata('10.1234/abc')).get('error') and not any('welib' in u for u, _ in calls)
+assert asyncio.run(welib_server.get_paper_metadata('10.1234/abc')).get('error') and not any('welib' in u or 'sci-hub' in u for u, _ in calls)
 
 # every tool has a description, and clients are told when to use them
 assert len(welib_server.INSTRUCTIONS) < 2048 and welib_server.mcp.instructions == welib_server.INSTRUCTIONS
