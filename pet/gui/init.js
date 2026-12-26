@@ -219,6 +219,26 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
     }
   }
 
+  // The canvas keeps its presses from a parent's onDrag, so it handles dragging, clicking and petting itself.
+  let grab = null
+  const travel = (e, phase) => ({ phase, dx: e.x - grab.x, dy: e.y - grab.y })
+
+  function onDown(e) {
+    if (e.button === "right") return onLie()
+    if (e.button !== "left") return
+    grab = { x: e.x, y: e.y }
+    onDrag({ phase: "down" })
+  }
+
+  function onMove(e) {
+    if (drag) onDrag(travel(e, "move"))
+    else onStroke(e)
+  }
+
+  function onUp(e) {
+    if (drag && e.button === "left") onDrag(travel(e, "up"))
+  }
+
   function ago(at) {
     const m = Math.round((Date.now() - at) / 60000)
     return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
@@ -309,10 +329,10 @@ module.exports = require("@opencode/plugin").defineWindow(ctx => {
       return view.Memo("pet", `${changed.Version()}:${anim}:${frame}`, () => ui.box({ w: WIN_W, h: PET_H + CAPTION }, [
         ui.box({
           key: "body", pin: { left: 0, top: 0 }, w: PET_W, h: PET_H, cursor: drag?.moved ? "grabbing" : "pointer",
-          role: "button", label, onDrag: view.Handler(onDrag)
+          role: "button", label
         }, [ui.canvas({
-          w: PET_W, h: PET_H, viewBox: [sheet.w, sheet.h], crisp: true, onPointerMove: view.Handler(onStroke),
-          onPointerDown: view.Handler(e => { if (e.button === "right") onLie() }),
+          w: PET_W, h: PET_H, viewBox: [sheet.w, sheet.h], crisp: true, onPointerDown: view.Handler(onDown),
+          onPointerMove: view.Handler(onMove), onPointerUp: view.Handler(onUp),
           shapes: [
             ...shapes[ANIM[anim][0]][frame],
             ...(anim === "lying" ? extra(pixels.snore(frame)) : []),
